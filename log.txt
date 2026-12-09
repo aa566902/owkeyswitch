@@ -1,0 +1,1 @@
+/Users/runner/work/_temp/94ecf0c1-ce6d-40a2-aa78-1fe7c07fd30a.sh: line 1: ./build-macos.sh: Permission denied
