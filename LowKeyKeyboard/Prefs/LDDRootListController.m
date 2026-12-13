@@ -350,6 +350,41 @@
     [importButton addTarget:self action:@selector(importTapped) forControlEvents:UIControlEventTouchUpInside];
     [stack addArrangedSubview:importButton];
 
+    // ── 诊断卡片：皮肤不生效时，用来确认 tweak 是否真的注入到了 App 进程
+    UIView *diagCard = [[UIView alloc] init];
+    diagCard.translatesAutoresizingMaskIntoConstraints = NO;
+    diagCard.backgroundColor = [UIColor secondarySystemBackgroundColor];
+    diagCard.layer.cornerRadius = 16;
+    if (@available(iOS 13.0, *)) diagCard.layer.cornerCurve = kCACornerCurveContinuous;
+
+    UILabel *diagTitle = [self labelWithText:@"运行诊断"
+                                        font:[UIFont systemFontOfSize:14 weight:UIFontWeightSemibold]
+                                       color:[UIColor labelColor]];
+    UILabel *diagStatus = [self labelWithText:[self lddDiagnosticSummary]
+                                         font:[UIFont systemFontOfSize:12 weight:UIFontWeightRegular]
+                                        color:[UIColor secondaryLabelColor]];
+    diagStatus.numberOfLines = 0;
+
+    UIButton *copyBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    [copyBtn setTitle:@"复制完整诊断日志" forState:UIControlStateNormal];
+    copyBtn.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+    copyBtn.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
+    [copyBtn addTarget:self action:@selector(copyDiagTapped) forControlEvents:UIControlEventTouchUpInside];
+    [copyBtn.heightAnchor constraintEqualToConstant:28].active = YES;
+
+    UIStackView *diagStack = [[UIStackView alloc] initWithArrangedSubviews:@[diagTitle, diagStatus, copyBtn]];
+    diagStack.axis = UILayoutConstraintAxisVertical;
+    diagStack.spacing = 8;
+    diagStack.translatesAutoresizingMaskIntoConstraints = NO;
+    [diagCard addSubview:diagStack];
+    [NSLayoutConstraint activateConstraints:@[
+        [diagStack.topAnchor constraintEqualToAnchor:diagCard.topAnchor constant:14],
+        [diagStack.leadingAnchor constraintEqualToAnchor:diagCard.leadingAnchor constant:16],
+        [diagStack.trailingAnchor constraintEqualToAnchor:diagCard.trailingAnchor constant:-16],
+        [diagStack.bottomAnchor constraintEqualToAnchor:diagCard.bottomAnchor constant:-14],
+    ]];
+    [stack addArrangedSubview:diagCard];
+
     // ── 底部说明
     UILabel *footer = [self labelWithText:@"皮肤仅重绘键盘外观，不读取任何输入内容。\n导入的素材保存在 /var/mobile/Library/LowKeyKeyboard"
                                     font:[UIFont systemFontOfSize:11 weight:UIFontWeightRegular]
@@ -392,6 +427,66 @@
     self.statusLabel.alpha = manager.enabled ? 1.0 : 0.45;
     self.skinContainer.alpha = manager.enabled ? 1.0 : 0.45;
     self.skinContainer.userInteractionEnabled = manager.enabled ? YES : NO;
+}
+
+#pragma mark - 诊断
+
+- (NSArray<NSString *> *)lddDiagPaths {
+    return @[@"/tmp/lowkey_diag.log",
+             @"/var/jb/tmp/lowkey_diag.log",
+             @"/var/mobile/Library/Logs/lowkey_diag.log"];
+}
+
+/// 合并所有候选路径的日志（App 与设置面板可能分别写在不同路径）
+- (NSString *)lddDiagContent {
+    NSMutableOrderedSet<NSString *> *lines = [NSMutableOrderedSet orderedSet];
+    for (NSString *p in [self lddDiagPaths]) {
+        NSString *s = [NSString stringWithContentsOfFile:p encoding:NSUTF8StringEncoding error:NULL];
+        if (!s.length) continue;
+        for (NSString *line in [s componentsSeparatedByString:@"\n"]) {
+            if (line.length) [lines addObject:line];
+        }
+    }
+    return lines.count ? [[lines array] componentsJoinedByString:@"\n"] : nil;
+}
+
+- (NSString *)lddDiagnosticSummary {
+    NSString *content = [self lddDiagContent];
+    if (!content.length) {
+        return @"还没有诊断记录。\n请先打开备忘录或微信弹出一次键盘，再回到本页查看。";
+    }
+    NSMutableOrderedSet<NSString *> *appProcs = [NSMutableOrderedSet orderedSet];
+    BOOL ctorInApp = NO;
+    NSString *lastRefresh = nil;
+    for (NSString *line in [content componentsSeparatedByString:@"\n"]) {
+        if (![line hasPrefix:@"["]) continue;
+        NSRange rb = [line rangeOfString:@"]"];
+        if (rb.location == NSNotFound) continue;
+        NSString *proc = [line substringWithRange:NSMakeRange(1, rb.location - 1)];
+        if ([proc isEqualToString:@"Preferences"]) continue; // 设置面板自身的日志不算
+        if ([line containsString:@"[ctor] tweak loaded"]) {
+            ctorInApp = YES;
+            [appProcs addObject:proc];
+        }
+        if ([line containsString:@"[refresh]"]) lastRefresh = line;
+    }
+    if (ctorInApp) {
+        NSMutableString *s = [NSMutableString stringWithFormat:@"✅ 已注入 %lu 个 App 进程", (unsigned long)appProcs.count];
+        if (appProcs.count) [s appendFormat:@"\n%@", [[appProcs array] componentsJoinedByString:@", "]];
+        if (lastRefresh.length) [s appendFormat:@"\n%@", lastRefresh];
+        return s;
+    }
+    return @"❌ 尚未检测到注入到 App。\n请先弹一次键盘再回到本页；若仍无记录，请点下方复制日志发给作者。";
+}
+
+- (void)copyDiagTapped {
+    NSString *content = [self lddDiagContent] ?: @"(暂无日志)";
+    [UIPasteboard generalPasteboard].string = content;
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"已复制诊断日志"
+                                                               message:@"可直接粘贴发送给作者"
+                                                        preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:ac animated:YES completion:nil];
 }
 
 #pragma mark - 动作

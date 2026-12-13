@@ -130,6 +130,21 @@ for deb in packages_final/*.deb; do
   echo "--- $(basename "$deb") ---"
   dpkg-deb -c "$deb" | grep -E "PreferenceLoader/Preferences/LowKeyKeyboard.plist" \
     && echo "  ✓ 含设置入口 plist" || echo "  ✗ 缺少设置入口 plist!" >&2
+  # 关键：ElleKit 只扫描 usr/lib/TweakInject，装错目录 dylib 永远不会被加载
+  dpkg-deb -c "$deb" | grep -E "usr/lib/TweakInject/LowKeyKeyboard\.(dylib|plist)" \
+    && echo "  ✓ dylib/plist 位于 ElleKit 扫描目录 usr/lib/TweakInject" \
+    || echo "  ✗ dylib 未安装到 usr/lib/TweakInject，ElleKit 不会加载!" >&2
+  # filter 必须带真实条件，空 Filter 在 ElleKit 下等于不注入
+  if dpkg-deb -c "$deb" | grep -q "usr/lib/TweakInject/LowKeyKeyboard.plist"; then
+    tmpf="$(mktemp -d)"; dpkg-deb -x "$deb" "$tmpf"
+    pf="$(find "$tmpf" -path "*TweakInject/LowKeyKeyboard.plist" | head -1)"
+    if grep -q "com.apple.UIKit" "$pf"; then
+      echo "  ✓ filter 含真实 Bundles 条件"
+    else
+      echo "  ✗ filter 缺少 Bundles/Classes 条件，ElleKit 将不注入!" >&2
+    fi
+    rm -rf "$tmpf"
+  fi
 done
 
 echo "====== 完成 ======"

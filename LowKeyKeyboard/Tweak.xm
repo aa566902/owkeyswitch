@@ -60,13 +60,16 @@ static void LDDDumpViewHierarchy(UIView *view, NSInteger depth, NSMutableArray<N
 }
 
 /// iOS 16 键帽类不止 UIKBKeyView 一个：还有 UIKBKeyView 的父类/子类变体
-/// （如 UIKBKeyViewBase 等）。认死单一类名会漏掉大量键帽。这里做动态识别：
-/// 类名含 "KBKey" 或 "KeyView" 的 UIView 都视为键帽候选。
+/// （如 UIKBKeyViewBase 等）。认死单一类名会漏掉大量键帽。这里做动态识别。
+/// 注意必须排除 UIKBKeyplaneView / UIKeyboard*：它们是整块键盘平面，
+/// 类名同样含 "KBKey" / "Key"，误判会把整个键盘涂成一整块、字符全丢。
 static BOOL LDDIsKeyCapView(UIView *view) {
     if (![view isKindOfClass:[UIView class]]) return NO;
     NSString *cls = NSStringFromClass([view class]);
-    if ([cls rangeOfString:@"KBKey"].location != NSNotFound) return YES;
-    if ([cls rangeOfString:@"KeyView"].location != NSNotFound) return YES;
+    if ([cls rangeOfString:@"Keyplane" options:NSCaseInsensitiveSearch].location != NSNotFound) return NO;
+    if ([cls rangeOfString:@"Keyboard" options:NSCaseInsensitiveSearch].location != NSNotFound) return NO;
+    if ([cls rangeOfString:@"KBKey" options:NSCaseInsensitiveSearch].location != NSNotFound) return YES;
+    if ([cls rangeOfString:@"KeyView" options:NSCaseInsensitiveSearch].location != NSNotFound) return YES;
     return NO;
 }
 
@@ -156,8 +159,35 @@ static NSString *LDDKeyGlyph(id keyView) {
     return nil;
 }
 
-static LDDKeyStyle *LDDStyleForKeyName(LDDTheme *theme, NSString *name) {
-    if (!theme) return nil;
+/// 兜底取字符：直接读系统键帽内部已有的文字（UILabel / CATextLayer）。
+/// iOS 16 上个别键的 UIKBTree.name / representedString 可能取不到，
+/// 若不兜底就会画出"有色无字"的空键帽。
+static NSString *LDDGlyphFromSystemSubviews(UIView *view, NSInteger depth) {
+    if (!view || depth > 4) return nil;
+    for (UIView *sub in view.subviews) {
+        if (sub.tag == 7788 || sub.tag == 7789 || sub.tag == 7790) continue; // 跳过我们自己的覆盖层/标签
+        if ([sub isKindOfClass:[UILabel class]]) {
+            NSString *t = ((UILabel *)sub).text;
+            if (t.length) return t;
+        }
+        // CATextLayer（iOS 16 键帽文字常见实现）
+        CALayer *layer = sub.layer;
+        if ([layer isKindOfClass:[CATextLayer class]]) {
+            id s = [(CATextLayer *)layer string];
+            if ([s isKindOfClass:[NSString class]] && ((NSString *)s).length) return s;
+        }
+        NSString *r = LDDGlyphFromSystemSubviews(sub, depth + 1);
+        if (r.length) return r;
+    }
+    // 自身 layer 如果就是 CATextLayer
+    if ([view.layer isKindOfClass:[CATextLayer class]]) {
+        id s = [(CATextLayer *)view.layer string];
+        if ([s isKindOfClass:[NSString class]]) return s;
+    }
+    return nil;
+}
+
+static LDDKeyStyle *LDDStyleForKeyName(LDDTheme *theme, NSString *name) {    if (!theme) return nil;
     if (LDDNameContains(name, @[@"Return", @"Enter", @"Send", @"Go", @"Search", @"Done"])) {
         return theme.returnKeyStyle;
     }
@@ -175,6 +205,17 @@ static void LDDApplyStyleToKeyView(id object, LDDTheme *theme) {
     UIView *view = (UIView *)object;
     if (!view || !theme) return;
 
+    // 先确定要绘制的字符：拿不到就保持系统原生，绝不画"有色无字"的空键帽
+    NSString *glyph = LDDKeyGlyph(view);
+    if (glyph.length == 0) glyph = LDDGlyphFromSystemSubviews(view, 0);
+    if (glyph.length == 0) {
+        UIView *oldCover = objc_getAssociatedObject(view, &kLDDBackgroundImageViewKey);
+        if (oldCover) oldCover.hidden = YES;
+        UILabel *oldLabel = objc_getAssociatedObject(view, &kLDDGlyphLabelKey);
+        if (oldLabel) oldLabel.hidden = YES;
+        return;
+    }
+
     NSString *name = LDDKeyName(view);
     LDDKeyStyle *style = LDDStyleForKeyName(theme, name);
     if (!style) return;
@@ -184,6 +225,7 @@ static void LDDApplyStyleToKeyView(id object, LDDTheme *theme) {
     if (!cover) {
         cover = [[UIView alloc] initWithFrame:view.bounds];
         cover.userInteractionEnabled = NO;
+        cover.tag = 7790;
         cover.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         cover.layer.masksToBounds = YES;
         [view addSubview:cover];
@@ -218,7 +260,6 @@ static void LDDApplyStyleToKeyView(id object, LDDTheme *theme) {
     cover.hidden = NO;
 
     // ---- 自绘字符 ----
-    NSString *glyph = LDDKeyGlyph(view);
     UILabel *label = objc_getAssociatedObject(view, &kLDDGlyphLabelKey);
     if (!label) {
         label = [[UILabel alloc] initWithFrame:view.bounds];
@@ -227,6 +268,7 @@ static void LDDApplyStyleToKeyView(id object, LDDTheme *theme) {
         label.userInteractionEnabled = NO;
         label.adjustsFontSizeToFitWidth = YES;
         label.minimumScaleFactor = 0.6;
+        label.tag = 7789;
         [view addSubview:label];
         objc_setAssociatedObject(view, &kLDDGlyphLabelKey, label, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }

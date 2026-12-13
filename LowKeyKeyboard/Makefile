@@ -35,7 +35,13 @@ LowKeyKeyboard_FILES = Tweak.xm Core/LDDTheme.m Core/LDDThemeManager.m Core/LDDZ
 LowKeyKeyboard_CFLAGS = -fobjc-arc -I$(SRCROOT)/Core -Wno-unused-function -Wno-deprecated-declarations -Wno-unused-variable
 LowKeyKeyboard_FRAMEWORKS = UIKit Foundation CoreGraphics QuartzCore
 LowKeyKeyboard_LIBRARIES = z
-LowKeyKeyboard_INSTALL_PATH = /Library/MobileSubstrate/DynamicLibraries
+# 关键（v1.0.4）：ElleKit（多巴胺 / palera1n rootless 的注入器）只会扫描
+#   rootful  /usr/lib/TweakInject/
+#   rootless /var/jb/usr/lib/TweakInject/
+# 旧配置装到 /Library/MobileSubstrate/DynamicLibraries 是 Cydia Substrate 时代
+# 的路径，ElleKit 完全不看 —— 这正是 dylib 从未被加载、皮肤永不生效的根因。
+# Theos 在 rootless scheme 下会自动给该路径加 /var/jb 前缀。
+LowKeyKeyboard_INSTALL_PATH = /usr/lib/TweakInject
 
 BUNDLE_NAME = LowKeyKeyboardPrefs
 LowKeyKeyboardPrefs_FILES = Prefs/LDDRootListController.m Core/LDDTheme.m Core/LDDThemeManager.m Core/LDDZipArchive.m

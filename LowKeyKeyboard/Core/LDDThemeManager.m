@@ -35,10 +35,40 @@ void LDDDiagLog(NSString *fmt, ...) {
     va_end(args);
     NSString *proc = [NSProcessInfo processInfo].processName ?: @"?";
     NSString *line = [NSString stringWithFormat:@"[%@] %@\n", proc, msg];
-    FILE *f = fopen("/tmp/lowkey_diag.log", "a");
-    if (f) {
-        fwrite(line.UTF8String, 1, line.length, f);
-        fclose(f);
+
+    // 多路径写入：tweak 注入到沙盒 App 后，/tmp 可能被沙盒重定向，
+    // 因此额外写 Dopamine 全进程可访问的 /var/jb/tmp 与全局 Logs 目录。
+    static NSArray<NSString *> *paths;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSMutableArray *arr = [NSMutableArray arrayWithObject:@"/tmp/lowkey_diag.log"];
+        BOOL isDir = NO;
+        // rootless：Dopamine 会给所有进程 /var/jb 的 sandbox extension
+        if ([[NSFileManager defaultManager] fileExistsAtPath:@"/var/jb"]) {
+            [[NSFileManager defaultManager] createDirectoryAtPath:@"/var/jb/tmp"
+                                      withIntermediateDirectories:YES
+                                                       attributes:nil
+                                                            error:NULL];
+            [arr addObject:@"/var/jb/tmp/lowkey_diag.log"];
+        }
+        // rootful：全局 Logs 目录
+        if ([[NSFileManager defaultManager] fileExistsAtPath:@"/var/mobile/Library" isDirectory:&isDir] && isDir) {
+            [[NSFileManager defaultManager] createDirectoryAtPath:@"/var/mobile/Library/Logs"
+                                      withIntermediateDirectories:YES
+                                                       attributes:nil
+                                                            error:NULL];
+            [arr addObject:@"/var/mobile/Library/Logs/lowkey_diag.log"];
+        }
+        paths = [arr copy];
+    });
+
+    for (NSString *p in paths) {
+        FILE *f = fopen(p.UTF8String, "a");
+        if (f) {
+            fwrite(line.UTF8String, 1, line.length, f);
+            fclose(f);
+            break; // 写成功一处即可，避免重复占空间（优先 /tmp）
+        }
     }
 }
 

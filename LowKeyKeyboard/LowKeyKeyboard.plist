@@ -2,7 +2,51 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<!--
+	  关键（v1.0.4）：ElleKit 的 tweak_needinject() 判定逻辑是
+	  「Bundles / Classes / Executables 三者至少命中一个才注入」，
+	  空 Filter 会直接 return false —— 即永不注入。
+	  因此这里必须给出真实可命中的条件。
+	  com.apple.UIKit 是关键：任何加载了 UIKit 的 App 进程都能命中，
+	  等价于「所有 App」，键盘正是运行在 App 进程内的。
+	-->
 	<key>Filter</key>
-	<dict/>
+	<dict>
+		<key>Bundles</key>
+		<array>
+			<string>com.apple.UIKit</string>
+			<string>com.apple.springboard</string>
+			<string>com.apple.mobilesafari</string>
+			<string>com.apple.MobileSMS</string>
+			<string>com.apple.mobilemail</string>
+			<string>com.apple.Preferences</string>
+			<string>com.apple.mobilenotes</string>
+			<string>com.apple.reminders</string>
+			<string>com.apple.MobileAddressBook</string>
+			<string>com.apple.mobiletimer</string>
+			<string>com.apple.calculator</string>
+			<string>com.apple.Maps</string>
+			<string>com.apple.AppStore</string>
+			<string>com.apple.DocumentsApp</string>
+			<string>com.apple.shortcuts</string>
+			<string>com.apple.mobilephone</string>
+			<string>com.tencent.xin</string>
+			<string>com.tencent.mqq</string>
+			<string>com.alipay.iphoneclient</string>
+			<string>com.ss.iphone.ugc.Aweme</string>
+			<string>com.taobao.taobao4iphone</string>
+			<string>com.jingdong.app.mall</string>
+			<string>com.sina.weibo</string>
+			<string>com.zhihu.ios</string>
+			<string>com.google.chrome.ios</string>
+			<string>com.apple.mobileme.fmip1</string>
+		</array>
+		<key>Classes</key>
+		<array>
+			<string>UIKeyboardImpl</string>
+			<string>UIKeyboardLayoutStar</string>
+			<string>UIInputWindowController</string>
+		</array>
+	</dict>
 </dict>
 </plist>
