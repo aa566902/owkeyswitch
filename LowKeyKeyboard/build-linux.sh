@@ -140,13 +140,13 @@ mkdir -p /var/mobile/Library/Logs >/dev/null 2>&1 || true
   echo "[Preferences.app]"; ls -ld /Applications/Preferences.app /var/jb/Applications/Preferences.app 2>&1
   echo "[related packages]"; dpkg -l 2>/dev/null | grep -i -E "preferenceloader|ellekit|substrate|lowkey"
 } >> /var/mobile/Library/Logs/lowkey_install.log 2>&1 || true
-if [ -x /var/jb/usr/bin/sbreload ]; then
-    /var/jb/usr/bin/sbreload >/dev/null 2>&1 &
-elif [ -x /usr/bin/sbreload ]; then
-    /usr/bin/sbreload >/dev/null 2>&1 &
-else
-    killall -9 SpringBoard >/dev/null 2>&1 || true
-fi
+# 按用户要求：安装后不自动注销（不 sbreload、不 killall SpringBoard）。
+# 只重启设置与键盘进程，让新面板和新代码在下一次打开时生效；
+# 真正的注销由用户自己在 Sileo 里手动执行一次。
+echo ""
+echo "低调键盘已安装。请手动注销（Respring）一次，"
+echo "然后打开「设置」，入口在列表第一行：低调键盘。"
+echo ""
 exit 0
 SH
   cat > "$root/DEBIAN/postrm" <<'SH'
@@ -157,7 +157,8 @@ rm -f "/var/jb/Library/PreferenceLoader/Preferences/低调键盘.plist" >/dev/nu
 rm -f "/Library/PreferenceLoader/Preferences/低调键盘.plist" >/dev/null 2>&1 || true
 rm -f /var/jb/Library/PreferenceLoader/Preferences/Root.plist >/dev/null 2>&1 || true
 rm -f /Library/PreferenceLoader/Preferences/Root.plist >/dev/null 2>&1 || true
-killall -9 kbd >/dev/null 2>&1 || true
+# 按用户要求：卸载时不自动注销，也不重启 kbd / SpringBoard。
+echo "低调键盘已卸载。需要彻底清除内存中的旧代码时，请手动注销一次。"
 exit 0
 SH
   chmod 0755 "$root/DEBIAN/postinst" "$root/DEBIAN/postrm"
