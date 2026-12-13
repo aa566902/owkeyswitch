@@ -792,6 +792,9 @@ static NSString *LDDCaptureFriendlyName(NSString *name, NSString *glyph) {
         [lower rangeOfString:@"go"].location != NSNotFound) return @"换行";
     if ([lower rangeOfString:@"shift"].location != NSNotFound ||
         [lower rangeOfString:@"caps"].location != NSNotFound) return @"大小写";
+    // 九宫格右下角那颗「切到英文 26 键」的键，键面和拼音的 ABC 键一模一样，
+    // 以前两套都叫 ABC，一个包里出现 ABC.png 和 ABC-2.png，看不出哪个是哪个。
+    if ([lower rangeOfString:@"roman"].location != NSNotFound) return @"英文";
 
     if ([lower rangeOfString:@"globe"].location != NSNotFound ||
         [lower rangeOfString:@"international"].location != NSNotFound) return @"中英";
@@ -806,6 +809,7 @@ static NSString *LDDCaptureFriendlyName(NSString *name, NSString *glyph) {
     // Latin-Small-Letter-Small-Display-Q，里面带 "letter"，以前 26 张图全被
     // 命名成「中英」，一个键盘里 26 个同名文件，看起来就是抓乱了。
     if (glyph.length >= 1 && glyph.length <= 5) {
+        if ([glyph.lowercaseString isEqualToString:@"more"]) return @"123";  // 26 键左下角那颗
         unichar c0 = [glyph characterAtIndex:0];
         if (c0 >= 0xE000 && c0 <= 0xF8FF) return @"表情";   // 私有区图标（表情键）
         NSCharacterSet *bad = [NSCharacterSet characterSetWithCharactersInString:@"/\\:*?\"<>|"];
@@ -1119,8 +1123,15 @@ static UIImage *LDDSnapshotOfView(UIView *view, CGFloat scale) {
     UIImage *image = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
         BOOL drawn = NO;
         @try {
-            drawn = [view drawViewHierarchyInRect:view.bounds afterScreenUpdates:NO];
+            // afterScreenUpdates:YES：等当前这帧真正画完再取快照。
+            // 键盘切换的瞬间用 NO 会拿到上一帧的位移画面，整片键错位半行。
+            drawn = [view drawViewHierarchyInRect:view.bounds afterScreenUpdates:YES];
         } @catch (__unused NSException *e) {}
+        if (!drawn) {
+            @try {
+                drawn = [view drawViewHierarchyInRect:view.bounds afterScreenUpdates:NO];
+            } @catch (__unused NSException *e) {}
+        }
         if (!drawn) {
             @try { [view.layer renderInContext:ctx.CGContext]; } @catch (__unused NSException *e) {}
         }
@@ -1134,6 +1145,91 @@ static CGFloat LDDMedianOf(NSArray<NSNumber *> *values) {
     NSUInteger n = sorted.count;
     if (n % 2 == 1) return sorted[n / 2].doubleValue;
     return (sorted[n / 2 - 1].doubleValue + sorted[n / 2].doubleValue) / 2.0;
+}
+
+/// 全屏截图里的键盘如果正处在滑入 / 换高度的动画里，画面整体会比 rect 低
+/// 十几到二十几点，裁出来每张都「带着上一行的残影」。等待稳定能挡掉大部分，
+/// 但总有赶不上的一帧。这里拿最宽的那几颗键（空格 / 回车）当探针，直接在
+/// 截图里量它们的上下边界，反推整片 rect 该往上还是往下移多少。
+/// 键块总比键盘底色亮（浅色 白/浅灰，深色 深灰/近黑），所以按行亮度找块。
+static CGFloat LDDMeasureVerticalShift(UIImage *snapshot, UIView *layout, UIView *snapshotRoot,
+                                       NSArray<NSDictionary *> *items) {
+    if (!snapshot || !snapshot.CGImage) return 0;
+    CGFloat imgW = (CGFloat)CGImageGetWidth(snapshot.CGImage);
+    CGFloat imgH = (CGFloat)CGImageGetHeight(snapshot.CGImage);
+    CGFloat s = snapshot.size.width > 0 ? imgW / snapshot.size.width : 3.0;
+    if (s <= 0) return 0;
+
+    NSMutableArray<NSNumber *> *shifts = [NSMutableArray array];
+    for (NSDictionary *item in items) {
+        id v = item[@"view"];
+        if (![v isKindOfClass:[UIView class]]) continue;
+        CGRect r = [(NSValue *)item[@"rect"] CGRectValue];
+        if (r.size.width < 45 || r.size.height < 18) continue;   // 太窄的键量不准
+        CGRect rr = [layout convertRect:r toView:snapshotRoot];
+        CGFloat pad = 26;
+        CGRect box = CGRectMake(rr.origin.x, rr.origin.y - pad, rr.size.width, rr.size.height + pad * 2);
+        CGRect px = CGRectIntegral(CGRectMake(box.origin.x * s, box.origin.y * s,
+                                              box.size.width * s, box.size.height * s));
+        px = CGRectIntersection(px, CGRectMake(0, 0, imgW, imgH));
+        if (px.size.width < 30 || px.size.height < 30) continue;
+
+        size_t w = (size_t)px.size.width, h = (size_t)px.size.height;
+        unsigned char *buf = (unsigned char *)calloc(w * h, 1);
+        if (!buf) continue;
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceGray();
+        CGContextRef ctx = CGBitmapContextCreate(buf, w, h, 8, w, cs, kCGImageAlphaNone);
+        if (ctx) {
+            CGImageRef sub = CGImageCreateWithImageInRect(snapshot.CGImage, px);
+            if (sub) {
+                CGContextDrawImage(ctx, CGRectMake(0, 0, (CGFloat)w, (CGFloat)h), sub);
+                CGImageRelease(sub);
+            }
+            CGContextRelease(ctx);
+        }
+        CGColorSpaceRelease(cs);
+
+        // 每行平均亮度
+        double *rows = (double *)calloc(h, sizeof(double));
+        double lo = 255, hi = 0;
+        for (size_t y = 0; y < h; y++) {
+            double sum = 0;
+            for (size_t x = 0; x < w; x++) sum += buf[y * w + x];
+            rows[y] = sum / (double)w;
+            lo = MIN(lo, rows[y]);
+            hi = MAX(hi, rows[y]);
+        }
+        if (hi - lo < 6) { free(rows); free(buf); continue; }   // 整片一个颜色，量不出来
+
+        // 目标键的上边界：在 box 里找「由暗转亮」最明显的那一行。
+        // 键盘行与行之间有一条底色缝（占 6~7pt），缝下面就是这一行的键帽，
+        // 所以最强的正梯度就落在键帽顶边上。用 3 行平滑，避免键面文字把单行
+        // 亮度拉歪；box 只向上扩 26pt（不到半个行距），上一行的键帽顶进不来。
+        double bestG = 0;
+        NSInteger bestY = -1;
+        for (size_t y = 3; y + 1 < h; y++) {
+            double before = (rows[y - 3] + rows[y - 2] + rows[y - 1]) / 3.0;
+            double after = (rows[y] + rows[y + 1]) / 2.0;
+            double g = after - before;
+            if (g > bestG) { bestG = g; bestY = (NSInteger)y; }
+        }
+        free(rows);
+        free(buf);
+        if (bestY < 0 || bestG < (hi - lo) * 0.22) continue;   // 边界不明显，不可信
+
+        double shift = ((double)bestY - pad * s) / s;
+        if (isfinite(shift) && fabs(shift) < 80) [shifts addObject:@(shift)];
+    }
+    if (shifts.count < 2) return 0;
+    // 两个探针得说同一件事才敢动，否则宁可不动
+    double lo = 1e9, hi = -1e9;
+    for (NSNumber *n in shifts) { lo = MIN(lo, n.doubleValue); hi = MAX(hi, n.doubleValue); }
+    if (hi - lo > 6.0) return 0;
+    CGFloat shift = (CGFloat)LDDMedianOf(shifts);
+    if (fabs(shift) < 5.0) return 0;
+    LDDDiagLog(@"[capture] screen shift %.1fpt detected by %lu probe(s), %.1f..%.1f",
+               shift, (unsigned long)shifts.count, lo, hi);
+    return shift;
 }
 
 /// 用真实键视图校正 keyplane 的 rect。
@@ -1377,6 +1473,66 @@ static void LDDShowCaptureSuccessAlert(NSInteger count, NSString *kindLabel, NSS
     });
 }
 
+/// 键盘弹出 / 切换深浅色 / 换输入法时有一段两三百毫秒的滑入或高度动画。
+/// 这段时间里 layoutSubviews 已经按**最终**位置吐出 rect，但屏幕上的键盘还在动，
+/// 整屏截图抓到的是位移中的画面：每颗键都会整体错开半个键（「浅色对、深色全错」
+/// 就是这么来的，两次的 keys.json 坐标一模一样，只有截图内容不同）。
+/// 判断用「屏幕坐标」而不是「相对父视图」：键盘动画通常作用在 window 或它的
+/// 父视图上，layout 在自己父视图里的 frame 一直不变，只有连 window.frame 一起算
+/// 才能看出它其实还在滑。
+static BOOL LDDLayoutHasSettled(UIView *layout) {
+    static NSMutableDictionary<NSString *, NSValue *> *lastRects = nil;
+    static NSMutableDictionary<NSString *, NSNumber *> *tries = nil;
+    static NSMutableDictionary<NSString *, NSNumber *> *stamps = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        lastRects = [NSMutableDictionary dictionary];
+        tries = [NSMutableDictionary dictionary];
+        stamps = [NSMutableDictionary dictionary];
+    });
+    UIWindow *win = layout.window;
+    if (!win) return YES;
+
+    CGRect inWin = [layout convertRect:layout.bounds toView:win];
+    CGRect winFrame = win.frame;
+    CGRect onScreen = CGRectMake(winFrame.origin.x + inWin.origin.x,
+                                 winFrame.origin.y + inWin.origin.y,
+                                 inWin.size.width, inWin.size.height);
+
+    NSString *key = [NSString stringWithFormat:@"%p", (__bridge void *)layout];
+    NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+    NSTimeInterval stamp = [stamps[key] doubleValue];
+    BOOL freshRound = (now - stamp > 0.8);      // 隔了这么久，多半是收起后重新弹出
+    stamps[key] = @(now);
+
+    NSValue *prev = lastRects[key];
+    lastRects[key] = [NSValue valueWithCGRect:onScreen];
+
+    BOOL same = NO;
+    if (prev) {
+        CGRect p = prev.CGRectValue;
+        same = fabs(p.origin.x - onScreen.origin.x) < 0.6 &&
+               fabs(p.origin.y - onScreen.origin.y) < 0.6 &&
+               fabs(p.size.width - onScreen.size.width) < 0.6 &&
+               fabs(p.size.height - onScreen.size.height) < 0.6;
+    }
+    // 新的一轮：即使和上次留下的坐标一样，也再等一拍确认（键盘可能正从
+    // 上一轮的位置滑回来，恰好路过同一个点）。
+    if (same && !freshRound) { tries[key] = @0; return YES; }
+
+    NSInteger t = [tries[key] integerValue];
+    if (t >= 10) {
+        tries[key] = @0;
+        LDDDiagLog(@"[capture] layout still moving after %ld tries, capture anyway", (long)t);
+        return YES;
+    }
+    tries[key] = @(t + 1);
+    LDDDiagLog(@"[capture] layout settling %ld/10 screenY=%.1f (prev=%.1f, fresh=%d)",
+               (long)(t + 1), onScreen.origin.y,
+               prev ? prev.CGRectValue.origin.y : -1, freshRound ? 1 : 0);
+    return NO;
+}
+
 /// 把当前键盘逐键截成 UIImage 并交给 ThemeManager 打包。
 /// hintLayout：触发本次抓取的键盘布局视图（layoutSubviews 里的 self）。
 ///            iOS 16 系统键盘可能渲染在 kbd 进程里，那里拿不到
@@ -1470,6 +1626,27 @@ static BOOL LDDCaptureSystemKeysNow(UIView *hintLayout, BOOL automatic) {
         LDDDiagLog(@"[capture] auto skip, plane=%@ appearance=%@ captured in this keyboard session",
                    planeName.length ? planeName : keyboardKind, appearance);
         return YES;
+    }
+
+    // 键盘还在滑入 / 换高度动画里就先别截，否则整屏截图和 rect 差半颗键。
+    // 同一块键盘只留一条等待链：layoutSubviews 会反复触发这里，不挡住的话
+    // 几条链最后同时「等到稳定」，一次弹出写出好几条一模一样的记录。
+    static __weak UIView *gLDDSettleLayout = nil;
+    static NSTimeInterval gLDDSettleAt = 0;
+    NSTimeInterval kickNow = [NSDate date].timeIntervalSince1970;
+    if (gLDDSettleLayout == layout && kickNow - gLDDSettleAt < 1.0) {
+        LDDDiagLog(@"[capture] settle already queued for this layout");
+        return NO;
+    }
+    if (!LDDLayoutHasSettled(layout)) {
+        gLDDSettleLayout = layout;
+        gLDDSettleAt = kickNow;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.09 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            gLDDSettleLayout = nil;
+            LDDCaptureSystemKeysNow(layout, automatic);
+        });
+        return NO;
     }
 
     // 2) 合并：以 keyplane 几何为准（覆盖全部按键），有真视图的键再借它的字符/名字
@@ -1587,6 +1764,21 @@ static BOOL LDDCaptureSystemKeysNow(UIView *hintLayout, BOOL automatic) {
                layout.bounds.size.width, layout.bounds.size.height);
 
     NSInteger blankCount = 0;
+
+    // 测量：这张截图里的键盘是不是比 rect 低了/高了一截（滑动动画没等干净）。
+    // 有偏移就整片 rect 跟着移，别让每张图都带着上一行的残影。
+    CGFloat screenShift = LDDMeasureVerticalShift(snapshot, layout, snapshotRoot, items);
+    if (fabs(screenShift) >= 5.0) {
+        NSMutableArray<NSDictionary *> *moved = [NSMutableArray arrayWithCapacity:items.count];
+        for (NSDictionary *it in items) {
+            NSMutableDictionary *m = [it mutableCopy];
+            m[@"rect"] = [NSValue valueWithCGRect:
+                          CGRectOffset([(NSValue *)it[@"rect"] CGRectValue], 0, screenShift)];
+            [moved addObject:m];
+        }
+        items = moved;
+    }
+
     NSMutableArray<NSDictionary *> *entries = LDDCropItems(items, layout, snapshotRoot, snapshot, scale, &blankCount);
     // 26 键字母键没有真实视图，全靠 keyplane 几何。几何一旦带整体缩放，
     // 33 颗照样能裁出 33 张图（只是每张都是半颗键的切片），用「裁出几张」
@@ -2064,7 +2256,7 @@ static BOOL gLDDLoggedLayoutDump = NO;
         // 1.0.28：这里不再取 currentTheme（那会触发整轮皮肤扫描 + 图片解码）。
         // 启动阶段只读一个开关值，成本几乎为零；皮肤等键盘真出现时再加载。
         BOOL enabled = [LDDThemeManager shared].enabled;
-        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.37", enabled ? 1 : 0);
+        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.38", enabled ? 1 : 0);
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
                                         NULL, LDDPreferencesChanged,
                                         (__bridge CFStringRef)LDDThemeDidChangeNotification,
