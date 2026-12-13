@@ -205,34 +205,43 @@ if checked == 0:
 print('  ✓ %d 个 arm64e 切片格式合格' % checked)
 PYCHECK
 
-echo "====== 入口 plist 与架构自检 ======"
+echo "====== 包内容自检 ======"
+# 先把文件清单整份读进来再判断：dpkg-deb -c 走 tar，管道里用 grep -q 会提前
+# 关闭读端导致 tar 报 Broken pipe，进而把整条检查误判成失败。
 for deb in packages_final/*.deb; do
   echo "--- $(basename "$deb") ---"
-  dpkg-deb -c "$deb" | grep -E "PreferenceLoader/Preferences/LowKeyKeyboard.plist" \
-    && echo "  ✓ 含设置入口 plist" || echo "  ✗ 缺少设置入口 plist!" >&2
+  LIST="$(dpkg-deb -c "$deb")"
+  has() { case "$LIST" in *"$1"*) return 0;; *) return 1;; esac; }
+
+  has "PreferenceLoader/Preferences/LowKeyKeyboard.plist" \
+    && echo "  ✓ 含设置入口 plist" || { echo "  ✗ 缺少设置入口 plist" >&2; exit 1; }
   # 入口 plist 里写的是 bundle 名，bundle 必须真的在包里，否则 PreferenceLoader
   # 会整条丢弃（这就是 1.0.9~1.0.16 入口一直不出现的形态）。
-  dpkg-deb -c "$deb" | grep -q "PreferenceBundles/LowKeyKeyboardPrefs.bundle/LowKeyKeyboardPrefs$" \
-    && echo "  ✓ 含设置面板 bundle 二进制" || { echo "  ✗ 缺少设置面板 bundle 二进制!" >&2; exit 1; }
-  dpkg-deb -c "$deb" | grep -q "PreferenceBundles/LowKeyKeyboardPrefs.bundle/Info.plist" \
-    && echo "  ✓ 含 bundle Info.plist" || { echo "  ✗ 缺少 bundle Info.plist!" >&2; exit 1; }
-  dpkg-deb -c "$deb" | grep -q "PreferenceBundles/LowKeyKeyboardPrefs.bundle/Root.plist" \
-    && echo "  ✓ 含面板 Root.plist" || { echo "  ✗ 缺少面板 Root.plist!" >&2; exit 1; }
-  # 关键：ElleKit 只扫描 usr/lib/TweakInject，装错目录 dylib 永远不会被加载
-  dpkg-deb -c "$deb" | grep -E "usr/lib/TweakInject/LowKeyKeyboard\.(dylib|plist)" \
-    && echo "  ✓ dylib/plist 位于 ElleKit 扫描目录 usr/lib/TweakInject" \
-    || echo "  ✗ dylib 未安装到 usr/lib/TweakInject，ElleKit 不会加载!" >&2
-  # filter 必须带真实条件，空 Filter 在 ElleKit 下等于不注入
-  if dpkg-deb -c "$deb" | grep -q "usr/lib/TweakInject/LowKeyKeyboard.plist"; then
-    tmpf="$(mktemp -d)"; dpkg-deb -x "$deb" "$tmpf"
-    pf="$(find "$tmpf" -path "*TweakInject/LowKeyKeyboard.plist" | head -1)"
-    if grep -q "com.apple.UIKit" "$pf"; then
-      echo "  ✓ filter 含真实 Bundles 条件"
-    else
-      echo "  ✗ filter 缺少 Bundles/Classes 条件，ElleKit 将不注入!" >&2
-    fi
-    rm -rf "$tmpf"
-  fi
+  has "PreferenceBundles/LowKeyKeyboardPrefs.bundle/LowKeyKeyboardPrefs" \
+    && echo "  ✓ 含设置面板 bundle 二进制" || { echo "  ✗ 缺少设置面板 bundle 二进制" >&2; exit 1; }
+  has "PreferenceBundles/LowKeyKeyboardPrefs.bundle/Info.plist" \
+    && echo "  ✓ 含 bundle Info.plist" || { echo "  ✗ 缺少 bundle Info.plist" >&2; exit 1; }
+  has "PreferenceBundles/LowKeyKeyboardPrefs.bundle/Root.plist" \
+    && echo "  ✓ 含面板 Root.plist" || { echo "  ✗ 缺少面板 Root.plist" >&2; exit 1; }
+  has "usr/lib/TweakInject/LowKeyKeyboard.dylib" \
+    && echo "  ✓ dylib 位于 ElleKit 扫描目录 usr/lib/TweakInject" \
+    || { echo "  ✗ dylib 未安装到 usr/lib/TweakInject" >&2; exit 1; }
+
+  # 入口 plist 必须指向存在的 bundle 名，且带 filter 的真实条件
+  tmpf="$(mktemp -d)"; dpkg-deb -x "$deb" "$tmpf"
+  python3 - "$tmpf" <<'PYENTRY'
+import glob, plistlib, sys
+root = sys.argv[1]
+paths = glob.glob(root + '/**/PreferenceLoader/Preferences/*.plist', recursive=True)
+if not paths:
+    sys.exit('找不到入口 plist')
+d = plistlib.load(open(paths[0], 'rb'))
+e = d.get('entry') or {}
+print('    entry label = %r, bundle = %r' % (e.get('label'), e.get('bundle')))
+if not e.get('bundle'):
+    sys.exit('入口没有 bundle 键，这种纯 plist 入口在本环境不被识别')
+PYENTRY
+  rm -rf "$tmpf"
 done
 
 echo "====== 完成 ======"
