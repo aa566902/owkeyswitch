@@ -33,6 +33,10 @@ include $(THEOS)/makefiles/common.mk
 TWEAK_NAME = LowKeyKeyboard
 LowKeyKeyboard_FILES = Tweak.xm Core/LDDTheme.m Core/LDDThemeManager.m Core/LDDZipArchive.m
 LowKeyKeyboard_CFLAGS = -fobjc-arc -I$(SRCROOT)/Core -Wno-unused-function -Wno-deprecated-declarations -Wno-unused-variable
+# 新版 macOS ld64 不允许「shared cache eligible dylib 链接 ineligible 的 CydiaSubstrate」，
+# 会以 ld: Shared cache eligible dylib cannot link to ineligible dylib 失败。
+# 需显式退出 dyld shared cache 合规检查。
+LowKeyKeyboard_LDFLAGS = -Wl,-not_for_dyld_shared_cache
 LowKeyKeyboard_FRAMEWORKS = UIKit Foundation CoreGraphics QuartzCore
 LowKeyKeyboard_LIBRARIES = z
 # 关键（v1.0.4）：ElleKit（多巴胺 / palera1n rootless 的注入器）只会扫描
