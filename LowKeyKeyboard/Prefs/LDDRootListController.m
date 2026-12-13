@@ -122,6 +122,198 @@
 
 @end
 
+#pragma mark - 抓取记录行（点击分享 / 左滑删除）
+
+@interface LDDCaptureRow : UIView <UIGestureRecognizerDelegate>
+@property (nonatomic, strong) NSDictionary *info;
+@property (nonatomic, copy) void (^onShare)(NSDictionary *info);
+@property (nonatomic, copy) void (^onDelete)(NSDictionary *info);
+- (void)configureWithInfo:(NSDictionary *)info;
+- (void)closeSwipe;
+@end
+
+@implementation LDDCaptureRow {
+    UIView *_content;
+    UIButton *_deleteButton;
+    UILabel *_titleLabel;
+    UILabel *_subLabel;
+    UIImageView *_icon;
+    BOOL _open;
+    CGFloat _startX;
+}
+
+static const CGFloat kLDDDeleteWidth = 74.0;
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (!self) return nil;
+    self.clipsToBounds = YES;
+
+    _deleteButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    _deleteButton.translatesAutoresizingMaskIntoConstraints = NO;
+    _deleteButton.backgroundColor = [UIColor systemRedColor];
+    _deleteButton.layer.cornerRadius = 12;
+    if (@available(iOS 13.0, *)) _deleteButton.layer.cornerCurve = kCACornerCurveContinuous;
+    [_deleteButton setTitle:@"删除" forState:UIControlStateNormal];
+    [_deleteButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    _deleteButton.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
+    [_deleteButton addTarget:self action:@selector(deleteTapped) forControlEvents:UIControlEventTouchUpInside];
+    [self addSubview:_deleteButton];
+
+    _content = [[UIView alloc] init];
+    _content.translatesAutoresizingMaskIntoConstraints = NO;
+    _content.backgroundColor = [UIColor tertiarySystemBackgroundColor];
+    _content.layer.cornerRadius = 12;
+    if (@available(iOS 13.0, *)) _content.layer.cornerCurve = kCACornerCurveContinuous;
+    [self addSubview:_content];
+
+    _icon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"doc.zipper"]];
+    _icon.translatesAutoresizingMaskIntoConstraints = NO;
+    _icon.tintColor = [UIColor systemGreenColor];
+    _icon.contentMode = UIViewContentModeScaleAspectFit;
+    [_content addSubview:_icon];
+
+    _titleLabel = [UILabel new];
+    _titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    _titleLabel.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightMedium];
+    _titleLabel.textColor = [UIColor labelColor];
+    _titleLabel.numberOfLines = 1;
+    [_content addSubview:_titleLabel];
+
+    _subLabel = [UILabel new];
+    _subLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    _subLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightRegular];
+    _subLabel.textColor = [UIColor secondaryLabelColor];
+    _subLabel.numberOfLines = 1;
+    _subLabel.adjustsFontSizeToFitWidth = YES;
+    _subLabel.minimumScaleFactor = 0.8;
+    [_content addSubview:_subLabel];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [_deleteButton.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
+        [_deleteButton.topAnchor constraintEqualToAnchor:self.topAnchor],
+        [_deleteButton.bottomAnchor constraintEqualToAnchor:self.bottomAnchor],
+        [_deleteButton.widthAnchor constraintEqualToConstant:kLDDDeleteWidth],
+
+        [_content.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
+        [_content.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
+        [_content.topAnchor constraintEqualToAnchor:self.topAnchor],
+        [_content.bottomAnchor constraintEqualToAnchor:self.bottomAnchor],
+
+        [_icon.leadingAnchor constraintEqualToAnchor:_content.leadingAnchor constant:12],
+        [_icon.centerYAnchor constraintEqualToAnchor:_content.centerYAnchor],
+        [_icon.widthAnchor constraintEqualToConstant:20],
+        [_icon.heightAnchor constraintEqualToConstant:20],
+
+        [_titleLabel.leadingAnchor constraintEqualToAnchor:_icon.trailingAnchor constant:10],
+        [_titleLabel.topAnchor constraintEqualToAnchor:_content.topAnchor constant:10],
+        [_titleLabel.trailingAnchor constraintEqualToAnchor:_content.trailingAnchor constant:-12],
+
+        [_subLabel.leadingAnchor constraintEqualToAnchor:_titleLabel.leadingAnchor],
+        [_subLabel.topAnchor constraintEqualToAnchor:_titleLabel.bottomAnchor constant:2],
+        [_subLabel.trailingAnchor constraintEqualToAnchor:_titleLabel.trailingAnchor],
+    ]];
+
+    UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePan:)];
+    pan.delegate = self;
+    [_content addGestureRecognizer:pan];
+
+    UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleTap:)];
+    [_content addGestureRecognizer:tap];
+
+    UILongPressGestureRecognizer *longPress = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(handleLongPress:)];
+    [_content addGestureRecognizer:longPress];
+    return self;
+}
+
+- (void)configureWithInfo:(NSDictionary *)info {
+    self.info = info;
+    NSTimeInterval t = [info[@"time"] doubleValue];
+    NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
+    fmt.dateFormat = @"MM-dd HH:mm:ss";
+    NSString *when = t > 0 ? [fmt stringFromDate:[NSDate dateWithTimeIntervalSince1970:t]] : (info[@"name"] ?: @"抓取记录");
+
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    id count = info[@"count"];
+    if ([count respondsToSelector:@selector(integerValue)] && [count integerValue] > 0) {
+        [parts addObject:[NSString stringWithFormat:@"%@ 键", count]];
+    }
+    NSArray *planes = [info[@"planes"] isKindOfClass:[NSArray class]] ? info[@"planes"] : nil;
+    NSMutableArray<NSString *> *planeNames = [NSMutableArray array];
+    for (id k in planes) {
+        if (![k isKindOfClass:[NSString class]]) continue;
+        NSString *label = k;
+        if ([k isEqualToString:@"qwerty"]) label = @"全键盘";
+        else if ([k isEqualToString:@"nine"]) label = @"九宫格";
+        else if ([k isEqualToString:@"numbers"]) label = @"数字";
+        else if ([k isEqualToString:@"symbols"]) label = @"符号";
+        else if ([k isEqualToString:@"emoji"]) label = @"表情";
+        if (![planeNames containsObject:label]) [planeNames addObject:label];
+    }
+    if (planeNames.count) [parts addObject:[planeNames componentsJoinedByString:@" + "]];
+    if (parts.count == 0) [parts addObject:@"点击分享"];
+
+    _titleLabel.text = when;
+    _subLabel.text = [parts componentsJoinedByString:@" · "];
+    [self closeSwipe];
+}
+
+- (void)closeSwipe {
+    _open = NO;
+    [UIView animateWithDuration:0.2 animations:^{
+        self->_content.transform = CGAffineTransformIdentity;
+    }];
+}
+
+- (void)handlePan:(UIPanGestureRecognizer *)gesture {
+    CGPoint translation = [gesture translationInView:self];
+    if (gesture.state == UIGestureRecognizerStateBegan) {
+        _startX = _content.transform.tx;
+    }
+    CGFloat dx = _startX + translation.x;
+    dx = MAX(-kLDDDeleteWidth, MIN(0, dx));
+    _content.transform = CGAffineTransformMakeTranslation(dx, 0);
+
+    if (gesture.state == UIGestureRecognizerStateEnded ||
+        gesture.state == UIGestureRecognizerStateCancelled) {
+        CGFloat velocity = [gesture velocityInView:self].x;
+        BOOL shouldOpen = (dx < -kLDDDeleteWidth * 0.45) || velocity < -350;
+        _open = shouldOpen;
+        [UIView animateWithDuration:0.22 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
+            self->_content.transform = CGAffineTransformMakeTranslation(shouldOpen ? -kLDDDeleteWidth : 0, 0);
+        } completion:nil];
+    }
+}
+
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer {
+    if ([gestureRecognizer isKindOfClass:[UIPanGestureRecognizer class]]) {
+        CGPoint v = [(UIPanGestureRecognizer *)gestureRecognizer velocityInView:self];
+        // 只在明显是横向滑动时接管，纵向留给外层滚动
+        return fabs(v.x) > fabs(v.y);
+    }
+    return YES;
+}
+
+- (void)handleTap:(UITapGestureRecognizer *)gesture {
+    if (_open) {
+        [self closeSwipe];
+        return;
+    }
+    if (self.onShare) self.onShare(self.info);
+}
+
+- (void)handleLongPress:(UILongPressGestureRecognizer *)gesture {
+    if (gesture.state != UIGestureRecognizerStateBegan) return;
+    if (self.onDelete) self.onDelete(self.info);
+}
+
+- (void)deleteTapped {
+    [self closeSwipe];
+    if (self.onDelete) self.onDelete(self.info);
+}
+
+@end
+
 #pragma mark - 设置控制器
 
 @interface LDDRootListController : PSListController <UIDocumentPickerDelegate, UINavigationControllerDelegate> {
@@ -133,7 +325,15 @@
 @property (nonatomic, strong) UIView *skinContainer;
 @property (nonatomic, strong) NSMutableArray<LDDThemeCell *> *themeCells;
 @property (nonatomic, strong) UILabel *captureStatusLabel;
+@property (nonatomic, strong) UISwitch *captureSwitch;
+@property (nonatomic, strong) UIButton *captureActionButton;
+@property (nonatomic, strong) UIStackView *captureListStack;
+@property (nonatomic, strong) UILabel *captureEmptyLabel;
+@property (nonatomic, strong) UISwitch *diagSwitch;
+@property (nonatomic, strong) UILabel *diagStatusLabel;
+@property (nonatomic, strong) UIButton *diagCopyButton;
 - (NSString *)captureStatusText;
+- (void)reloadCaptureRows;
 - (void)startSystemKeyCapture;
 - (void)shareCaptureZip:(NSString *)zipPath;
 @end
@@ -407,53 +607,96 @@
     [exportButton addTarget:self action:@selector(exportFormatTapped) forControlEvents:UIControlEventTouchUpInside];
     [stack addArrangedSubview:exportButton];
 
-    // ── 逐键抓取系统键盘：每颗键一张图，命名与微信输入法皮肤一致
-    UIButton *captureButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    captureButton.translatesAutoresizingMaskIntoConstraints = NO;
-    captureButton.backgroundColor = [UIColor secondarySystemBackgroundColor];
-    captureButton.layer.cornerRadius = 16;
-    if (@available(iOS 13.0, *)) captureButton.layer.cornerCurve = kCACornerCurveContinuous;
-    captureButton.layer.borderWidth = 1;
-    captureButton.layer.borderColor = [[UIColor systemGreenColor] colorWithAlphaComponent:0.28].CGColor;
+    // ── 抓取系统键盘皮肤：一个总开关 + 一个「抓当前键盘」按钮 + 历史记录
+    UIView *captureCard = [[UIView alloc] init];
+    captureCard.translatesAutoresizingMaskIntoConstraints = NO;
+    captureCard.backgroundColor = [UIColor secondarySystemBackgroundColor];
+    captureCard.layer.cornerRadius = 16;
+    if (@available(iOS 13.0, *)) captureCard.layer.cornerCurve = kCACornerCurveContinuous;
 
-    UIImageView *captureIcon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"square.grid.3x3.square"]];
-    captureIcon.translatesAutoresizingMaskIntoConstraints = NO;
-    captureIcon.tintColor = [UIColor systemGreenColor];
-    captureIcon.contentMode = UIViewContentModeScaleAspectFit;
-    [captureButton addSubview:captureIcon];
+    UIView *capTitleRow = [[UIView alloc] init];
+    capTitleRow.translatesAutoresizingMaskIntoConstraints = NO;
 
-    UILabel *captureTitle = [self labelWithText:@"抓取系统按键（全键盘 / 九宫格）"
-                                          font:[UIFont systemFontOfSize:15.5 weight:UIFontWeightSemibold]
-                                         color:[UIColor labelColor]];
-    captureTitle.translatesAutoresizingMaskIntoConstraints = NO;
-    UILabel *captureDesc = [self labelWithText:[self captureStatusText]
-                                         font:[UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular]
-                                        color:[UIColor secondaryLabelColor]];
-    captureDesc.translatesAutoresizingMaskIntoConstraints = NO;
-    captureDesc.adjustsFontSizeToFitWidth = YES;
-    captureDesc.minimumScaleFactor = 0.8;
-    captureDesc.numberOfLines = 2;
-    self.captureStatusLabel = captureDesc;
-    [captureButton addSubview:captureTitle];
-    [captureButton addSubview:captureDesc];
+    UIImageView *capIcon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"square.grid.3x3.square"]];
+    capIcon.translatesAutoresizingMaskIntoConstraints = NO;
+    capIcon.tintColor = [UIColor systemGreenColor];
+    capIcon.contentMode = UIViewContentModeScaleAspectFit;
+    [capTitleRow addSubview:capIcon];
+
+    UILabel *capTitle = [self labelWithText:@"抓取系统键盘皮肤"
+                                       font:[UIFont systemFontOfSize:15.5 weight:UIFontWeightSemibold]
+                                      color:[UIColor labelColor]];
+    capTitle.translatesAutoresizingMaskIntoConstraints = NO;
+    [capTitleRow addSubview:capTitle];
+
+    self.captureSwitch = [[UISwitch alloc] init];
+    self.captureSwitch.translatesAutoresizingMaskIntoConstraints = NO;
+    self.captureSwitch.onTintColor = [UIColor systemGreenColor];
+    self.captureSwitch.transform = CGAffineTransformMakeScale(0.88, 0.88);
+    [self.captureSwitch addTarget:self action:@selector(captureSwitchChanged:) forControlEvents:UIControlEventValueChanged];
+    [capTitleRow addSubview:self.captureSwitch];
 
     [NSLayoutConstraint activateConstraints:@[
-        [captureButton.heightAnchor constraintEqualToConstant:72],
-        [captureIcon.leadingAnchor constraintEqualToAnchor:captureButton.leadingAnchor constant:18],
-        [captureIcon.centerYAnchor constraintEqualToAnchor:captureButton.centerYAnchor],
-        [captureIcon.widthAnchor constraintEqualToConstant:22],
-        [captureIcon.heightAnchor constraintEqualToConstant:22],
-
-        [captureTitle.leadingAnchor constraintEqualToAnchor:captureIcon.trailingAnchor constant:12],
-        [captureTitle.topAnchor constraintEqualToAnchor:captureButton.topAnchor constant:14],
-        [captureTitle.trailingAnchor constraintEqualToAnchor:captureButton.trailingAnchor constant:-16],
-
-        [captureDesc.leadingAnchor constraintEqualToAnchor:captureTitle.leadingAnchor],
-        [captureDesc.topAnchor constraintEqualToAnchor:captureTitle.bottomAnchor constant:3],
-        [captureDesc.trailingAnchor constraintEqualToAnchor:captureButton.trailingAnchor constant:-16],
+        [capIcon.leadingAnchor constraintEqualToAnchor:capTitleRow.leadingAnchor],
+        [capIcon.centerYAnchor constraintEqualToAnchor:capTitleRow.centerYAnchor],
+        [capIcon.widthAnchor constraintEqualToConstant:20],
+        [capIcon.heightAnchor constraintEqualToConstant:20],
+        [capTitle.leadingAnchor constraintEqualToAnchor:capIcon.trailingAnchor constant:10],
+        [capTitle.topAnchor constraintEqualToAnchor:capTitleRow.topAnchor],
+        [capTitle.bottomAnchor constraintEqualToAnchor:capTitleRow.bottomAnchor],
+        [capTitle.trailingAnchor constraintLessThanOrEqualToAnchor:self.captureSwitch.leadingAnchor constant:-8],
+        [self.captureSwitch.trailingAnchor constraintEqualToAnchor:capTitleRow.trailingAnchor],
+        [self.captureSwitch.centerYAnchor constraintEqualToAnchor:capTitleRow.centerYAnchor],
+        [capTitleRow.heightAnchor constraintGreaterThanOrEqualToConstant:32],
     ]];
-    [captureButton addTarget:self action:@selector(captureSystemKeysTapped) forControlEvents:UIControlEventTouchUpInside];
-    [stack addArrangedSubview:captureButton];
+
+    UILabel *capDesc = [self labelWithText:@""
+                                      font:[UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular]
+                                     color:[UIColor secondaryLabelColor]];
+    capDesc.numberOfLines = 2;
+    self.captureStatusLabel = capDesc;
+
+    self.captureActionButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.captureActionButton.translatesAutoresizingMaskIntoConstraints = NO;
+    self.captureActionButton.backgroundColor = [UIColor tertiarySystemBackgroundColor];
+    self.captureActionButton.layer.cornerRadius = 10;
+    [self.captureActionButton setTitle:@"  抓取当前键盘" forState:UIControlStateNormal];
+    [self.captureActionButton setImage:[UIImage systemImageNamed:@"camera.viewfinder"] forState:UIControlStateNormal];
+    self.captureActionButton.tintColor = [UIColor systemGreenColor];
+    self.captureActionButton.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
+    [self.captureActionButton addTarget:self action:@selector(captureSystemKeysTapped) forControlEvents:UIControlEventTouchUpInside];
+    [self.captureActionButton.heightAnchor constraintEqualToConstant:42].active = YES;
+
+    UILabel *listTitle = [self labelWithText:@"抓取记录"
+                                        font:[UIFont systemFontOfSize:12 weight:UIFontWeightSemibold]
+                                       color:[UIColor secondaryLabelColor]];
+
+    self.captureListStack = [[UIStackView alloc] init];
+    self.captureListStack.axis = UILayoutConstraintAxisVertical;
+    self.captureListStack.spacing = 6;
+
+    self.captureEmptyLabel = [self labelWithText:@"还没有记录。点上面「抓取当前键盘」，抓完会出现在这里。"
+                                            font:[UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular]
+                                           color:[UIColor tertiaryLabelColor]];
+    self.captureEmptyLabel.numberOfLines = 2;
+
+    UIStackView *capStack = [[UIStackView alloc] initWithArrangedSubviews:
+        @[capTitleRow, capDesc, self.captureActionButton, listTitle, self.captureListStack, self.captureEmptyLabel]];
+    capStack.translatesAutoresizingMaskIntoConstraints = NO;
+    capStack.axis = UILayoutConstraintAxisVertical;
+    capStack.spacing = 10;
+    [capStack setCustomSpacing:4 afterView:capTitleRow];
+    [capStack setCustomSpacing:6 afterView:capDesc];
+    [capStack setCustomSpacing:14 afterView:self.captureActionButton];
+    [captureCard addSubview:capStack];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [capStack.topAnchor constraintEqualToAnchor:captureCard.topAnchor constant:14],
+        [capStack.leadingAnchor constraintEqualToAnchor:captureCard.leadingAnchor constant:16],
+        [capStack.trailingAnchor constraintEqualToAnchor:captureCard.trailingAnchor constant:-16],
+        [capStack.bottomAnchor constraintEqualToAnchor:captureCard.bottomAnchor constant:-14],
+    ]];
+    [stack addArrangedSubview:captureCard];
 
     // ── 皮肤格式说明（内置，自制皮肤时对照用）
     UIView *formatCard = [[UIView alloc] init];
@@ -505,32 +748,62 @@
     ]];
     [stack addArrangedSubview:formatCard];
 
-    // ── 诊断卡片：皮肤不生效时，用来确认 tweak 是否真的注入到了 App 进程
+    // ── 诊断卡片：默认关闭，需要排查时再打开；关闭会清掉上一次的记录
     UIView *diagCard = [[UIView alloc] init];
     diagCard.translatesAutoresizingMaskIntoConstraints = NO;
     diagCard.backgroundColor = [UIColor secondarySystemBackgroundColor];
     diagCard.layer.cornerRadius = 16;
     if (@available(iOS 13.0, *)) diagCard.layer.cornerCurve = kCACornerCurveContinuous;
 
+    UIView *diagTitleRow = [[UIView alloc] init];
+    diagTitleRow.translatesAutoresizingMaskIntoConstraints = NO;
+
     UILabel *diagTitle = [self labelWithText:@"运行诊断"
                                         font:[UIFont systemFontOfSize:14 weight:UIFontWeightSemibold]
                                        color:[UIColor labelColor]];
-    UILabel *diagStatus = [self labelWithText:[self lddDiagnosticSummary]
+    diagTitle.translatesAutoresizingMaskIntoConstraints = NO;
+    [diagTitleRow addSubview:diagTitle];
+
+    self.diagSwitch = [[UISwitch alloc] init];
+    self.diagSwitch.translatesAutoresizingMaskIntoConstraints = NO;
+    self.diagSwitch.transform = CGAffineTransformMakeScale(0.82, 0.82);
+    [self.diagSwitch addTarget:self action:@selector(diagSwitchChanged:) forControlEvents:UIControlEventValueChanged];
+    [diagTitleRow addSubview:self.diagSwitch];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [diagTitle.leadingAnchor constraintEqualToAnchor:diagTitleRow.leadingAnchor],
+        [diagTitle.topAnchor constraintEqualToAnchor:diagTitleRow.topAnchor],
+        [diagTitle.bottomAnchor constraintEqualToAnchor:diagTitleRow.bottomAnchor],
+        [diagTitle.trailingAnchor constraintLessThanOrEqualToAnchor:self.diagSwitch.leadingAnchor constant:-8],
+        [self.diagSwitch.trailingAnchor constraintEqualToAnchor:diagTitleRow.trailingAnchor],
+        [self.diagSwitch.centerYAnchor constraintEqualToAnchor:diagTitleRow.centerYAnchor],
+        [diagTitleRow.heightAnchor constraintGreaterThanOrEqualToConstant:30],
+    ]];
+
+    UILabel *diagHint = [self labelWithText:@"平时保持关闭。遇到皮肤不生效时再打开，复现一次后回来看这里；关闭会删掉上一次记录。"
+                                        font:[UIFont systemFontOfSize:11 weight:UIFontWeightRegular]
+                                       color:[UIColor tertiaryLabelColor]];
+    diagHint.numberOfLines = 0;
+
+    self.diagStatusLabel = [self labelWithText:@""
                                          font:[UIFont systemFontOfSize:12 weight:UIFontWeightRegular]
                                         color:[UIColor secondaryLabelColor]];
-    diagStatus.numberOfLines = 0;
+    self.diagStatusLabel.numberOfLines = 0;
 
-    UIButton *copyBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    [copyBtn setTitle:@"复制完整诊断日志" forState:UIControlStateNormal];
-    copyBtn.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
-    copyBtn.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
-    [copyBtn addTarget:self action:@selector(copyDiagTapped) forControlEvents:UIControlEventTouchUpInside];
-    [copyBtn.heightAnchor constraintEqualToConstant:28].active = YES;
+    self.diagCopyButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.diagCopyButton setTitle:@"复制完整诊断日志" forState:UIControlStateNormal];
+    self.diagCopyButton.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+    self.diagCopyButton.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
+    [self.diagCopyButton addTarget:self action:@selector(copyDiagTapped) forControlEvents:UIControlEventTouchUpInside];
+    [self.diagCopyButton.heightAnchor constraintEqualToConstant:28].active = YES;
 
-    UIStackView *diagStack = [[UIStackView alloc] initWithArrangedSubviews:@[diagTitle, diagStatus, copyBtn]];
+    UIStackView *diagStack = [[UIStackView alloc] initWithArrangedSubviews:
+        @[diagTitleRow, diagHint, self.diagStatusLabel, self.diagCopyButton]];
     diagStack.axis = UILayoutConstraintAxisVertical;
     diagStack.spacing = 8;
     diagStack.translatesAutoresizingMaskIntoConstraints = NO;
+    [diagStack setCustomSpacing:2 afterView:diagTitleRow];
+    [diagStack setCustomSpacing:10 afterView:diagHint];
     [diagCard addSubview:diagStack];
     [NSLayoutConstraint activateConstraints:@[
         [diagStack.topAnchor constraintEqualToAnchor:diagCard.topAnchor constant:14],
@@ -584,6 +857,65 @@
     self.skinContainer.userInteractionEnabled = manager.enabled ? YES : NO;
 
     if (self.captureStatusLabel) self.captureStatusLabel.text = [self captureStatusText];
+
+    // 抓取开关（默认开）
+    if (self.captureSwitch) self.captureSwitch.on = manager.captureEnabled;
+    if (self.captureActionButton) {
+        self.captureActionButton.enabled = manager.captureEnabled;
+        self.captureActionButton.alpha = manager.captureEnabled ? 1.0 : 0.4;
+    }
+    [self reloadCaptureRows];
+
+    // 诊断开关（默认关）
+    if (self.diagSwitch) self.diagSwitch.on = manager.diagnosticsEnabled;
+    if (self.diagStatusLabel) self.diagStatusLabel.text = [self lddDiagnosticSummary];
+    if (self.diagCopyButton) {
+        self.diagCopyButton.enabled = manager.diagnosticsEnabled;
+        self.diagCopyButton.alpha = manager.diagnosticsEnabled ? 1.0 : 0.4;
+    }
+}
+
+/// 重建「抓取记录」列表：点一条分享，左滑（或长按）删除
+- (void)reloadCaptureRows {
+    if (!self.captureListStack) return;
+    for (UIView *v in [self.captureListStack.arrangedSubviews copy]) {
+        [self.captureListStack removeArrangedSubview:v];
+        [v removeFromSuperview];
+    }
+    NSArray<NSDictionary *> *items = [[LDDThemeManager shared] systemKeyCaptures];
+    for (NSDictionary *info in items) {
+        LDDCaptureRow *row = [[LDDCaptureRow alloc] initWithFrame:CGRectZero];
+        row.translatesAutoresizingMaskIntoConstraints = NO;
+        [row configureWithInfo:info];
+        [row.heightAnchor constraintEqualToConstant:58].active = YES;
+
+        __weak typeof(self) weakSelf = self;
+        row.onShare = ^(NSDictionary *item) {
+            NSString *zip = item[@"zip"];
+            if ([zip isKindOfClass:[NSString class]] && zip.length) {
+                [weakSelf shareCaptureZip:zip];
+            }
+        };
+        row.onDelete = ^(NSDictionary *item) {
+            [weakSelf confirmDeleteCapture:item];
+        };
+        [self.captureListStack addArrangedSubview:row];
+    }
+    self.captureEmptyLabel.hidden = items.count > 0;
+}
+
+- (void)confirmDeleteCapture:(NSDictionary *)info {
+    NSString *zip = info[@"zip"];
+    if (![zip isKindOfClass:[NSString class]] || zip.length == 0) return;
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"删除这条抓取记录？"
+                                                               message:@"对应的 zip 文件也会一起删掉。"
+                                                        preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"删除" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        [[LDDThemeManager shared] deleteSystemKeyCaptureAtZip:zip];
+        [self reloadCaptureRows];
+    }]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:ac animated:YES completion:nil];
 }
 
 #pragma mark - 诊断
@@ -609,6 +941,9 @@
 }
 
 - (NSString *)lddDiagnosticSummary {
+    if (![LDDThemeManager shared].diagnosticsEnabled) {
+        return @"诊断已关闭，不会写入任何日志。\n需要排查时打开右上角开关，复现一次问题后回来看这里。";
+    }
     NSString *content = [self lddDiagContent];
     if (!content.length) {
         return @"还没有诊断记录。\n请先打开备忘录或微信弹出一次键盘，再回到本页查看。";
@@ -713,6 +1048,14 @@
 }
 
 - (void)copyDiagTapped {
+    if (![LDDThemeManager shared].diagnosticsEnabled) {
+        UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"诊断没有打开"
+            message:@"打开「运行诊断」开关，复现一次问题后再复制。"
+            preferredStyle:UIAlertControllerStyleAlert];
+        [ac addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+        [self presentViewController:ac animated:YES completion:nil];
+        return;
+    }
     NSString *content = [self lddDiagContent] ?: @"(暂无日志)";
     [UIPasteboard generalPasteboard].string = content;
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"已复制诊断日志"
@@ -723,6 +1066,35 @@
 }
 
 #pragma mark - 动作
+
+- (void)captureSwitchChanged:(UISwitch *)sender {
+    [LDDThemeManager shared].captureEnabled = sender.isOn;
+    self.captureActionButton.enabled = sender.isOn;
+    self.captureActionButton.alpha = sender.isOn ? 1.0 : 0.4;
+    if (self.captureStatusLabel) self.captureStatusLabel.text = [self captureStatusText];
+    UIImpactFeedbackGenerator *feedback = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+    [feedback impactOccurred];
+}
+
+- (void)diagSwitchChanged:(UISwitch *)sender {
+    [LDDThemeManager shared].diagnosticsEnabled = sender.isOn;
+    if (!sender.isOn) {
+        // 关闭诊断就把上一次的记录一起删掉，避免下次打开时看到过期内容
+        NSFileManager *fm = [NSFileManager defaultManager];
+        for (NSString *p in [self lddDiagPaths]) {
+            [fm removeItemAtPath:p error:NULL];
+        }
+    } else {
+        LDDDiagLog(@"[diag] enabled by user");
+    }
+    if (self.diagStatusLabel) self.diagStatusLabel.text = [self lddDiagnosticSummary];
+    if (self.diagCopyButton) {
+        self.diagCopyButton.enabled = sender.isOn;
+        self.diagCopyButton.alpha = sender.isOn ? 1.0 : 0.4;
+    }
+    UIImpactFeedbackGenerator *feedback = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+    [feedback impactOccurred];
+}
 
 - (void)masterSwitchChanged:(UISwitch *)sender {
     [LDDThemeManager shared].enabled = sender.isOn;
@@ -765,6 +1137,9 @@
 #pragma mark - 抓取皮肤格式
 
 - (NSString *)captureStatusText {
+    if (![LDDThemeManager shared].captureEnabled) {
+        return @"抓取已关闭。打开右侧开关后，点「抓取当前键盘」开始。";
+    }
     NSDictionary *info = [[LDDThemeManager shared] lastSystemKeyCaptureInfo];
     if (!info) {
         return @"点一下，回任意输入框弹出键盘，自动把每颗键抓成独立 PNG";
@@ -798,31 +1173,17 @@
 }
 
 - (void)captureSystemKeysTapped {
-    NSDictionary *info = [[LDDThemeManager shared] lastSystemKeyCaptureInfo];
-    NSString *zip = info[@"zip"];
-    BOOL hasZip = [zip isKindOfClass:[NSString class]] &&
-                  [[NSFileManager defaultManager] fileExistsAtPath:zip];
-
-    if (!hasZip) {
-        [self startSystemKeyCapture];
+    // 不再弹「抓取 / 分享最近一次」的选择框：每次抓取都会在下方留一条记录，
+    // 想分享直接点那条记录就行。
+    if (![LDDThemeManager shared].captureEnabled) {
+        UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"抓取已关闭"
+            message:@"先打开「抓取系统键盘皮肤」右侧的开关。"
+            preferredStyle:UIAlertControllerStyleAlert];
+        [ac addAction:[UIAlertAction actionWithTitle:@"知道了" style:UIAlertActionStyleDefault handler:nil]];
+        [self presentViewController:ac animated:YES completion:nil];
         return;
     }
-    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"系统按键抓取"
-                                                                  message:@"可以反复抓：全键盘、九宫格、数字页各抓一次，会自动合并到同一套「系统键盘（原生）」。"
-                                                           preferredStyle:UIAlertControllerStyleActionSheet];
-    [sheet addAction:[UIAlertAction actionWithTitle:@"抓取当前键盘" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        [self startSystemKeyCapture];
-    }]];
-    [sheet addAction:[UIAlertAction actionWithTitle:@"分享最近一次抓取" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        [self shareCaptureZip:zip];
-    }]];
-    [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    if (sheet.popoverPresentationController) {
-        sheet.popoverPresentationController.sourceView = self.view;
-        sheet.popoverPresentationController.sourceRect = CGRectMake(self.view.bounds.size.width * 0.5,
-                                                                   self.view.bounds.size.height * 0.5, 1, 1);
-    }
-    [self presentViewController:sheet animated:YES completion:nil];
+    [self startSystemKeyCapture];
 }
 
 - (void)startSystemKeyCapture {
@@ -834,7 +1195,7 @@
     [feedback impactOccurred];
 
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"已排队，等键盘出现"
-        message:@"现在回到任意 App，点一下输入框让键盘弹出来。\n用系统「英文 / 拼音」键盘抓；要九宫格就先切到九宫格再点一次，两次会自动合并到同一套皮肤。\n键盘完全弹出后约 1 秒自动逐键截图，完成后回这里选「系统键盘（原生）」就能用。"
+        message:@"现在回到任意 App，点一下输入框让键盘弹出来。\n用系统「英文 / 拼音」键盘抓；要九宫格就先切到九宫格再点一次，两次会自动合并到同一套皮肤。\n键盘完全弹出后约 1 秒自动逐键截图。抓完回到本页，记录会出现在卡片下方，点一下即可分享。"
         preferredStyle:UIAlertControllerStyleAlert];
     [ac addAction:[UIAlertAction actionWithTitle:@"知道了" style:UIAlertActionStyleDefault handler:nil]];
     [self presentViewController:ac animated:YES completion:nil];

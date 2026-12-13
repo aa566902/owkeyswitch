@@ -26,6 +26,8 @@ static NSString *const kLDDCaptureZipKey     = @"captureZip";
 static NSString *const kLDDCaptureCountKey   = @"captureCount";
 static NSString *const kLDDCaptureTimeKey    = @"captureTime";
 static NSString *const kLDDCaptureErrorKey   = @"captureError";
+static NSString *const kLDDDiagKey           = @"diagEnabled";
+static NSString *const kLDDCaptureEnabledKey = @"captureEnabled";
 
 // =====================================================================
 //  跨进程偏好（v1.0.3 重写：多路径 + 诊断）
@@ -43,6 +45,24 @@ static NSString *const kLDDCaptureErrorKey   = @"captureError";
 // 全局可写诊断日志。Tweak.xm 会写同一个文件。
 // 注意：iOS 16 的系统键盘在独立进程 kbd 中渲染，kbd 的沙盒比 App 更严，
 // 因此这里同时尝试多条路径（写成功哪条算哪条），设置页读取时也会全部扫一遍。
+/// 诊断开关：直接读 plist，不走 LDDPreferencesCopy，避免它自己打日志造成递归。
+/// 每秒最多读一次，调用频率再高也只有这点开销。
+static BOOL LDDDiagEnabledFast(void) {
+    static BOOL cached = NO;
+    static NSTimeInterval lastCheck = 0;
+    NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+    if (now - lastCheck < 1.0) return cached;
+    lastCheck = now;
+    NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:
+        @"/var/mobile/Library/Preferences/com.lowkey.keyboard.plist"];
+    if (![d isKindOfClass:[NSDictionary class]]) {
+        d = [NSDictionary dictionaryWithContentsOfFile:
+            @"/var/jb/var/mobile/Library/Preferences/com.lowkey.keyboard.plist"];
+    }
+    cached = [d[kLDDDiagKey] boolValue];
+    return cached;
+}
+
 /// 只有真正需要看的进程才写全量日志。被注入的进程有几十个（壁纸扩展、
 /// 各类 XPC 守护进程…），每个都往同一个文件里写 prefs / refresh 明细，
 /// 注销瞬间几十个进程同时 fopen 同一个文件，本身就是一笔可观的开销。
@@ -66,6 +86,9 @@ static BOOL LDDVerboseLogProcess(void) {
 }
 
 void LDDDiagLog(NSString *fmt, ...) {
+    // 诊断默认关闭：不打开就一个字节都不写。以前是常年全量记录，
+    // 几十个注入进程往同一个文件追加，既拖慢注销也占空间。
+    if (!LDDDiagEnabledFast()) return;
     va_list args; va_start(args, fmt);
     NSString *msg = [[NSString alloc] initWithFormat:fmt arguments:args];
     va_end(args);
@@ -487,6 +510,34 @@ static NSString *LDDMatchImage(NSArray<NSString *> *files, NSArray<NSString *> *
     LDDPostDarwinNotification(LDDThemeDidChangeNotification);
 }
 
+/// 诊断默认关闭。只有用户手动打开才写日志。
+- (BOOL)diagnosticsEnabled {
+    id v = LDDPreferencesCopyCached(kLDDDiagKey);
+    return [v respondsToSelector:@selector(boolValue)] ? [v boolValue] : NO;
+}
+
+- (void)setDiagnosticsEnabled:(BOOL)on {
+    LDDPreferencesSet(kLDDDiagKey, @(on));
+    LDDPostDarwinNotification(LDDThemeDidChangeNotification);
+}
+
+/// 抓取默认开启（用户装了插件就是要用这个功能）。
+- (BOOL)captureEnabled {
+    id v = LDDPreferencesCopyCached(kLDDCaptureEnabledKey);
+    if (!v) return YES;
+    return [v respondsToSelector:@selector(boolValue)] ? [v boolValue] : YES;
+}
+
+- (void)setCaptureEnabled:(BOOL)on {
+    LDDPreferencesSet(kLDDCaptureEnabledKey, @(on));
+    if (!on) {
+        // 关掉时把挂着的请求一起撤掉，避免键盘进程还在等
+        LDDPreferencesSet(kLDDCaptureRequestKey, @(0));
+        LDDPreferencesSet(kLDDCaptureHandledKey, @(0));
+    }
+    LDDPostDarwinNotification(LDDThemeDidChangeNotification);
+}
+
 - (void)ensureDirectories {
     NSFileManager *fm = [NSFileManager defaultManager];
     [fm createDirectoryAtPath:self.rootDirectory withIntermediateDirectories:YES attributes:nil error:NULL];
@@ -897,6 +948,134 @@ static NSData *LDDDemoBackgroundPNG(void) {
     return dir;
 }
 
+#pragma mark - 抓取记录索引
+
+- (NSArray<NSDictionary *> *)captureIndex {
+    NSMutableArray *all = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    for (NSString *root in [LDDThemeManager rootDirectoryCandidates]) {
+        NSData *data = [NSData dataWithContentsOfFile:
+            [root stringByAppendingPathComponent:@"captures.json"]];
+        if (!data) continue;
+        id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+        if (![obj isKindOfClass:[NSArray class]]) continue;
+        for (NSDictionary *e in obj) {
+            if (![e isKindOfClass:[NSDictionary class]]) continue;
+            NSString *zip = e[@"zip"];
+            if (![zip isKindOfClass:[NSString class]] || zip.length == 0) continue;
+            NSString *name = zip.lastPathComponent;
+            if ([seen containsObject:name]) continue;
+            [seen addObject:name];
+            [all addObject:e];
+        }
+    }
+    return all;
+}
+
+- (void)writeCaptureIndex:(NSArray *)list {
+    NSData *data = [NSJSONSerialization dataWithJSONObject:list
+                                                   options:NSJSONWritingPrettyPrinted
+                                                     error:NULL];
+    if (!data) return;
+    for (NSString *root in [LDDThemeManager rootDirectoryCandidates]) {
+        [[NSFileManager defaultManager] createDirectoryAtPath:root
+                                  withIntermediateDirectories:YES attributes:nil error:NULL];
+        [data writeToFile:[root stringByAppendingPathComponent:@"captures.json"] atomically:YES];
+    }
+}
+
+- (void)appendCaptureIndexEntry:(NSDictionary *)info {
+    NSString *zip = info[@"zip"];
+    if (![zip isKindOfClass:[NSString class]] || zip.length == 0) return;
+    NSString *name = zip.lastPathComponent;
+
+    NSMutableArray *list = [NSMutableArray array];
+    for (NSDictionary *e in [self captureIndex]) {
+        NSString *n = [e[@"zip"] lastPathComponent];
+        if (n && [n isEqualToString:name]) continue;
+        [list addObject:e];
+    }
+    [list insertObject:@{
+        @"zip": zip,
+        @"time": info[@"time"] ?: @(0),
+        @"count": info[@"count"] ?: @(0),
+        @"planes": info[@"planes"] ?: @[],
+        @"kind": info[@"kind"] ?: @"qwerty",
+        @"plane": info[@"plane"] ?: @"",
+    } atIndex:0];
+
+    // 最多留 12 条，超出的连 zip 一起删掉，避免占满用户空间
+    while (list.count > 12) {
+        NSDictionary *oldest = list.lastObject;
+        [list removeLastObject];
+        NSString *oldZip = oldest[@"zip"];
+        if (![oldZip isKindOfClass:[NSString class]]) continue;
+        for (NSString *root in [LDDThemeManager rootDirectoryCandidates]) {
+            [[NSFileManager defaultManager] removeItemAtPath:
+                [[root stringByAppendingPathComponent:@"Exports"]
+                    stringByAppendingPathComponent:oldZip.lastPathComponent] error:NULL];
+        }
+    }
+    [self writeCaptureIndex:list];
+}
+
+- (NSArray<NSDictionary *> *)systemKeyCaptures {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *dir = self.exportsDirectory;
+
+    NSMutableDictionary<NSString *, NSDictionary *> *indexByName = [NSMutableDictionary dictionary];
+    for (NSDictionary *e in [self captureIndex]) {
+        NSString *zip = e[@"zip"];
+        if ([zip isKindOfClass:[NSString class]] && zip.length) {
+            indexByName[zip.lastPathComponent] = e;
+        }
+    }
+
+    NSMutableArray<NSDictionary *> *out = [NSMutableArray array];
+    for (NSString *name in ([fm contentsOfDirectoryAtPath:dir error:NULL] ?: @[])) {
+        if (![name hasPrefix:@"系统键盘"] ||
+            ![name.pathExtension.lowercaseString isEqualToString:@"zip"]) continue;
+        NSString *full = [dir stringByAppendingPathComponent:name];
+        NSDictionary *attrs = [fm attributesOfItemAtPath:full error:NULL];
+        if (!attrs) continue;
+
+        NSMutableDictionary *item = [NSMutableDictionary dictionary];
+        item[@"zip"] = full;
+        item[@"name"] = name;
+        item[@"time"] = @([attrs[NSFileModificationDate] timeIntervalSince1970]);
+        NSDictionary *meta = indexByName[name];
+        if (meta) {
+            if (meta[@"count"]) item[@"count"] = meta[@"count"];
+            if (meta[@"planes"]) item[@"planes"] = meta[@"planes"];
+            if (meta[@"kind"]) item[@"kind"] = meta[@"kind"];
+            if (meta[@"time"]) item[@"time"] = meta[@"time"];
+        }
+        [out addObject:item];
+    }
+    [out sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        return [b[@"time"] compare:a[@"time"]];
+    }];
+    return out;
+}
+
+- (BOOL)deleteSystemKeyCaptureAtZip:(NSString *)zipPath {
+    if (zipPath.length == 0) return NO;
+    NSString *name = zipPath.lastPathComponent;
+    NSFileManager *fm = [NSFileManager defaultManager];
+    for (NSString *root in [LDDThemeManager rootDirectoryCandidates]) {
+        [fm removeItemAtPath:[[root stringByAppendingPathComponent:@"Exports"]
+                                 stringByAppendingPathComponent:name] error:NULL];
+    }
+    NSMutableArray *list = [NSMutableArray array];
+    for (NSDictionary *e in [self captureIndex]) {
+        NSString *n = [e[@"zip"] lastPathComponent];
+        if (n && [n isEqualToString:name]) continue;
+        [list addObject:e];
+    }
+    [self writeCaptureIndex:list];
+    return YES;
+}
+
 /// kbd 与设置进程的沙盒不同：同一个 /var/mobile 路径在两边可能一个可写一个只读。
 /// 逐键抓取要在 kbd 里写文件，所以先在候选根目录里挑一个真正能写的。
 - (NSString *)writableRootDirectory {
@@ -930,6 +1109,7 @@ static NSData *LDDDemoBackgroundPNG(void) {
 }
 
 - (void)requestSystemKeyCapture {
+    if (!self.captureEnabled) return;
     [self ensureDirectories];
     NSTimeInterval now = [NSDate date].timeIntervalSince1970;
     NSString *stamp = [NSString stringWithFormat:@"%.0f", now];
@@ -961,6 +1141,7 @@ static NSData *LDDDemoBackgroundPNG(void) {
 }
 
 - (BOOL)hasPendingSystemKeyCapture {
+    if (!self.captureEnabled) return NO;
     NSTimeInterval req = [self systemKeyCaptureRequestStamp];
     if (req <= 0) return NO;
     // 过期请求自动作废：用户点完「抓取」后如果没弹键盘就退出去了，
@@ -1256,11 +1437,22 @@ static NSString *LDDCaptureSafeName(NSString *name) {
       writeToFile:[keysDir stringByAppendingPathComponent:@"README.txt"]
       atomically:YES encoding:NSUTF8StringEncoding error:NULL];
 
-    // ---- 5) 打包（Exports 里留一份可直接分享的 zip）
+    // ---- 5) 打包：每次一个带时间戳的 zip，历史记录留在 Exports 里，
+    //        面板下方可以逐条分享 / 左滑删除。以前固定同名，抓第二次就把
+    //        第一次覆盖掉了。
     NSString *exports = self.exportsDirectory;
     [fm createDirectoryAtPath:exports withIntermediateDirectories:YES attributes:nil error:NULL];
-    NSString *zipPath = [exports stringByAppendingPathComponent:[baseName stringByAppendingString:@".zip"]];
-    [fm removeItemAtPath:zipPath error:NULL];
+    NSDateFormatter *stampFmt = [[NSDateFormatter alloc] init];
+    stampFmt.dateFormat = @"yyyyMMdd-HHmmss";
+    NSString *zipName = [NSString stringWithFormat:@"%@_%@.zip",
+                         @"系统键盘_逐键", [stampFmt stringFromDate:[NSDate date]]];
+    NSString *zipPath = [exports stringByAppendingPathComponent:zipName];
+    NSInteger dup = 2;
+    while ([fm fileExistsAtPath:zipPath]) {
+        zipName = [NSString stringWithFormat:@"%@_%@-%ld.zip", @"系统键盘_逐键",
+                   [stampFmt stringFromDate:[NSDate date]], (long)dup++];
+        zipPath = [exports stringByAppendingPathComponent:zipName];
+    }
     if (![LDDZipWriter writeZipAtPath:zipPath fromDirectory:packageDir error:error]) {
         return nil;
     }
@@ -1302,6 +1494,8 @@ static NSString *LDDCaptureSafeName(NSString *name) {
     for (NSString *root in [LDDThemeManager rootDirectoryCandidates]) {
         [infoData writeToFile:[root stringByAppendingPathComponent:@"capture_last.json"] atomically:YES];
     }
+    // 历史记录索引：设置面板下方按时间列出，可逐条分享 / 左滑删除
+    [self appendCaptureIndexEntry:info];
     LDDPreferencesSet(kLDDCaptureZipKey, zipPath);
     LDDPreferencesSet(kLDDCaptureCountKey, @(manifest.count));
     LDDPreferencesSet(kLDDCaptureTimeKey, @(now));

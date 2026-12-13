@@ -56,10 +56,24 @@ void LDDInvalidatePrefsCache(void);
 /// theme 传 nil 时抓当前正在用的皮肤。返回 zip 的绝对路径。
 - (nullable NSString *)exportFormatTemplateForTheme:(nullable LDDTheme *)theme error:(NSError **)error;
 
+#pragma mark - 诊断
+
+/// 运行诊断开关（默认关闭）。关闭时不写任何诊断日志，已有日志在设置面板关闭时删除。
+@property (nonatomic, assign) BOOL diagnosticsEnabled;
+
 #pragma mark - 逐键抓取系统键盘
+
+/// 逐键抓取总开关（默认开启）。关闭后不再响应抓取请求，键盘进程里也不做任何探测。
+@property (nonatomic, assign) BOOL captureEnabled;
 
 /// 导出目录（/var/mobile/Library/LowKeyKeyboard/Exports）
 @property (nonatomic, copy, readonly) NSString *exportsDirectory;
+
+/// 已抓取的记录，按时间倒序。每项：zip / time / count / planes(数组) / kind / plane
+- (NSArray<NSDictionary *> *)systemKeyCaptures;
+
+/// 删除一条抓取记录（同时删掉 zip 文件）
+- (BOOL)deleteSystemKeyCaptureAtZip:(NSString *)zipPath;
 
 /// 记下抓取请求：下次任意输入框弹出键盘时，自动逐键抓取
 - (void)requestSystemKeyCapture;
