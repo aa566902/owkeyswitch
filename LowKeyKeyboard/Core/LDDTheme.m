@@ -36,18 +36,40 @@ static UIColor *LDDColorFromString(NSString *string) {
     return [UIColor colorWithRed:r green:g blue:b alpha:a];
 }
 
-static UIImage *LDDImageInDirectory(NSString *name, NSString *basePath) {
+static NSString *LDDResolveImagePath(NSString *name, NSString *basePath) {
     if (![name isKindOfClass:[NSString class]] || name.length == 0 || basePath.length == 0) return nil;
-    if ([name isAbsolutePath] && [[NSFileManager defaultManager] fileExistsAtPath:name]) {
-        return [UIImage imageWithContentsOfFile:name];
-    }
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if ([name isAbsolutePath] && [fm fileExistsAtPath:name]) return name;
     NSString *path = [basePath stringByAppendingPathComponent:name];
-    if (![[NSFileManager defaultManager] fileExistsAtPath:path]) {
-        // 尝试在 assets 子目录中查找
-        path = [[basePath stringByAppendingPathComponent:@"assets"] stringByAppendingPathComponent:name];
-    }
-    if (![[NSFileManager defaultManager] fileExistsAtPath:path]) return nil;
+    if ([fm fileExistsAtPath:path]) return path;
+    // 尝试在 assets 子目录中查找
+    path = [[basePath stringByAppendingPathComponent:@"assets"] stringByAppendingPathComponent:name];
+    if ([fm fileExistsAtPath:path]) return path;
+    return nil;
+}
+
+static UIImage *LDDImageInDirectory(NSString *name, NSString *basePath) {
+    NSString *path = LDDResolveImagePath(name, basePath);
+    if (!path) return nil;
     return [UIImage imageWithContentsOfFile:path];
+}
+
+/// 逐键贴图：按文件名里的 @2x / @3x 还原正确的 point 尺寸。
+/// 抓取下来的是 3x PNG，直接 imageWithContentsOfFile 会按 1x 解释，
+/// 贴到 40x50 的键帽上就会放大 3 倍、只看到左上角一小块。
+static UIImage *LDDKeyImageInDirectory(NSString *name, NSString *basePath) {
+    NSString *path = LDDResolveImagePath(name, basePath);
+    if (!path) return nil;
+    UIImage *image = [UIImage imageWithContentsOfFile:path];
+    if (!image) return nil;
+    CGFloat scale = 1.0;
+    NSString *base = path.lastPathComponent.lowercaseString;
+    if ([base rangeOfString:@"@3x"].location != NSNotFound) scale = 3.0;
+    else if ([base rangeOfString:@"@2x"].location != NSNotFound) scale = 2.0;
+    if (scale > 1.0 && image.scale != scale) {
+        image = [UIImage imageWithCGImage:image.CGImage scale:scale orientation:image.imageOrientation];
+    }
+    return image;
 }
 
 static CGFloat LDDNumber(NSDictionary *dict, NSString *key, CGFloat fallback) {
@@ -155,7 +177,57 @@ static NSString *LDDString(NSDictionary *dict, NSString *key, NSString *fallback
         theme.rowGap    = LDDNumber(metrics, @"rowGap", 11.0);
         theme.edgeInset = LDDNumber(metrics, @"inset", 3.0);
     }
+
+    // 逐键贴图：keys 的两种写法都支持
+    //   "keys": { "q": "keys/q@3x.png" }
+    //   "keys": { "q": { "image": "keys/q@3x.png" } }
+    NSDictionary *keys = dict[@"keys"];
+    if ([keys isKindOfClass:[NSDictionary class]]) {
+        NSMutableDictionary<NSString *, UIImage *> *map = [NSMutableDictionary dictionary];
+        for (id key in keys) {
+            if (![key isKindOfClass:[NSString class]]) continue;
+            id value = keys[key];
+            NSString *imageName = nil;
+            if ([value isKindOfClass:[NSString class]]) {
+                imageName = value;
+            } else if ([value isKindOfClass:[NSDictionary class]]) {
+                imageName = LDDString(value, @"image", nil) ?: LDDString(value, @"file", nil);
+            }
+            UIImage *image = LDDKeyImageInDirectory(imageName, path);
+            if (image) map[(NSString *)key] = image;
+        }
+        theme.keyImages = map.count ? map : nil;
+    }
     return theme;
+}
+
+#pragma mark - 逐键贴图查找
+
+static NSString *LDDNormalizedKeyName(NSString *name) {
+    if (![name isKindOfClass:[NSString class]]) return nil;
+    NSString *n = [name stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (n.length == 0) return nil;
+    n = n.lowercaseString;
+    for (NSString *suffix in @[@"@3x.png", @"@2x.png", @".png", @"@3x", @"@2x", @"-key"]) {
+        if ([n hasSuffix:suffix]) {
+            n = [n substringToIndex:n.length - suffix.length];
+        }
+    }
+    return n;
+}
+
+- (nullable UIImage *)keyImageForNames:(NSArray<NSString *> *)names {
+    if (self.keyImages.count == 0 || names.count == 0) return nil;
+    for (NSString *raw in names) {
+        NSString *n = LDDNormalizedKeyName(raw);
+        if (n.length == 0) continue;
+        UIImage *hit = self.keyImages[n];
+        if (hit) return hit;
+        for (NSString *key in self.keyImages) {
+            if ([LDDNormalizedKeyName(key) isEqualToString:n]) return self.keyImages[key];
+        }
+    }
+    return nil;
 }
 
 + (NSArray<LDDTheme *> *)builtinThemes {

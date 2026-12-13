@@ -11,6 +11,8 @@
 // 导致换肤/切换的跨进程通知发不出去（表现为"必须注销才生效"）。
 NSString *const LDDThemeDidChangeNotification       = @"lk_theme_changed";
 NSString *const LDDSwitchStateDidChangeNotification = @"lk_switch_changed";
+NSString *const LDDSystemKeyCaptureRequestNotification  = @"lk_capture_keys";
+NSString *const LDDSystemKeyCaptureFinishedNotification = @"lk_capture_done";
 
 static NSString *const kLDDDomain = @"com.lowkey.keyboard";
 static NSString *const kLDDEnabledKey = @"enabled";
@@ -320,6 +322,10 @@ static NSString *LDDMatchImage(NSArray<NSString *> *files, NSArray<NSString *> *
 @interface LDDThemeManager ()
 @property (nonatomic, strong) NSMutableArray<LDDTheme *> *mutableThemes;
 @property (nonatomic, copy) NSString *rootDirectory;
+- (NSString *)keyCaptureRequestPath;
+- (NSString *)keyCaptureLastPath;
+- (NSString *)writableRootDirectory;
+- (NSArray<NSString *> *)captureFilePathsNamed:(NSString *)name;
 @end
 
 @implementation LDDThemeManager
@@ -832,6 +838,269 @@ static NSData *LDDDemoBackgroundPNG(void) {
         return nil;
     }
     LDDDiagLog(@"[export] skin format template -> %@", zipPath);
+    return zipPath;
+}
+
+#pragma mark - 逐键抓取系统键盘
+
+- (NSString *)exportsDirectory {
+    NSString *dir = [[self writableRootDirectory] stringByAppendingPathComponent:@"Exports"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:NULL];
+    return dir;
+}
+
+/// kbd 与设置进程的沙盒不同：同一个 /var/mobile 路径在两边可能一个可写一个只读。
+/// 逐键抓取要在 kbd 里写文件，所以先在候选根目录里挑一个真正能写的。
+- (NSString *)writableRootDirectory {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    for (NSString *root in [LDDThemeManager rootDirectoryCandidates]) {
+        [fm createDirectoryAtPath:root withIntermediateDirectories:YES attributes:nil error:NULL];
+        NSString *probe = [root stringByAppendingPathComponent:@".ldd_write_probe"];
+        if ([@"ok" writeToFile:probe atomically:YES encoding:NSUTF8StringEncoding error:NULL]) {
+            [fm removeItemAtPath:probe error:NULL];
+            return root;
+        }
+    }
+    return self.rootDirectory;
+}
+
+- (NSArray<NSString *> *)captureFilePathsNamed:(NSString *)name {
+    NSMutableArray *paths = [NSMutableArray array];
+    for (NSString *root in [LDDThemeManager rootDirectoryCandidates]) {
+        NSString *p = [root stringByAppendingPathComponent:name];
+        if (![paths containsObject:p]) [paths addObject:p];
+    }
+    return paths;
+}
+
+- (NSString *)keyCaptureRequestPath {
+    return [[self writableRootDirectory] stringByAppendingPathComponent:@"capture_request.plist"];
+}
+
+- (NSString *)keyCaptureLastPath {
+    return [[self writableRootDirectory] stringByAppendingPathComponent:@"capture_last.json"];
+}
+
+- (void)requestSystemKeyCapture {
+    [self ensureDirectories];
+    NSString *stamp = [NSString stringWithFormat:@"%.0f", [NSDate date].timeIntervalSince1970];
+    [stamp writeToFile:[self keyCaptureRequestPath] atomically:YES
+              encoding:NSUTF8StringEncoding error:NULL];
+    LDDDiagLog(@"[capture] requested at %@", stamp);
+}
+
+- (BOOL)hasPendingSystemKeyCapture {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    for (NSString *p in [self captureFilePathsNamed:@"capture_request.plist"]) {
+        if ([fm fileExistsAtPath:p]) return YES;
+    }
+    return NO;
+}
+
+- (void)clearSystemKeyCaptureRequest {
+    for (NSString *p in [self captureFilePathsNamed:@"capture_request.plist"]) {
+        [[NSFileManager defaultManager] removeItemAtPath:p error:NULL];
+    }
+}
+
+- (nullable NSDictionary *)lastSystemKeyCaptureInfo {
+    for (NSString *p in [self captureFilePathsNamed:@"capture_last.json"]) {
+        NSData *data = [NSData dataWithContentsOfFile:p];
+        if (!data) continue;
+        id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+        if (![obj isKindOfClass:[NSDictionary class]]) continue;
+        NSDictionary *info = obj;
+        // 另一个进程写下的路径可能带的是它自己的挂载前缀，换成当前进程能读的
+        NSString *zip = info[@"zip"];
+        if ([zip isKindOfClass:[NSString class]] &&
+            ![[NSFileManager defaultManager] fileExistsAtPath:zip]) {
+            NSString *name = zip.lastPathComponent;
+            NSString *alt = [[self exportsDirectory] stringByAppendingPathComponent:name];
+            if ([[NSFileManager defaultManager] fileExistsAtPath:alt]) {
+                NSMutableDictionary *fixed = [info mutableCopy];
+                fixed[@"zip"] = alt;
+                info = fixed;
+            }
+        }
+        return info;
+    }
+    return nil;
+}
+
+/// 文件名安全化：去掉路径分隔符、冒号等，保留中文
+static NSString *LDDCaptureSafeName(NSString *name) {
+    if (![name isKindOfClass:[NSString class]] || name.length == 0) return @"key";
+    NSMutableString *s = [name mutableCopy];
+    for (NSString *bad in @[@"/", @":", @"\\", @"\n", @"\r", @"?"]) {
+        [s replaceOccurrencesOfString:bad withString:@"_" options:0 range:NSMakeRange(0, s.length)];
+    }
+    return s.length ? s : @"key";
+}
+
+- (nullable NSString *)exportSystemKeyCapture:(NSArray<NSDictionary *> *)keys
+                                 keyboardSize:(CGSize)keyboardSize
+                                     appearance:(NSString *)appearance
+                                          scale:(CGFloat)scale
+                                          error:(NSError **)error {
+    if (keys.count == 0) {
+        if (error) {
+            *error = [NSError errorWithDomain:@"com.lowkey.keyboard" code:31 userInfo:@{
+                NSLocalizedDescriptionKey: @"没有抓到任何按键，请先弹出系统键盘再试"
+            }];
+        }
+        return nil;
+    }
+    [self ensureDirectories];
+    NSFileManager *fm = [NSFileManager defaultManager];
+
+    NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
+    fmt.dateFormat = @"yyyyMMdd-HHmm";
+    NSString *stamp = [fmt stringFromDate:[NSDate date]];
+    NSString *baseName = [NSString stringWithFormat:@"系统键盘_逐键_%@", stamp];
+
+    NSString *exports = self.exportsDirectory;
+    NSString *packageDir = [exports stringByAppendingPathComponent:baseName];
+    [fm removeItemAtPath:packageDir error:NULL];
+    if (![fm createDirectoryAtPath:packageDir withIntermediateDirectories:YES attributes:nil error:error]) {
+        return nil;
+    }
+    NSString *keysDir = [packageDir stringByAppendingPathComponent:@"keys"];
+    [fm createDirectoryAtPath:keysDir withIntermediateDirectories:YES attributes:nil error:NULL];
+
+    // ---- 1) 每颗键一张 PNG（抓取时已是原生 3x 像素，文件名带 @3x）
+    NSMutableArray<NSDictionary *> *manifest = [NSMutableArray array];
+    NSMutableDictionary<NSString *, NSString *> *skinKeyMap = [NSMutableDictionary dictionary];
+    NSMutableSet<NSString *> *usedFiles = [NSMutableSet set];
+
+    for (NSDictionary *entry in keys) {
+        UIImage *image = entry[@"image"];
+        if (![image isKindOfClass:[UIImage class]]) continue;
+        NSString *file = LDDCaptureSafeName(entry[@"file"]);
+        NSString *unique = file;
+        NSInteger n = 1;
+        while ([usedFiles containsObject:unique]) {
+            unique = [NSString stringWithFormat:@"%@-%ld", file, (long)++n];
+        }
+        [usedFiles addObject:unique];
+
+        NSString *imageName = [NSString stringWithFormat:@"%@.png", unique];
+        NSData *png = UIImagePNGRepresentation(image);
+        if (!png.length) continue;
+        NSString *imagePath = [keysDir stringByAppendingPathComponent:imageName];
+        if (![png writeToFile:imagePath atomically:YES]) continue;
+
+        NSString *relative = [@"keys/" stringByAppendingString:imageName];
+        NSValue *rectValue = entry[@"rect"];
+        CGRect rect = [rectValue isKindOfClass:[NSValue class]] ? rectValue.CGRectValue : CGRectZero;
+
+        [manifest addObject:@{
+            @"file": relative,
+            @"name": entry[@"name"] ?: @"",
+            @"label": entry[@"label"] ?: @"",
+            @"x": @(round(rect.origin.x * 10) / 10.0),
+            @"y": @(round(rect.origin.y * 10) / 10.0),
+            @"w": @(round(rect.size.width * 10) / 10.0),
+            @"h": @(round(rect.size.height * 10) / 10.0),
+        }];
+
+        // skin.json 的 keys 映射：文件名、内部名、键面字符都指到同一张图，
+        // 这样换图时无论按哪种名字都能命中。
+        NSString *shortName = unique;
+        skinKeyMap[shortName] = relative;
+        if ([entry[@"name"] isKindOfClass:[NSString class]] && [entry[@"name"] length]) {
+            skinKeyMap[entry[@"name"]] = relative;
+        }
+        if ([entry[@"label"] isKindOfClass:[NSString class]] && [entry[@"label"] length]) {
+            skinKeyMap[entry[@"label"]] = relative;
+        }
+    }
+
+    if (manifest.count == 0) {
+        if (error) {
+            *error = [NSError errorWithDomain:@"com.lowkey.keyboard" code:32 userInfo:@{
+                NSLocalizedDescriptionKey: @"按键图片写入失败"
+            }];
+        }
+        return nil;
+    }
+
+    // ---- 2) keys.json：内部名 / 键面字符 / 坐标（相对键盘左上角，单位 pt）
+    NSDictionary *keysJSON = @{
+        @"version": @1,
+        @"deviceScale": @(scale > 0 ? scale : 3.0),
+        @"appearance": appearance.length ? appearance : @"light",
+        @"keyboard": @{ @"width": @(round(keyboardSize.width * 10) / 10.0),
+                        @"height": @(round(keyboardSize.height * 10) / 10.0) },
+        @"keys": manifest,
+    };
+    NSData *keysData = [NSJSONSerialization dataWithJSONObject:keysJSON
+                                                       options:(NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys)
+                                                         error:NULL];
+    [keysData writeToFile:[packageDir stringByAppendingPathComponent:@"keys.json"] atomically:YES];
+
+    // ---- 3) skin.json：直接就是一套可用皮肤（逐键贴图，不再重复画字符）
+    NSDictionary *skin = @{
+        @"id": [NSString stringWithFormat:@"system-keys-%@", stamp],
+        @"name": [NSString stringWithFormat:@"系统按键 %@", stamp],
+        @"author": @"低调键盘 · 逐键抓取",
+        @"version": @"1.0",
+        @"appearance": appearance.length ? appearance : @"light",
+        @"keyboard": @{ @"background": @"#00000000" },
+        @"key": @{ @"cornerRadius": @0, @"borderWidth": @0 },
+        @"keys": skinKeyMap,
+    };
+    NSData *skinData = [NSJSONSerialization dataWithJSONObject:skin
+                                                       options:(NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys)
+                                                         error:NULL];
+    [skinData writeToFile:[packageDir stringByAppendingPathComponent:@"skin.json"] atomically:YES];
+
+    // ---- 4) 说明.txt：把这套命名格式讲清楚
+    NSMutableString *readme = [NSMutableString string];
+    [readme appendString:@"低调键盘 · 系统键盘逐键抓取\n"];
+    [readme appendString:@"========================================\n\n"];
+    [readme appendFormat:@"键盘尺寸：%.0f x %.0f pt（%.0fx 图）\n", keyboardSize.width, keyboardSize.height, scale];
+    [readme appendFormat:@"按键数量：%lu\n\n", (unsigned long)manifest.count];
+    [readme appendString:@"目录结构：\n"];
+    [readme appendString:@"  skin.json     皮肤清单（keys 里是「键名 -> 图片」映射）\n"];
+    [readme appendString:@"  keys.json     每颗键的内部名、键面字符、坐标（相对键盘左上角，单位 pt）\n"];
+    [readme appendString:@"  keys/         每颗键一张 PNG，命名见下\n\n"];
+    [readme appendString:@"命名规则（与微信输入法皮肤一致）：\n"];
+    [readme appendString:@"  字母键      q@3x.png  w@3x.png  …  （小写字母）\n"];
+    [readme appendString:@"  数字键      1@3x.png  2@3x.png  …\n"];
+    [readme appendString:@"  功能键      空格@3x.png  删@3x.png  换行@3x.png  大小写@3x.png\n"];
+    [readme appendString:@"              123@3x.png  表情@3x.png  中英@3x.png  符号@3x.png  语音@3x.png\n"];
+    [readme appendString:@"  同名重复    自动加 -2、-3 后缀\n\n"];
+    [readme appendString:@"换皮只要两步：\n"];
+    [readme appendString:@"  1. 用同样尺寸的图覆盖 keys/ 下的同名文件（文件名不要改，大小写敏感）；\n"];
+    [readme appendString:@"  2. 整个文件夹放回 Skins 目录，在面板里选中它。\n\n"];
+    [readme appendString:@"图片已按 @3x 解释，像素尺寸 = pt 尺寸 x 3；换图时保持同样像素尺寸最稳。\n"];
+    [readme appendString:@"这一版抓的是「系统原生键盘」：抓取前会自动隐藏插件自己的覆盖层。\n"];
+    [readme writeToFile:[packageDir stringByAppendingPathComponent:@"说明.txt"]
+             atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+
+    [@"把每颗键的 PNG 放到这个目录，文件名与 skin.json 里 keys 的值保持一致。\n"
+      writeToFile:[keysDir stringByAppendingPathComponent:@"README.txt"]
+      atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+
+    // ---- 5) 打包 + 记录
+    NSString *zipPath = [exports stringByAppendingPathComponent:[baseName stringByAppendingString:@".zip"]];
+    if (![LDDZipWriter writeZipAtPath:zipPath fromDirectory:packageDir error:error]) {
+        return nil;
+    }
+
+    NSDictionary *info = @{
+        @"time": @([[NSDate date] timeIntervalSince1970]),
+        @"count": @(manifest.count),
+        @"zip": zipPath,
+        @"directory": packageDir,
+        @"appearance": appearance.length ? appearance : @"light",
+    };
+    NSData *infoData = [NSJSONSerialization dataWithJSONObject:info options:0 error:NULL];
+    [infoData writeToFile:[self keyCaptureLastPath] atomically:YES];
+    [self clearSystemKeyCaptureRequest];
+
+    LDDDiagLog(@"[capture] system keys exported, %lu keys -> %@",
+               (unsigned long)manifest.count, zipPath);
     return zipPath;
 }
 

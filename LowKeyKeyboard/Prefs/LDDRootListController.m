@@ -128,6 +128,10 @@
 @property (nonatomic, strong) UILabel *statusLabel;
 @property (nonatomic, strong) UIView *skinContainer;
 @property (nonatomic, strong) NSMutableArray<LDDThemeCell *> *themeCells;
+@property (nonatomic, strong) UILabel *captureStatusLabel;
+- (NSString *)captureStatusText;
+- (void)startSystemKeyCapture;
+- (void)shareCaptureZip:(NSString *)zipPath;
 @end
 
 @implementation LDDRootListController
@@ -200,12 +204,15 @@
     stack.axis = UILayoutConstraintAxisVertical;
     stack.spacing = 18;
     [self.scrollView addSubview:stack];
+    // 内容必须挂在 contentLayoutGuide 上，否则 stack 会被拉到和 scrollView 一样高，
+    // contentSize 恒等于 bounds —— 面板永远滚不动，底部的「导入 / 抓取 / 皮肤格式」
+    // 几张卡就停在屏幕外，用户根本看不到（1.0.19/1.0.20 的面板就栽在这）。
     [NSLayoutConstraint activateConstraints:@[
-        [stack.topAnchor constraintEqualToAnchor:self.scrollView.topAnchor constant:18],
-        [stack.leadingAnchor constraintEqualToAnchor:self.scrollView.leadingAnchor constant:20],
-        [stack.trailingAnchor constraintEqualToAnchor:self.scrollView.trailingAnchor constant:-20],
-        [stack.bottomAnchor constraintEqualToAnchor:self.scrollView.bottomAnchor constant:-24],
-        [stack.widthAnchor constraintEqualToAnchor:self.scrollView.widthAnchor constant:-40],
+        [stack.topAnchor constraintEqualToAnchor:self.scrollView.contentLayoutGuide.topAnchor constant:18],
+        [stack.leadingAnchor constraintEqualToAnchor:self.scrollView.contentLayoutGuide.leadingAnchor constant:20],
+        [stack.trailingAnchor constraintEqualToAnchor:self.scrollView.contentLayoutGuide.trailingAnchor constant:-20],
+        [stack.bottomAnchor constraintEqualToAnchor:self.scrollView.contentLayoutGuide.bottomAnchor constant:-24],
+        [stack.widthAnchor constraintEqualToAnchor:self.scrollView.frameLayoutGuide.widthAnchor constant:-40],
     ]];
 
     // ── 头部
@@ -396,6 +403,54 @@
     [exportButton addTarget:self action:@selector(exportFormatTapped) forControlEvents:UIControlEventTouchUpInside];
     [stack addArrangedSubview:exportButton];
 
+    // ── 逐键抓取系统键盘：每颗键一张图，命名与微信输入法皮肤一致
+    UIButton *captureButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    captureButton.translatesAutoresizingMaskIntoConstraints = NO;
+    captureButton.backgroundColor = [UIColor secondarySystemBackgroundColor];
+    captureButton.layer.cornerRadius = 16;
+    if (@available(iOS 13.0, *)) captureButton.layer.cornerCurve = kCACornerCurveContinuous;
+    captureButton.layer.borderWidth = 1;
+    captureButton.layer.borderColor = [[UIColor systemGreenColor] colorWithAlphaComponent:0.28].CGColor;
+
+    UIImageView *captureIcon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"square.grid.3x3.square"]];
+    captureIcon.translatesAutoresizingMaskIntoConstraints = NO;
+    captureIcon.tintColor = [UIColor systemGreenColor];
+    captureIcon.contentMode = UIViewContentModeScaleAspectFit;
+    [captureButton addSubview:captureIcon];
+
+    UILabel *captureTitle = [self labelWithText:@"抓取系统按键（逐键）"
+                                          font:[UIFont systemFontOfSize:15.5 weight:UIFontWeightSemibold]
+                                         color:[UIColor labelColor]];
+    captureTitle.translatesAutoresizingMaskIntoConstraints = NO;
+    UILabel *captureDesc = [self labelWithText:[self captureStatusText]
+                                         font:[UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular]
+                                        color:[UIColor secondaryLabelColor]];
+    captureDesc.translatesAutoresizingMaskIntoConstraints = NO;
+    captureDesc.adjustsFontSizeToFitWidth = YES;
+    captureDesc.minimumScaleFactor = 0.8;
+    captureDesc.numberOfLines = 2;
+    self.captureStatusLabel = captureDesc;
+    [captureButton addSubview:captureTitle];
+    [captureButton addSubview:captureDesc];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [captureButton.heightAnchor constraintEqualToConstant:72],
+        [captureIcon.leadingAnchor constraintEqualToAnchor:captureButton.leadingAnchor constant:18],
+        [captureIcon.centerYAnchor constraintEqualToAnchor:captureButton.centerYAnchor],
+        [captureIcon.widthAnchor constraintEqualToConstant:22],
+        [captureIcon.heightAnchor constraintEqualToConstant:22],
+
+        [captureTitle.leadingAnchor constraintEqualToAnchor:captureIcon.trailingAnchor constant:12],
+        [captureTitle.topAnchor constraintEqualToAnchor:captureButton.topAnchor constant:14],
+        [captureTitle.trailingAnchor constraintEqualToAnchor:captureButton.trailingAnchor constant:-16],
+
+        [captureDesc.leadingAnchor constraintEqualToAnchor:captureTitle.leadingAnchor],
+        [captureDesc.topAnchor constraintEqualToAnchor:captureTitle.bottomAnchor constant:3],
+        [captureDesc.trailingAnchor constraintEqualToAnchor:captureButton.trailingAnchor constant:-16],
+    ]];
+    [captureButton addTarget:self action:@selector(captureSystemKeysTapped) forControlEvents:UIControlEventTouchUpInside];
+    [stack addArrangedSubview:captureButton];
+
     // ── 皮肤格式说明（内置，自制皮肤时对照用）
     UIView *formatCard = [[UIView alloc] init];
     formatCard.backgroundColor = [UIColor secondarySystemBackgroundColor];
@@ -415,6 +470,7 @@
         @"appearance：light / dark\n"
         @"keyboard：background · backgroundImage · blur\n"
         @"key / specialKey / returnKey：background · pressed · text · secondaryText · border · shadow · cornerRadius · borderWidth · backgroundImage\n"
+        @"keys：逐键贴图，键名 -> 图片。命名与微信输入法一致：q@3x.png / 1@3x.png / 空格@3x.png / 删@3x.png / 换行@3x.png / 大小写@3x.png\n"
         @"font：name · size（0 表示跟随系统）\n"
         @"metrics：keyGap · rowGap · inset\n\n"
         @"颜色写 #RRGGBB 或 #RRGGBBAA，省略的字段自动继承默认值。首次运行会在 Skins 下生成「模板皮肤」文件夹，可直接照着改。";
@@ -522,6 +578,8 @@
     self.statusLabel.alpha = manager.enabled ? 1.0 : 0.45;
     self.skinContainer.alpha = manager.enabled ? 1.0 : 0.45;
     self.skinContainer.userInteractionEnabled = manager.enabled ? YES : NO;
+
+    if (self.captureStatusLabel) self.captureStatusLabel.text = [self captureStatusText];
 }
 
 #pragma mark - 诊断
@@ -649,6 +707,80 @@
 }
 
 #pragma mark - 抓取皮肤格式
+
+- (NSString *)captureStatusText {
+    NSDictionary *info = [[LDDThemeManager shared] lastSystemKeyCaptureInfo];
+    if (!info) {
+        return @"点一下，回任意输入框弹出键盘，自动把每颗键抓成独立 PNG";
+    }
+    NSTimeInterval t = [info[@"time"] doubleValue];
+    NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
+    fmt.dateFormat = @"MM-dd HH:mm";
+    NSString *when = t > 0 ? [fmt stringFromDate:[NSDate dateWithTimeIntervalSince1970:t]] : @"";
+    return [NSString stringWithFormat:@"最近：%@ 个按键 · %@，点按可分享或重抓",
+            info[@"count"] ?: @"0", when];
+}
+
+- (void)captureSystemKeysTapped {
+    NSDictionary *info = [[LDDThemeManager shared] lastSystemKeyCaptureInfo];
+    NSString *zip = info[@"zip"];
+    BOOL hasZip = [zip isKindOfClass:[NSString class]] &&
+                  [[NSFileManager defaultManager] fileExistsAtPath:zip];
+
+    if (!hasZip) {
+        [self startSystemKeyCapture];
+        return;
+    }
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"系统按键抓取"
+                                                                  message:@"最近一次抓取已经生成，可以直接分享；也可以重新抓一次。"
+                                                           preferredStyle:UIAlertControllerStyleActionSheet];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"分享最近一次" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        [self shareCaptureZip:zip];
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"重新抓取" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        [self startSystemKeyCapture];
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    if (sheet.popoverPresentationController) {
+        sheet.popoverPresentationController.sourceView = self.view;
+        sheet.popoverPresentationController.sourceRect = CGRectMake(self.view.bounds.size.width * 0.5,
+                                                                   self.view.bounds.size.height * 0.5, 1, 1);
+    }
+    [self presentViewController:sheet animated:YES completion:nil];
+}
+
+- (void)startSystemKeyCapture {
+    [[LDDThemeManager shared] requestSystemKeyCapture];
+    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                         (__bridge CFStringRef)LDDSystemKeyCaptureRequestNotification,
+                                         NULL, NULL, true);
+    UIImpactFeedbackGenerator *feedback = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
+    [feedback impactOccurred];
+
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"已排队，等键盘出现"
+        message:@"现在回到任意 App，点一下输入框让系统键盘弹出来。\n键盘一出现就会自动逐键截图，约 1 秒完成。\n\n完成后回到这里，就能分享「系统键盘_逐键」压缩包。"
+        preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"知道了" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)shareCaptureZip:(NSString *)zipPath {
+    UIActivityViewController *share = [[UIActivityViewController alloc] initWithActivityItems:@[[NSURL fileURLWithPath:zipPath]]
+                                                                       applicationActivities:nil];
+    __weak typeof(self) weakSelf = self;
+    share.completionWithItemsHandler = ^(UIActivityType type, BOOL completed, NSArray *items, NSError *err) {
+        if (!completed) return;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [weakSelf presentExportPathAlert:zipPath];
+        });
+    };
+    if (share.popoverPresentationController) {
+        share.popoverPresentationController.sourceView = self.view;
+        share.popoverPresentationController.sourceRect = CGRectMake(self.view.bounds.size.width * 0.5,
+                                                                   self.view.bounds.size.height - 60, 1, 1);
+    }
+    [self presentViewController:share animated:YES completion:nil];
+}
 
 - (void)exportFormatTapped {
     NSError *error = nil;

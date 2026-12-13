@@ -41,6 +41,14 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, strong) LDDKeyStyle *specialKeyStyle;
 @property (nonatomic, strong) LDDKeyStyle *returnKeyStyle;
 
+/// 逐键贴图：键名（内部名 / 显示字符 / 文件名）-> 图片。
+/// 对应 skin.json 里的 "keys" 字典，用于「逐键抓取系统键盘」得到的皮肤包：
+/// 每颗键一张图，图片本身已经包含键帽底色和字符。
+@property (nonatomic, strong, nullable) NSDictionary<NSString *, UIImage *> *keyImages;
+
+/// 按候选名依次查找逐键贴图（忽略大小写、@2x/@3x 后缀与扩展名）
+- (nullable UIImage *)keyImageForNames:(NSArray<NSString *> *)names;
+
 @property (nonatomic, strong, nullable) UIColor *keyboardBackground;
 @property (nonatomic, strong, nullable) UIImage *keyboardBackgroundImage;
 @property (nonatomic, assign) CGFloat keyboardBlur;

@@ -355,10 +355,18 @@ static void LDDApplyStyleToKeyView(id object, LDDTheme *theme) {
     NSString *glyph = LDDKeyGlyph(view);
     if (glyph.length == 0) glyph = LDDGlyphFromSystemSubviews(view, 0);
 
+    // 逐键贴图（skin.json 的 keys）：图片本身已经包含键帽底色和字符。
+    // 命中时不再自绘字符，否则会和图里的字叠成重影。
+    NSMutableArray<NSString *> *imageCandidates = [NSMutableArray array];
+    if (name.length) [imageCandidates addObject:name];
+    if (glyph.length) [imageCandidates addObject:glyph];
+    UIImage *keyImage = [theme keyImageForNames:imageCandidates];
+    BOOL perKeyImage = (keyImage != nil);
+
     // 没有任何背景定义（色和贴图都缺）时不做覆盖，保留系统原生外观。
     // 否则会得到"透明键帽 + 孤立字符"，视觉上就是键盘消失了。
-    BOOL hasBackground = (style.background != nil || style.backgroundImage != nil);
-    if (glyph.length == 0 || !style || !hasBackground) {
+    BOOL hasBackground = (style.background != nil || style.backgroundImage != nil || perKeyImage);
+    if ((glyph.length == 0 && !perKeyImage) || !style || !hasBackground) {
         UIView *oldCover = objc_getAssociatedObject(view, &kLDDBackgroundImageViewKey);
         if (oldCover) oldCover.hidden = YES;
         UILabel *oldLabel = objc_getAssociatedObject(view, &kLDDGlyphLabelKey);
@@ -384,14 +392,17 @@ static void LDDApplyStyleToKeyView(id object, LDDTheme *theme) {
     if (!CGSizeEqualToSize(cover.frame.size, view.bounds.size)) {
         cover.frame = (CGRect){CGPointZero, view.bounds.size};
     }
-    cover.layer.cornerRadius = style.cornerRadius;
+    cover.layer.cornerRadius = perKeyImage ? 0.0 : style.cornerRadius;
     if (@available(iOS 13.0, *)) cover.layer.cornerCurve = kCACornerCurveContinuous;
 
     // 键帽色与键盘底板色撞色时自动补一条细描边，否则整块键盘会糊成一片、
-    // 看起来就像"键盘不见了"。
+    // 看起来就像"键盘不见了"。逐键贴图自带描边，不再重叠。
     UIColor *borderColor = style.border;
     CGFloat borderWidth = style.borderWidth;
-    if (!borderColor) {
+    if (perKeyImage) {
+        borderWidth = 0.0;
+        borderColor = [UIColor clearColor];
+    } else if (!borderColor) {
         CGFloat keyL = LDDRelativeLuminance(style.background);
         CGFloat kbL  = LDDRelativeLuminance(theme.keyboardBackground);
         if (keyL >= 0 && kbL >= 0 && fabs(keyL - kbL) < 0.05) {
@@ -404,17 +415,22 @@ static void LDDApplyStyleToKeyView(id object, LDDTheme *theme) {
     cover.layer.borderColor = borderColor ? borderColor.CGColor : [UIColor clearColor].CGColor;
 
     UIImageView *iv = [cover viewWithTag:7788];
-    if (style.backgroundImage) {
+    UIImage *coverImage = perKeyImage ? keyImage : style.backgroundImage;
+    if (coverImage) {
         if (!iv) {
             iv = [[UIImageView alloc] initWithFrame:cover.bounds];
             iv.tag = 7788;
-            iv.contentMode = UIViewContentModeScaleAspectFill;
+            // 逐键贴图按原图铺满（抓取时尺寸就和键帽一致），不再裁切放大
+            iv.contentMode = perKeyImage ? UIViewContentModeScaleToFill : UIViewContentModeScaleAspectFill;
             iv.clipsToBounds = YES;
             iv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
             [cover addSubview:iv];
         }
         if (!CGRectEqualToRect(iv.frame, cover.bounds)) iv.frame = cover.bounds;
-        iv.image = style.backgroundImage;
+        if (iv.contentMode != (perKeyImage ? UIViewContentModeScaleToFill : UIViewContentModeScaleAspectFill)) {
+            iv.contentMode = perKeyImage ? UIViewContentModeScaleToFill : UIViewContentModeScaleAspectFill;
+        }
+        iv.image = coverImage;
         iv.hidden = NO;
         cover.backgroundColor = [UIColor clearColor];
     } else {
@@ -445,7 +461,7 @@ static void LDDApplyStyleToKeyView(id object, LDDTheme *theme) {
     CGFloat size = theme.fontSize > 0 ? theme.fontSize : (LDDIsFunctionKey(view) ? 16.0 : 21.0);
     UIFont *font = theme.fontName.length ? [UIFont fontWithName:theme.fontName size:size] : nil;
     label.font = font ?: [UIFont systemFontOfSize:size weight:UIFontWeightMedium];
-    label.hidden = NO;
+    label.hidden = perKeyImage;   // 逐键贴图里已经有字符，不能再叠一层
 
     // 首次成功渲染打一条明细，方便下次定位"为什么颜色不对"
     static BOOL loggedFirst = NO;
@@ -681,9 +697,209 @@ static void LDDRefreshKeyboards(BOOL force) {
                (long)totalKeys, (unsigned long)LDDKeyViewRegistry().allObjects.count);
 }
 
+#pragma mark - 逐键抓取系统键盘
+
+// 和微信输入法皮肤一致的命名：字母/数字用键面字符，功能键用中文。
+static NSString *LDDCaptureFriendlyName(NSString *name, NSString *glyph) {
+    NSString *n = [name stringByReplacingOccurrencesOfString:@"-Key" withString:@""];
+    NSString *lower = n.lowercaseString ?: @"";
+    if ([lower rangeOfString:@"space"].location != NSNotFound) return @"空格";
+    if ([lower rangeOfString:@"delete"].location != NSNotFound ||
+        [lower rangeOfString:@"backspace"].location != NSNotFound) return @"删";
+    if ([lower rangeOfString:@"return"].location != NSNotFound ||
+        [lower rangeOfString:@"enter"].location != NSNotFound ||
+        [lower rangeOfString:@"send"].location != NSNotFound ||
+        [lower rangeOfString:@"search"].location != NSNotFound ||
+        [lower rangeOfString:@"done"].location != NSNotFound ||
+        [lower rangeOfString:@"go"].location != NSNotFound) return @"换行";
+    if ([lower rangeOfString:@"shift"].location != NSNotFound ||
+        [lower rangeOfString:@"caps"].location != NSNotFound) return @"大小写";
+    if ([lower rangeOfString:@"number"].location != NSNotFound) return @"123";
+    if ([lower rangeOfString:@"letter"].location != NSNotFound) return @"中英";
+    if ([lower rangeOfString:@"globe"].location != NSNotFound ||
+        [lower rangeOfString:@"international"].location != NSNotFound) return @"中英";
+    if ([lower rangeOfString:@"emoji"].location != NSNotFound) return @"表情";
+    if ([lower rangeOfString:@"more"].location != NSNotFound ||
+        [lower rangeOfString:@"symbol"].location != NSNotFound) return @"符号";
+    if ([lower rangeOfString:@"dictation"].location != NSNotFound ||
+        [lower rangeOfString:@"mic"].location != NSNotFound) return @"语音";
+    if ([lower rangeOfString:@"tab"].location != NSNotFound) return @"切换";
+    if ([lower rangeOfString:@"escape"].location != NSNotFound) return @"返回";
+    if (glyph.length == 1) return glyph.lowercaseString;
+    if (glyph.length > 1 && glyph.length <= 3) return glyph;
+    if (n.length && n.length <= 8 && [n rangeOfString:@"-"].location == NSNotFound) return n;
+    return @"key";
+}
+
+static BOOL LDDViewInside(CGRect inner, CGRect outer) {
+    return CGRectIntersectsRect(inner, outer) &&
+           inner.size.width <= outer.size.width + 1 &&
+           inner.size.height <= outer.size.height + 1;
+}
+
+/// 把当前键盘逐键截成 UIImage 并交给 ThemeManager 打包。
+/// 只在 kbd 进程里做（键帽视图都在这里），设置面板只负责发请求。
+static BOOL LDDCaptureSystemKeysNow(void) {
+    // 1) 找最大、可见的键盘布局视图
+    UIView *layout = nil;
+    CGFloat bestArea = 0;
+    for (UIView *candidate in [LDDLayoutRegistry() allObjects]) {
+        if (![candidate isKindOfClass:[UIView class]]) continue;
+        if (!candidate.window || candidate.hidden || candidate.alpha < 0.05) continue;
+        NSString *cls = NSStringFromClass([candidate class]);
+        if ([cls rangeOfString:@"KeyboardLayout" options:NSCaseInsensitiveSearch].location == NSNotFound) continue;
+        CGFloat area = candidate.bounds.size.width * candidate.bounds.size.height;
+        if (area > bestArea) { bestArea = area; layout = candidate; }
+    }
+    if (!layout || bestArea < 10000) {
+        LDDDiagLog(@"[capture] no visible keyboard layout yet");
+        return NO;
+    }
+
+    // 2) 收集键帽（直接从布局树里扫，避免登记表里混进预览气泡）
+    NSMutableArray<UIView *> *keyViews = [NSMutableArray array];
+    NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:layout];
+    while (stack.count && keyViews.count < 200) {
+        UIView *v = stack.lastObject;
+        [stack removeLastObject];
+        if (LDDIsKeyCapView(v) && v.window && !v.hidden && v.alpha > 0.05) {
+            CGRect r = [v convertRect:v.bounds toView:layout];
+            if (LDDViewInside(r, layout.bounds)) [keyViews addObject:v];
+        }
+        for (UIView *sub in v.subviews) [stack addObject:sub];
+    }
+    if (keyViews.count < 8) {
+        LDDDiagLog(@"[capture] too few keys (%lu)", (unsigned long)keyViews.count);
+        return NO;
+    }
+    [keyViews sortUsingComparator:^NSComparisonResult(UIView *a, UIView *b) {
+        CGRect ra = [a convertRect:a.bounds toView:layout];
+        CGRect rb = [b convertRect:b.bounds toView:layout];
+        if (fabs(ra.origin.y - rb.origin.y) > 8) return ra.origin.y < rb.origin.y ? NSOrderedAscending : NSOrderedDescending;
+        return ra.origin.x < rb.origin.x ? NSOrderedAscending : NSOrderedDescending;
+    }];
+
+    // 3) 抓的是「系统原生键盘」：临时藏掉插件自己加的覆盖层和底板图
+    NSMutableArray<UIView *> *hiddenViews = [NSMutableArray array];
+    for (UIView *kv in keyViews) {
+        for (UIView *sub in kv.subviews) {
+            if ((sub.tag == 7788 || sub.tag == 7789 || sub.tag == 7790) && !sub.hidden) {
+                sub.hidden = YES;
+                [hiddenViews addObject:sub];
+            }
+        }
+    }
+    UIView *host = layout.superview ?: layout;
+    UIImageView *bgView = objc_getAssociatedObject(host, &kLDDBGKey);
+    if (bgView && !bgView.hidden) {
+        bgView.hidden = YES;
+        [hiddenViews addObject:bgView];
+    }
+
+    // 4) 整块键盘截一张，再按每颗键的 frame 裁切
+    CGFloat scale = layout.window.screen.scale;
+    if (scale <= 0) scale = 3.0;
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
+    format.scale = scale;
+    format.opaque = NO;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:layout.bounds.size
+                                                                                format:format];
+    UIImage *snapshot = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        BOOL drawn = [layout drawViewHierarchyInRect:layout.bounds afterScreenUpdates:NO];
+        if (!drawn) {
+            // 个别系统视图 drawViewHierarchy 会返回 NO，退回 layer 渲染
+            [layout.layer renderInContext:ctx.CGContext];
+        }
+    }];
+
+    NSMutableArray<NSDictionary *> *entries = [NSMutableArray array];
+    if (snapshot.CGImage) {
+        for (UIView *kv in keyViews) {
+            CGRect rect = [kv convertRect:kv.bounds toView:layout];
+            CGRect pixelRect = CGRectMake(rect.origin.x * scale, rect.origin.y * scale,
+                                          rect.size.width * scale, rect.size.height * scale);
+            pixelRect = CGRectIntegral(pixelRect);
+            if (pixelRect.size.width < 2 || pixelRect.size.height < 2) continue;
+            CGImageRef cropped = CGImageCreateWithImageInRect(snapshot.CGImage, pixelRect);
+            if (!cropped) continue;
+            UIImage *image = [UIImage imageWithCGImage:cropped scale:scale orientation:UIImageOrientationUp];
+            CGImageRelease(cropped);
+            if (!image) continue;
+
+            NSString *name = LDDKeyName(kv);
+            NSString *glyph = LDDKeyGlyph(kv);
+            if (glyph.length == 0) glyph = LDDGlyphFromSystemSubviews(kv, 0);
+            NSString *label = glyph.length ? glyph : (name ?: @"");
+            NSString *file = LDDCaptureFriendlyName(name, glyph);
+            [entries addObject:@{
+                @"image": image,
+                @"name": name ?: @"",
+                @"label": label,
+                @"file": file,
+                @"rect": [NSValue valueWithCGRect:rect],
+            }];
+        }
+    }
+
+    // 恢复显示
+    for (UIView *v in hiddenViews) v.hidden = NO;
+
+    if (entries.count == 0) {
+        LDDDiagLog(@"[capture] snapshot produced no keys");
+        return NO;
+    }
+
+    NSString *appearance = @"light";
+    @try {
+        if (@available(iOS 12.0, *)) {
+            appearance = (layout.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark) ? @"dark" : @"light";
+        }
+    } @catch (__unused NSException *e) {}
+
+    NSError *error = nil;
+    NSString *zip = [[LDDThemeManager shared] exportSystemKeyCapture:entries
+                                                       keyboardSize:layout.bounds.size
+                                                           appearance:appearance
+                                                                scale:scale
+                                                                error:&error];
+    if (zip.length == 0) {
+        LDDDiagLog(@"[capture] export failed: %@", error.localizedDescription ?: @"unknown");
+        return NO;
+    }
+    [[LDDThemeManager shared] clearSystemKeyCaptureRequest];
+    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                         (__bridge CFStringRef)LDDSystemKeyCaptureFinishedNotification,
+                                         NULL, NULL, true);
+    LDDDiagLog(@"[capture] done, %lu keys, zip=%@", (unsigned long)entries.count, zip);
+    return YES;
+}
+
+/// 设置面板发来请求 / 键盘每次布局时调用。
+/// 键盘没弹出来时先记着，等下一次布局再抓，不反复读文件。
+static void LDDTryCaptureSystemKeys(void) {
+    static NSTimeInterval lastCheck = 0;
+    NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+    if (now - lastCheck < 1.0) return;
+    lastCheck = now;
+    // 只有 kbd（真正持有键盘视图的进程）才需要抓；设置进程也注入了本 tweak，
+    // 它没有键盘布局，直接放过，避免每秒读一次请求文件。
+    if (LDDLayoutRegistry().allObjects.count == 0) return;
+    if (![[LDDThemeManager shared] hasPendingSystemKeyCapture]) return;
+
+    // 等键盘布局稳定一点再截图，否则会抓到半透明的过渡帧
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        LDDCaptureSystemKeysNow();
+    });
+}
+
+static void LDDCaptureRequested(CFNotificationCenterRef center, void *observer,
+                                CFStringRef name, const void *object, CFDictionaryRef userInfo) {
+    LDDTryCaptureSystemKeys();
+}
+
 static void LDDPreferencesChanged(CFNotificationCenterRef center, void *observer,
-                                  CFStringRef name, const void *object, CFDictionaryRef userInfo) {
-    gLDDApplyVersion += 1;
+                                  CFStringRef name, const void *object, CFDictionaryRef userInfo) {    gLDDApplyVersion += 1;
     LDDInvalidatePrefsCache();
     dispatch_async(dispatch_get_main_queue(), ^{
         [[LDDThemeManager shared] reloadThemes];
@@ -763,6 +979,7 @@ static BOOL gLDDLoggedLayoutDump = NO;
 - (void)layoutSubviews {
     %orig;
     LDDRegisterLayout((UIView *)self);
+    LDDTryCaptureSystemKeys();
     if (!gLDDLoggedLayoutDump) {
         gLDDLoggedLayoutDump = YES;
         NSMutableArray *lines = [NSMutableArray array];
@@ -821,6 +1038,7 @@ static BOOL gLDDLoggedLayoutDump = NO;
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
     LDDDiagLog(@"[hook] UIInputWindowController viewDidAppear, enabled=%d", LDDIsEnabled());
+    LDDTryCaptureSystemKeys();
     dispatch_async(dispatch_get_main_queue(), ^{
         @try {
             // 记录当前输入法标识：若是 com.tencent.xin.keyboard / com.baidu... 等
@@ -996,6 +1214,12 @@ static NSString *LDDPrefsDirectory(void) {
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
                                         NULL, LDDPreferencesChanged,
                                         (__bridge CFStringRef)LDDSwitchStateDidChangeNotification,
+                                        NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
+
+        // 逐键抓取：设置面板点按钮 -> 这里收到 -> 等键盘布局稳定后截图打包
+        CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
+                                        NULL, LDDCaptureRequested,
+                                        (__bridge CFStringRef)LDDSystemKeyCaptureRequestNotification,
                                         NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
 
         // 设置入口兜底：Preferences 进程里 PSListController 一定存在。

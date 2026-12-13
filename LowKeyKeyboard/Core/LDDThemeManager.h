@@ -10,6 +10,10 @@ NS_ASSUME_NONNULL_BEGIN
 
 extern NSString *const LDDThemeDidChangeNotification;
 extern NSString *const LDDSwitchStateDidChangeNotification;
+/// 设置面板点「抓取系统按键」时发出（Darwin），kbd 进程收到后等键盘出现再抓
+extern NSString *const LDDSystemKeyCaptureRequestNotification;
+/// 逐键抓取完成时发出（Darwin），设置面板收到后刷新状态
+extern NSString *const LDDSystemKeyCaptureFinishedNotification;
 
 /// 写诊断日志到 /tmp/lowkey_diag.log（沙盒内外均可写），用于定位不生效问题
 /// 用 extern "C" 保证 .xm(ObjC++) 里调用时按 C 符号链接到 .m(ObjC) 的实现
@@ -51,6 +55,28 @@ void LDDInvalidatePrefsCache(void);
 /// 抓取一套皮肤的完整命名格式，导出成可直接改图的标准皮肤包（zip）。
 /// theme 传 nil 时抓当前正在用的皮肤。返回 zip 的绝对路径。
 - (nullable NSString *)exportFormatTemplateForTheme:(nullable LDDTheme *)theme error:(NSError **)error;
+
+#pragma mark - 逐键抓取系统键盘
+
+/// 导出目录（/var/mobile/Library/LowKeyKeyboard/Exports）
+@property (nonatomic, copy, readonly) NSString *exportsDirectory;
+
+/// 记下抓取请求：下次任意输入框弹出键盘时，kbd 里自动逐键抓取
+- (void)requestSystemKeyCapture;
+- (BOOL)hasPendingSystemKeyCapture;
+- (void)clearSystemKeyCaptureRequest;
+
+/// 把 kbd 进程抓到的逐键图写成标准皮肤包（keys/ 图 + keys.json + skin.json + 说明），
+/// 返回 zip 绝对路径，并把「最近一次抓取」记录写到 capture_last.json。
+/// keys 每项：image(UIImage) / name(内部名) / label(键面字符) / file(文件名，不含扩展名) / rect(NSValue) / row
+- (nullable NSString *)exportSystemKeyCapture:(NSArray<NSDictionary *> *)keys
+                                 keyboardSize:(CGSize)keyboardSize
+                                     appearance:(NSString *)appearance
+                                          scale:(CGFloat)scale
+                                          error:(NSError **)error;
+
+/// 最近一次抓取的记录（time / count / zip / directory），没有则返回 nil
+- (nullable NSDictionary *)lastSystemKeyCaptureInfo;
 
 @end
 

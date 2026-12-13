@@ -1,7 +1,7 @@
 Package: com.lowkey.keyboard
 Name: 低调键盘
-Version: 1.0.20
-Description: iOS 16.0-17.x 原生键盘皮肤替换。内置 4 套皮肤，支持自制皮肤。仅重绘外观，不读取输入内容。1.0.20：修掉打字时按键上冒出「Latin-Small-Letter-Small-Display」这类内部布局名——按键预览气泡里的 UIKBKeyView 被当成普通键帽套了覆盖层，既放大成黑块又把内部名画了出来；现在按类名/祖先/transform/尺寸四重排除预览层，字符兜底也不再返回内部名。1.0.19：卡片式设置面板 + 抓取皮肤格式（导出 skin.json 与图片）。安装与卸载都不自动注销。
+Version: 1.0.21
+Description: iOS 16.0-17.x 原生键盘皮肤替换。内置 4 套皮肤，支持自制皮肤。仅重绘外观，不读取输入内容。1.0.21：新增「抓取系统按键（逐键）」——点一下回到任意输入框，键盘弹出后自动把系统键盘每颗键截成独立 PNG，命名沿用微信输入法那套（q@3x.png / 1@3x.png / 空格@3x.png / 删@3x.png / 换行@3x.png / 大小写@3x.png），同时生成 keys.json（内部名+坐标）和 skin.json（keys 映射），整包放回 Skins 就能当皮肤直接用，换图即换键；皮肤解析新增 keys 逐键贴图支持；修掉设置面板无法滚动、底部卡片点不到的问题（内容约束没挂 contentLayoutGuide）。安装与卸载都不自动注销。
 Depiction: iOS 16.0–17.x 原生键盘皮肤，卡片式设置面板，实时预览，支持 ZIP 皮肤导入。
 Maintainer: 低调
 Author: 低调
