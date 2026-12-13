@@ -363,7 +363,11 @@ static NSString *LDDMatchImage(NSArray<NSString *> *files, NSArray<NSString *> *
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         instance = [LDDThemeManager new];
-        [instance reloadThemes];
+        // 1.0.28：不再在单例创建时扫描皮肤目录。
+        // 本插件会注入到很多进程，之前每个进程一启动都要枚举 Skins、
+        // 解析每套 skin.json、并把 40~60 张 3x PNG 全部解码进内存。
+        // 注销后几十个进程同时这么做，就是「图标慢慢冒、App 卡启动图」。
+        // 现在改成首次真正需要皮肤时（键盘布局 / 设置面板）才加载。
     });
     return instance;
 }

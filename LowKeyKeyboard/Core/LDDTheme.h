@@ -45,10 +45,18 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, strong) LDDKeyStyle *specialKeyStyle;
 @property (nonatomic, strong) LDDKeyStyle *returnKeyStyle;
 
-/// 逐键贴图：键名（内部名 / 显示字符 / 文件名）-> 图片。
+/// 逐键贴图：键名（内部名 / 显示字符 / 文件名）-> 图片路径。
 /// 对应 skin.json 里的 "keys" 字典，用于「逐键抓取系统键盘」得到的皮肤包：
 /// 每颗键一张图，图片本身已经包含键帽底色和字符。
-@property (nonatomic, strong, nullable) NSDictionary<NSString *, UIImage *> *keyImages;
+///
+/// 1.0.28 起只记路径、不预解码：一套抓取皮肤有 40~60 张 3x PNG，之前
+/// 每解析一次 skin.json 就把它们全部读进内存，而插件会注入到很多进程，
+/// 启动时各自解一遍，既慢又占内存，表现为「装着插件时 App 启动慢、
+/// 注销后图标半天不完」。现在只有真正要贴某颗键时才读那一张。
+@property (nonatomic, strong, nullable) NSDictionary<NSString *, NSString *> *keyImagePaths;
+
+/// 已按需解码过的贴图缓存
+@property (nonatomic, strong, nullable) NSMutableDictionary<NSString *, UIImage *> *keyImages;
 
 /// 按候选名依次查找逐键贴图（忽略大小写、@2x/@3x 后缀与扩展名）
 - (nullable UIImage *)keyImageForNames:(NSArray<NSString *> *)names;

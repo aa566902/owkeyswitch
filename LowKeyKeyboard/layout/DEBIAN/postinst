@@ -9,7 +9,9 @@ set +e
 
 # ---------------------------------------------------------------------------
 # Sileo / Cydia 兼容：完成页读 fd 6 上的 finish: 指令，读到 restart 才会把
-# 按钮换成「注销生效 / 稍后注销」。这里在脚本开头和结尾各写一次：
+# 按钮换成「注销生效 / 稍后注销」。1.0.27 起这套已经能稳定生效（用户实测
+# 两个按钮会出现），所以这里只在脚本末尾写一次：
+#   - 不再在开头写：那时 dpkg 还没结束，Sileo 容易把完成页状态提前切过去
 #   - 不判断 /dev/fd/6 是否存在（iOS 上 /dev/fd 有时枚举不到，判断反而会
 #     把本来可用的 fd 挡掉，1.0.26 就是这么漏掉的）
 #   - 写失败不影响安装，脚本继续走
@@ -18,7 +20,12 @@ ldd_finish_restart() {
     printf 'finish:restart\n' >&6 2>/dev/null
     printf 'finish:restart\n' > /dev/fd/6 2>/dev/null
 }
-ldd_finish_restart
+
+# 1.0.28：撤掉 1.0.27 装进 /etc/apt/apt.conf.d 的全局配置。
+# 那一条是给全设备所有软件包用的（APT::Keep-Fds），会影响别的包安装，
+# 现在按钮已经能正常弹出，不再需要它，装新版时顺手清干净。
+rm -f /var/jb/etc/apt/apt.conf.d/99lowkey-keepfds >/dev/null 2>&1
+rm -f /etc/apt/apt.conf.d/99lowkey-keepfds >/dev/null 2>&1
 
 # 只删属于自己的旧文件。
 # Root.plist / icon.png 在共享目录里可能属于别的插件，绝不无条件删。
@@ -119,6 +126,11 @@ mkdir -p /var/mobile/Library/Logs >/dev/null 2>&1
     ls -la /var/jb/usr/lib/TweakInject 2>&1
     echo "[packages]"
     dpkg -l 2>/dev/null | grep -i -E "preferenceloader|ellekit|substrate|lowkey"
+    echo "[space]"
+    df -h /var/mobile 2>&1
+    echo "[lowkey size]"
+    du -sh /var/mobile/Library/LowKeyKeyboard 2>&1
+    du -sh /var/jb/var/mobile/Library/LowKeyKeyboard 2>&1
 } >> /var/mobile/Library/Logs/lowkey_install.log 2>&1
 
 echo ""

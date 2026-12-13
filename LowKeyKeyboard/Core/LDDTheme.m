@@ -57,9 +57,8 @@ static UIImage *LDDImageInDirectory(NSString *name, NSString *basePath) {
 /// 逐键贴图：按文件名里的 @2x / @3x 还原正确的 point 尺寸。
 /// 抓取下来的是 3x PNG，直接 imageWithContentsOfFile 会按 1x 解释，
 /// 贴到 40x50 的键帽上就会放大 3 倍、只看到左上角一小块。
-static UIImage *LDDKeyImageInDirectory(NSString *name, NSString *basePath) {
-    NSString *path = LDDResolveImagePath(name, basePath);
-    if (!path) return nil;
+static UIImage *LDDKeyImageAtPath(NSString *path) {
+    if (path.length == 0) return nil;
     UIImage *image = [UIImage imageWithContentsOfFile:path];
     if (!image) return nil;
     CGFloat scale = 1.0;
@@ -70,6 +69,10 @@ static UIImage *LDDKeyImageInDirectory(NSString *name, NSString *basePath) {
         image = [UIImage imageWithCGImage:image.CGImage scale:scale orientation:image.imageOrientation];
     }
     return image;
+}
+
+static UIImage *LDDKeyImageInDirectory(NSString *name, NSString *basePath) {
+    return LDDKeyImageAtPath(LDDResolveImagePath(name, basePath));
 }
 
 static CGFloat LDDNumber(NSDictionary *dict, NSString *key, CGFloat fallback) {
@@ -183,7 +186,7 @@ static NSString *LDDString(NSDictionary *dict, NSString *key, NSString *fallback
     //   "keys": { "q": { "image": "keys/q@3x.png" } }
     NSDictionary *keys = dict[@"keys"];
     if ([keys isKindOfClass:[NSDictionary class]]) {
-        NSMutableDictionary<NSString *, UIImage *> *map = [NSMutableDictionary dictionary];
+        NSMutableDictionary<NSString *, NSString *> *map = [NSMutableDictionary dictionary];
         for (id key in keys) {
             if (![key isKindOfClass:[NSString class]]) continue;
             id value = keys[key];
@@ -193,10 +196,11 @@ static NSString *LDDString(NSDictionary *dict, NSString *key, NSString *fallback
             } else if ([value isKindOfClass:[NSDictionary class]]) {
                 imageName = LDDString(value, @"image", nil) ?: LDDString(value, @"file", nil);
             }
-            UIImage *image = LDDKeyImageInDirectory(imageName, path);
-            if (image) map[(NSString *)key] = image;
+            // 只解析路径，不解码图片
+            NSString *imagePath = LDDResolveImagePath(imageName, path);
+            if (imagePath) map[(NSString *)key] = imagePath;
         }
-        theme.keyImages = map.count ? map : nil;
+        theme.keyImagePaths = map.count ? map : nil;
     }
     return theme;
 }
@@ -217,15 +221,20 @@ static NSString *LDDNormalizedKeyName(NSString *name) {
 }
 
 - (nullable UIImage *)keyImageForNames:(NSArray<NSString *> *)names {
-    if (self.keyImages.count == 0 || names.count == 0) return nil;
+    if (self.keyImagePaths.count == 0 || names.count == 0) return nil;
+    if (!self.keyImages) self.keyImages = [NSMutableDictionary dictionary];
     for (NSString *raw in names) {
         NSString *n = LDDNormalizedKeyName(raw);
         if (n.length == 0) continue;
-        UIImage *hit = self.keyImages[n];
-        if (hit) return hit;
-        for (NSString *key in self.keyImages) {
-            if ([LDDNormalizedKeyName(key) isEqualToString:n]) return self.keyImages[key];
+        NSString *path = nil;
+        for (NSString *key in self.keyImagePaths) {
+            if ([LDDNormalizedKeyName(key) isEqualToString:n]) { path = self.keyImagePaths[key]; break; }
         }
+        if (!path) continue;
+        UIImage *hit = self.keyImages[path];
+        if (hit) return hit;
+        hit = LDDKeyImageAtPath(path);
+        if (hit) { self.keyImages[path] = hit; return hit; }
     }
     return nil;
 }

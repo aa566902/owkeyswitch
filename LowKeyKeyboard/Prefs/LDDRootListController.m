@@ -668,7 +668,25 @@
     } else {
         [s appendString:@"\n✅ 没有检测到其它改键盘的插件"];
     }
+    // 空间检查：空间不足时系统会出现「壁纸不显示、图标半天冒不出来、App 卡
+    // 启动图」，和换肤无关，但看上去非常像插件把桌面弄坏了，所以直接报出来。
+    NSString *space = [self lddFreeSpaceText];
+    if (space.length) [s appendFormat:@"\n%@", space];
     return s;
+}
+
+- (NSString *)lddFreeSpaceText {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSDictionary *attrs = [fm attributesOfFileSystemForPath:@"/var/mobile" error:NULL]
+                       ?: [fm attributesOfFileSystemForPath:NSHomeDirectory() error:NULL];
+    NSNumber *freeB = attrs[NSFileSystemFreeSize];
+    if (!freeB) return nil;
+    double gb = freeB.doubleValue / (1024.0 * 1024.0 * 1024.0);
+    if (gb < 1.5) {
+        return [NSString stringWithFormat:
+                @"⚠️ 可用空间只剩 %.2f GB：会让壁纸不显示、图标加载很慢、App 卡启动图，建议先清理空间", gb];
+    }
+    return [NSString stringWithFormat:@"可用空间 %.1f GB", gb];
 }
 
 /// 扫 TweakInject 目录，找出除自己以外仍然引用键盘类的 dylib。

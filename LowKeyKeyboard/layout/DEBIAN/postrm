@@ -7,7 +7,10 @@ ldd_finish_restart() {
     printf 'finish:restart\n' >&6 2>/dev/null
     printf 'finish:restart\n' > /dev/fd/6 2>/dev/null
 }
-ldd_finish_restart
+
+# 清掉 1.0.27 曾装进系统的全局 apt 配置（只影响本插件自己留下的文件）
+rm -f /var/jb/etc/apt/apt.conf.d/99lowkey-keepfds >/dev/null 2>&1
+rm -f /etc/apt/apt.conf.d/99lowkey-keepfds >/dev/null 2>&1
 
 for d in /var/jb/Library/PreferenceLoader/Preferences /Library/PreferenceLoader/Preferences; do
     [ -d "$d" ] || continue
