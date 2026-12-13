@@ -1,7 +1,7 @@
 Package: com.lowkey.keyboard
 Name: 低调键盘
-Version: 1.0.15
-Description: iOS 16.0-17.x 原生键盘皮肤替换。内置 4 套皮肤，支持自制皮肤。仅重绘外观，不读取输入内容。1.0.15 改为 macOS 云构建（Apple ld64 生成真正的 PTR_ARM64E chained fixups），彻底解决本地链接器写不出 arm64e 的问题；移除已废弃的 PreferenceBundle；装完只重启 kbd 与 Preferences，不注销、不碰 SpringBoard；首次运行在 Skins 下自动生成「模板皮肤」文件夹（skin.json + 说明.txt），设置面板内置皮肤格式说明。1.0.14：移除 SpringBoard 注入，修复安全模式。1.0.12：取消自动注销。
+Version: 1.0.16
+Description: iOS 16.0-17.x 原生键盘皮肤替换。内置 4 套皮肤，支持自制皮肤。仅重绘外观，不读取输入内容。1.0.16：改用 macOS 云构建，Apple ld64 生成真正的 PTR_ARM64E chained fixups（arm64e 切片 pointer_format=PTR_ARM64E_USERLAND24），设置进程终于能加载本插件；修正设置入口去重判断（改为包含匹配），避免出现两个「低调键盘」条目；安装只重启 kbd 与 Preferences，不注销、不碰 SpringBoard；首次运行自动生成「模板皮肤」文件夹并在面板内置皮肤格式说明。1.0.14：移除 SpringBoard 注入。1.0.12：取消自动注销。
 Depiction: iOS 16.0–17.x 原生键盘皮肤，卡片式设置面板，实时预览，支持 ZIP 皮肤导入。
 Maintainer: 低调
 Author: 低调
