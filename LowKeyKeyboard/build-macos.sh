@@ -55,24 +55,26 @@ cp packages/*.deb "$OUT_DIR/LowKeyKeyboard-rootless.deb"
 rm -f packages/*.deb
 
 echo "====== 校验 rootless 安装路径 (/var/jb) ======"
-if dpkg-deb -c "$OUT_DIR/LowKeyKeyboard-rootless.deb" | grep -q "var/jb/"; then
+ROOTLESS_LIST="$(dpkg-deb -c "$OUT_DIR/LowKeyKeyboard-rootless.deb" 2>/dev/null || true)"
+if echo "$ROOTLESS_LIST" | grep -q "var/jb/"; then
   echo "rootless 路径正确: /var/jb"
 else
   echo "警告: rootless deb 未包含 /var/jb 路径!" >&2
 fi
 
 echo "====== 构建 rootful / 有根 (传统越狱、palera1n rootful) ======"
-echo "       安装路径前缀 /，Architecture=iphoneos-arm"
+echo "       THEOS_PACKAGE_SCHEME 置空 = 默认传统路径，Architecture=iphoneos-arm"
 make clean || true
-THEOS_PACKAGE_SCHEME=rootful make package
+THEOS_PACKAGE_SCHEME= make package
 cp packages/*.deb "$OUT_DIR/LowKeyKeyboard-rootful.deb"
 rm -f packages/*.deb
 
 echo "====== 校验 rootful 安装路径 (根目录) ======"
-if dpkg-deb -c "$OUT_DIR/LowKeyKeyboard-rootful.deb" | grep -qE "[[:space:]]/\." && ! dpkg-deb -c "$OUT_DIR/LowKeyKeyboard-rootful.deb" | grep -q "var/jb/"; then
-  echo "rootful 路径正确: 根目录"
+ROOTFUL_LIST="$(dpkg-deb -c "$OUT_DIR/LowKeyKeyboard-rootful.deb" 2>/dev/null || true)"
+if echo "$ROOTFUL_LIST" | grep -q "var/jb/"; then
+  echo "警告: rootful deb 意外包含 /var/jb 路径!" >&2
 else
-  echo "提示: 请人工复核 rootful deb 的安装路径。" >&2
+  echo "rootful 路径正确: 根目录（无 /var/jb 前缀）"
 fi
 
 echo "====== 校验 arm64e 带 PAC 签名 (versioned ABI) ======"

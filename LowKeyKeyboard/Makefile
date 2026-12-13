@@ -9,18 +9,20 @@
 #      versioned arm64e ABI（cpusubtype=0x80000002），可读类、不闪退。
 #   3) INSTALL_TARGET_PROCESSES 加入 Preferences，安装后设置项立即刷新。
 #
-#  构建命令（macOS + Xcode + Theos）：
+#  构建命令（macOS + Xcode + Theos，或直接运行 build-macos.sh）：
 #     make clean
-#     THEOS_PACKAGE_SCHEME=rootless make package   # Dopamine / palera1n rootless
-#     THEOS_PACKAGE_SCHEME=rootful  make package   # palera1n rootful
+#     THEOS_PACKAGE_SCHEME=rootless make package   # 无根：Dopamine / palera1n rootless
+#     THEOS_PACKAGE_SCHEME=       make package     # 有根：留空即默认传统路径
+#  注意：Theos 只内置 rootless 模块，有根版必须把 scheme 置空，不能写 'rootful'。
 # =====================================================================
 
 # 使用 Xcode 自带 SDK；最低系统 16.0
 export TARGET = iphone:clang:latest:16.0
 export ARCHS = arm64 arm64e
-# 使用 ?= 以便 build-macos.sh 通过环境变量切换 rootless / rootful；
-# 若直接 make package 未指定，则默认 rootless（多巴胺 / palera1n rootless）。
-THEOS_PACKAGE_SCHEME ?= rootless
+# THEOS_PACKAGE_SCHEME 由 build-macos.sh 显式传入：
+#   rootless → 无根（多巴胺 Dopamine / palera1n rootless），安装到 /var/jb
+#   置空     → 有根（rootful，传统越狱），安装到根目录（默认，不设此变量）
+# Theos 只内置 rootless 模块，没有 rootful 模块，故有根版用空值而非 'rootful'。
 export THEOS_PACKAGE_SCHEME
 
 # 安装后让「设置」与主界面重新加载，入口即时可见
