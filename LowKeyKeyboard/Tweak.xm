@@ -65,6 +65,11 @@ static BOOL gLDDDidDumpHierarchy = NO;
 static NSArray<NSDictionary *> *LDDKeyplaneKeyRects(UIView *layout);
 static NSString *LDDKeyplaneName(UIView *layout);
 
+// 表情键盘（1.0.43）：表情页不是 keyplane，是 CollectionView 网格，
+// 走单独的一条抓取链路，这里先声明，抓取入口要在文件靠前的位置用到。
+static BOOL LDDEmojiKeyboardVisible(void);
+static void LDDEmojiCaptureStart(BOOL automatic);
+
 #pragma mark - 基础
 
 static BOOL LDDIsEnabled(void) {
@@ -2189,6 +2194,15 @@ static void LDDCardShowProgress(NSString *detail) {
     LDDCardStartTimer();
 }
 
+/// 长任务（表情翻页要跑几十秒）：只显示进度条，不用那张 12 秒就判失败的假进度，
+/// 进度由抓取流程自己按「第几类 / 翻到哪」推进。
+static void LDDCardShowProgressLong(NSString *detail) {
+    LDDCaptureCard *card = LDDCardEnsure();
+    if (!card) return;
+    [card showProgressDetail:detail];
+    LDDCardAppear();
+}
+
 static void LDDCardShowSuccess(NSString *detail, void (^done)(void)) {
     [gLDDCardTimer invalidate];
     gLDDCardTimer = nil;
@@ -2674,6 +2688,16 @@ static void LDDCaptureAttempt(NSString *reason) {
     if (attemptNow - gLDDLastAttempt < 0.8) return;   // 布局回调很密，限个速
     gLDDLastAttempt = attemptNow;
     if (LDDVisibleKeyboardLayouts().count == 0) {
+        // 表情页没有 keyplane（是 CollectionView 网格），别把它当成「键盘还没出来」
+        if (LDDEmojiKeyboardVisible()) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.22 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                if ([[LDDThemeManager shared] hasPendingSystemKeyCapture] && !gLDDCaptureRunning) {
+                    LDDEmojiCaptureStart(NO);
+                }
+            });
+            return;
+        }
         NSTimeInterval now = [NSDate date].timeIntervalSince1970;
         if (now >= gLDDCaptureWindowUntil) return;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
@@ -2720,7 +2744,7 @@ static void LDDCaptureKick(NSString *reason) {
     if (![[LDDThemeManager shared] hasPendingSystemKeyCapture]) return;
     lastProbe = now;
 
-    if (LDDVisibleKeyboardLayouts().count == 0) {
+    if (LDDVisibleKeyboardLayouts().count == 0 && !LDDEmojiKeyboardVisible()) {
         // 探测次数按「每次请求」重置：换一个新的请求戳就从 0 开始数，
         // 否则第一次放弃之后，用户之后再点抓取也永远不会再探测。
         static NSInteger probes = 0;
@@ -2800,6 +2824,376 @@ static void LDDAutoCapturePerform(UIView *layout, NSInteger attempt) {
     }
 }
 
+#pragma mark - 表情键盘（CollectionView 网格，1.0.43）
+
+/// 表情页没有 keyplane（不是 UIKeyboardLayoutStar），整页是一块
+/// UICollectionView，一格一个表情。所以「抓系统表情包」只能从视图层走：
+/// 找到这块网格 → 逐个格子截图 → 自动往下翻页 → 抓完一类切到下一类，
+/// 直到所有分类都翻到底。表情图直接用格子自己的渲染（背景透明），
+/// 不用整屏截图裁，省得把分类栏、搜索框拼进来。
+
+static UICollectionView *gLDDEmojiCV = nil;
+static NSMutableArray<NSDictionary *> *gLDDEmojiOrder = nil;      // 保序
+static NSMutableDictionary<NSString *, NSNumber *> *gLDDEmojiSeen = nil;
+static NSArray<UIControl *> *gLDDEmojiCats = nil;
+static NSInteger gLDDEmojiCatIndex = 0;
+static NSInteger gLDDEmojiIdle = 0;
+static NSTimeInterval gLDDEmojiDeadline = 0;
+static NSString *gLDDEmojiAppearance = nil;
+static CGFloat gLDDEmojiScale = 3.0;
+
+/// 这块网格是不是「键盘里的」：往上能找到 UIInputSetHostView 这类键盘容器，
+/// 或者它所在的窗口就是键盘窗口。App 自带的 emoji 面板（类名里也带 emoji）
+/// 不能被抓成系统表情，靠这一条排除。
+static BOOL LDDEmojiHostedByKeyboard(UIView *v) {
+    for (UIView *p = v.superview; p; p = p.superview) {
+        NSString *cls = NSStringFromClass([p class]).lowercaseString;
+        if ([cls rangeOfString:@"inputset"].location != NSNotFound) return YES;
+    }
+    NSString *w = NSStringFromClass([v.window class]).lowercaseString;
+    return [w rangeOfString:@"texteffects"].location != NSNotFound;
+}
+
+/// 找表情键盘那块网格：类名带 emoji 的 collection view，落在屏幕下半部分、
+/// 尺寸接近键盘（宽 >= 200pt、高 >= 80pt）。键盘还在动画里时也认，
+/// 调用方自己等停稳。
+static UICollectionView *LDDEmojiCollectionView(void) {
+    for (UIWindow *window in LDDAppWindows()) {
+        if (!window || window.hidden || window.alpha < 0.05) continue;
+        NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:window];
+        NSInteger guard = 0;
+        while (stack.count && guard++ < 6000) {
+            UIView *v = stack.lastObject;
+            [stack removeLastObject];
+            if (!v || v.hidden || v.alpha <= 0.02) continue;
+            if ([v isKindOfClass:[UICollectionView class]]) {
+                NSString *cls = NSStringFromClass([v class]).lowercaseString;
+                if ([cls rangeOfString:@"emoji"].location != NSNotFound) {
+                    CGSize s = v.bounds.size;
+                    CGRect r = [v convertRect:v.bounds toView:window];
+                    if (s.width >= 200.0 && s.height >= 80.0 &&
+                        CGRectGetMaxY(r) > window.bounds.size.height * 0.45 &&
+                        r.origin.y > 0 && LDDEmojiHostedByKeyboard(v)) {
+                        return (UICollectionView *)v;
+                    }
+                }
+            }
+            [stack addObjectsFromArray:v.subviews];
+        }
+    }
+    return nil;
+}
+
+static BOOL LDDEmojiKeyboardVisible(void) {
+    return LDDEmojiCollectionView() != nil;
+}
+
+/// 取格子的表情字符。私有实现里表情文本挂在 cell / 内部 label 上，
+/// 名字各版本不一样，这里按「先 KVC、再翻子视图的 text、最后读无障碍标签」试。
+static NSString *LDDEmojiTextForCell(UICollectionViewCell *cell) {
+    if (!cell) return nil;
+    for (NSString *key in @[@"emojiString", @"emoji", @"_emojiString", @"_emoji", @"text"]) {
+        @try {
+            id v = [cell valueForKey:key];
+            if ([v isKindOfClass:[NSString class]] && [(NSString *)v length]) return v;
+        } @catch (__unused NSException *e) {}
+    }
+    NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:cell];
+    NSInteger guard = 0;
+    while (stack.count && guard++ < 160) {
+        UIView *v = stack.lastObject;
+        [stack removeLastObject];
+        if ([v isKindOfClass:[UILabel class]]) {
+            NSString *t = ((UILabel *)v).text;
+            if (t.length) return t;
+        }
+        @try {
+            id t = [v valueForKey:@"text"];
+            if ([t isKindOfClass:[NSString class]] && [(NSString *)t length]) return t;
+        } @catch (__unused NSException *e) {}
+        [stack addObjectsFromArray:v.subviews];
+    }
+    NSString *a = cell.accessibilityLabel;
+    if (a.length && a.length <= 12) return a;
+    return nil;
+}
+
+/// 表情字符 → 文件名：表情本身不能当文件名（组合表情还带 ZWJ），
+/// 这里按码点拼成 emoji-1F600 / emoji-1F468-200D-1F469-200D-1F467。
+static NSString *LDDEmojiFileName(NSString *text) {
+    if (!text.length) return @"emoji";
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    NSUInteger i = 0;
+    while (i < text.length) {
+        unichar c = [text characterAtIndex:i];
+        uint32_t cp = c;
+        NSUInteger step = 1;
+        if (CFStringIsSurrogateHighCharacter(c) && i + 1 < text.length) {
+            unichar lo = [text characterAtIndex:i + 1];
+            if (CFStringIsSurrogateLowCharacter(lo)) {
+                cp = CFStringGetLongCharacterForSurrogatePair(c, lo);
+                step = 2;
+            }
+        }
+        [parts addObject:[NSString stringWithFormat:@"%X", cp]];
+        i += step;
+    }
+    return [@"emoji-" stringByAppendingString:[parts componentsJoinedByString:@"-"]];
+}
+
+/// 分类栏上的按钮。表情键盘底部那排「笑脸 / 动物 / 食物…」是 UIControl，
+/// 类名带 category；找不到就只抓当前这一类的全部表情（也不会漏当前类）。
+static NSArray<UIControl *> *LDDEmojiCategoryControls(UICollectionView *cv) {
+    UIView *container = cv.superview;
+    for (NSInteger depth = 0; depth < 4 && container; depth++, container = container.superview) {
+        NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:container];
+        NSInteger guard = 0;
+        while (stack.count && guard++ < 900) {
+            UIView *v = stack.lastObject;
+            [stack removeLastObject];
+            if (v == cv) continue;                 // 网格自己不算
+            NSString *cls = NSStringFromClass([v class]).lowercaseString;
+            if ([cls rangeOfString:@"category"].location != NSNotFound) {
+                NSMutableArray<UIControl *> *out = [NSMutableArray array];
+                NSMutableArray<UIView *> *s2 = [NSMutableArray arrayWithObject:v];
+                NSInteger g2 = 0;
+                while (s2.count && g2++ < 400) {
+                    UIView *b = s2.lastObject;
+                    [s2 removeLastObject];
+                    if ([b isKindOfClass:[UIControl class]]) { [out addObject:(UIControl *)b]; continue; }
+                    [s2 addObjectsFromArray:b.subviews];
+                }
+                if (out.count >= 2 && out.count <= 14) return out;
+            }
+            [stack addObjectsFromArray:v.subviews];
+        }
+    }
+    return nil;
+}
+
+static void LDDEmojiUpdateProgress(void) {
+    if (!gLDDCardView) return;
+    CGFloat within = 0;
+    UICollectionView *cv = gLDDEmojiCV;
+    if (cv) {
+        CGFloat span = cv.contentSize.height - cv.bounds.size.height;
+        if (span > 1.0) within = (cv.contentOffset.y + cv.adjustedContentInset.top) / span;
+        within = MAX(0.0, MIN(1.0, within));
+    }
+    CGFloat cats = gLDDEmojiCats.count > 0 ? (CGFloat)gLDDEmojiCats.count : 1.0;
+    CGFloat p = (gLDDEmojiCatIndex + within) / cats;
+    p = MAX(0.03, MIN(0.97, p));
+    [(LDDCaptureCard *)gLDDCardView updateProgress:p
+                                            detail:[NSString stringWithFormat:@"已抓 %lu 个表情（第 %ld/%ld 类）",
+                                                    (unsigned long)gLDDEmojiOrder.count,
+                                                    (long)(gLDDEmojiCatIndex + 1), (long)cats]];
+}
+
+/// 抓一屏里可见的格子；返回这一屏新增了几个。
+/// 表情格子很小，用 layer render 就够：drawViewHierarchy 每格都要等一次
+/// 屏幕更新，一页三十格要等半秒，整套一千多个表情要一分多钟。
+/// 这里只渲染格子自己，背景透明、尺寸就是格子尺寸。
+static UIImage *LDDEmojiSnapshotOfCell(UICollectionViewCell *cell, CGFloat scale) {
+    if (!cell || cell.bounds.size.width < 2 || cell.bounds.size.height < 2) return nil;
+    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
+    fmt.scale = scale > 0 ? scale : 3.0;
+    fmt.opaque = NO;
+    UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:cell.bounds.size format:fmt];
+    UIImage *img = [r imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        @try { [cell.layer renderInContext:ctx.CGContext]; } @catch (__unused NSException *e) {}
+    }];
+    return LDDImageHasContent(img) ? img : nil;
+}
+
+static NSInteger LDDEmojiCaptureVisibleCells(void) {
+    UICollectionView *cv = gLDDEmojiCV;
+    if (!cv) return 0;
+    NSInteger added = 0;
+    for (UICollectionViewCell *cell in [cv visibleCells]) {
+        if (![cell isKindOfClass:[UICollectionViewCell class]]) continue;
+        NSString *text = LDDEmojiTextForCell(cell);
+        // 取不到表情字符时用「分类 + indexPath」当身份：翻页回来还是同一格，
+        // 不会重复；也不会因为取不到字符就整页都抓不到（那样一个都存不下来）。
+        NSIndexPath *ip = [cv indexPathForCell:cell];
+        NSString *key = text.length
+            ? [NSString stringWithFormat:@"t:%@", text]
+            : [NSString stringWithFormat:@"c:%ld.%ld.%ld", (long)gLDDEmojiCatIndex,
+               (long)ip.section, (long)ip.item];
+        if (gLDDEmojiSeen[key]) continue;
+        UIImage *img = LDDEmojiSnapshotOfCell(cell, gLDDEmojiScale);
+        if (!img) continue;
+        CGSize pt = cell.bounds.size;
+        NSString *name = text.length ? text : [NSString stringWithFormat:@"emoji-%ld-%ld", (long)ip.section, (long)ip.item];
+        NSString *file = text.length ? LDDEmojiFileName(text)
+                                     : [NSString stringWithFormat:@"emoji-c%ld-%ld-%ld", (long)gLDDEmojiCatIndex, (long)ip.section, (long)ip.item];
+        [gLDDEmojiOrder addObject:@{
+            @"image": img,
+            @"name": name,
+            @"label": name,
+            @"file": file,
+            @"rect": [NSValue valueWithCGRect:CGRectMake(0, 0, pt.width, pt.height)],
+        }];
+        gLDDEmojiSeen[key] = @1;
+        added++;
+    }
+    return added;
+}
+
+static void LDDEmojiCaptureStep(void);
+
+static void LDDEmojiCaptureFinish(BOOL ok) {
+    UICollectionView *cv = gLDDEmojiCV;
+    @try {
+        if (cv) [cv setContentOffset:CGPointMake(cv.contentOffset.x, -cv.adjustedContentInset.top) animated:NO];
+    } @catch (__unused NSException *e) {}
+
+    NSArray<NSDictionary *> *entries = [gLDDEmojiOrder copy] ?: @[];
+    NSString *appearance = gLDDEmojiAppearance ?: @"light";
+    CGFloat scale = gLDDEmojiScale > 0 ? gLDDEmojiScale : 3.0;
+    CGSize kbSize = cv ? cv.bounds.size : CGSizeMake(430.0, 260.0);
+
+    gLDDEmojiCV = nil;
+    gLDDEmojiOrder = nil;
+    gLDDEmojiSeen = nil;
+    gLDDEmojiCats = nil;
+    gLDDEmojiCatIndex = 0;
+    gLDDEmojiIdle = 0;
+    gLDDEmojiAppearance = nil;
+
+    if (!ok || entries.count == 0) {
+        gLDDCaptureRunning = NO;
+        LDDDiagLog(@"[capture] emoji: nothing captured");
+        LDDNotifyCaptureDone(NO, 0);
+        return;
+    }
+
+    NSError *err = nil;
+    NSString *zip = [[LDDThemeManager shared] exportSystemKeyCapture:entries
+                                                        keyboardSize:kbSize
+                                                            appearance:appearance
+                                                                 scale:scale
+                                                             planeName:@"Emoji-Keyboard"
+                                                          keyboardKind:@"emoji"
+                                                                 error:&err];
+    gLDDCaptureRunning = NO;
+    if (zip.length == 0) {
+        LDDDiagLog(@"[capture] emoji export failed: %@", err.localizedDescription ?: @"unknown");
+        LDDNotifyCaptureDone(NO, 0);
+        return;
+    }
+    gLDDForceCaptureOnce = NO;
+    LDDNotifyCaptureDone(YES, (NSInteger)entries.count);
+    LDDDiagLog(@"[capture] emoji done, %lu emoji, zip=%@", (unsigned long)entries.count, zip);
+}
+
+/// 抓完一类：切下一个分类按钮，再从顶部翻一遍。
+static void LDDEmojiNextCategory(void) {
+    gLDDEmojiCatIndex += 1;
+    if (gLDDEmojiCatIndex >= (NSInteger)gLDDEmojiCats.count) {
+        LDDDiagLog(@"[capture] emoji: all categories done (%lu)", (unsigned long)gLDDEmojiOrder.count);
+        LDDEmojiCaptureFinish(YES);
+        return;
+    }
+    UICollectionView *cv = gLDDEmojiCV;
+    UIControl *c = gLDDEmojiCats[(NSUInteger)gLDDEmojiCatIndex];
+    @try {
+        if (cv) [cv setContentOffset:CGPointMake(cv.contentOffset.x, -cv.adjustedContentInset.top) animated:NO];
+        [c sendActionsForControlEvents:UIControlEventTouchUpInside];
+    } @catch (__unused NSException *e) {}
+    gLDDEmojiIdle = 0;
+    LDDDiagLog(@"[capture] emoji: switch category %ld/%lu",
+               (long)(gLDDEmojiCatIndex + 1), (unsigned long)gLDDEmojiCats.count);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{ LDDEmojiCaptureStep(); });
+}
+
+static void LDDEmojiCaptureStepBody(void) {
+    UICollectionView *cv = gLDDEmojiCV;
+    if (!cv || !cv.window || !gLDDEmojiOrder) {
+        LDDDiagLog(@"[capture] emoji: grid gone");
+        LDDEmojiCaptureFinish(NO);
+        return;
+    }
+    NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+    if (now > gLDDEmojiDeadline) {
+        LDDDiagLog(@"[capture] emoji: 180s deadline, keep %lu", (unsigned long)gLDDEmojiOrder.count);
+        LDDEmojiCaptureFinish(YES);
+        return;
+    }
+
+    NSInteger added = LDDEmojiCaptureVisibleCells();
+    gLDDEmojiIdle = added > 0 ? 0 : gLDDEmojiIdle + 1;
+    LDDEmojiUpdateProgress();
+
+    CGFloat top = -cv.adjustedContentInset.top;
+    CGFloat pageH = cv.bounds.size.height - cv.adjustedContentInset.top - cv.adjustedContentInset.bottom;
+    CGFloat step = MAX(pageH - 8.0, 60.0);
+    CGFloat maxY = cv.contentSize.height - cv.bounds.size.height + cv.adjustedContentInset.bottom;
+    if (maxY < top) maxY = top;
+    CGFloat y = cv.contentOffset.y;
+
+    if (y + step <= maxY + 1.0) {
+        @try { [cv setContentOffset:CGPointMake(cv.contentOffset.x, MIN(y + step, maxY)) animated:NO]; }
+        @catch (__unused NSException *e) {}
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.13 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ LDDEmojiCaptureStep(); });
+        return;
+    }
+
+    // 到底了。连着一屏都没新增，说明这一类真的翻完了
+    if (added == 0 || gLDDEmojiIdle >= 1) {
+        LDDEmojiNextCategory();
+        return;
+    }
+    // 最后一屏刚抓完，再走一轮把底部半屏补齐
+    @try { [cv setContentOffset:CGPointMake(cv.contentOffset.x, maxY) animated:NO]; }
+    @catch (__unused NSException *e) {}
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.13 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{ LDDEmojiCaptureStep(); });
+}
+
+/// 步进壳：任何一步抛异常都要把 gLDDCaptureRunning 放掉，
+/// 否则键盘一收、日志就此卡住，之后再点抓取全被「busy」挡掉。
+static void LDDEmojiCaptureStep(void) {
+    @try {
+        LDDEmojiCaptureStepBody();
+    } @catch (NSException *e) {
+        LDDDiagLog(@"[capture] emoji exception: %@", e.reason ?: @"?");
+        LDDEmojiCaptureFinish(NO);
+    }
+}
+
+static void LDDEmojiCaptureStart(BOOL automatic) {
+    if (gLDDCaptureRunning) {
+        LDDDiagLog(@"[capture] emoji: busy, ignored");
+        return;
+    }
+    UICollectionView *cv = LDDEmojiCollectionView();
+    if (!cv) {
+        LDDDiagLog(@"[capture] emoji: no grid");
+        if (!automatic) LDDNotifyCaptureDone(NO, 0);
+        return;
+    }
+    gLDDCaptureRunning = YES;
+    gLDDEmojiCV = cv;
+    gLDDEmojiOrder = [NSMutableArray array];
+    gLDDEmojiSeen = [NSMutableDictionary dictionary];
+    gLDDEmojiAppearance = LDDAppearanceForLayout(cv);
+    CGFloat sc = cv.window.screen.scale;
+    gLDDEmojiScale = sc > 0 ? sc : 3.0;
+    gLDDEmojiCats = LDDEmojiCategoryControls(cv) ?: @[];
+    gLDDEmojiCatIndex = 0;
+    gLDDEmojiIdle = 0;
+    gLDDEmojiDeadline = [NSDate date].timeIntervalSince1970 + 180.0;
+    @try { [cv setContentOffset:CGPointMake(cv.contentOffset.x, -cv.adjustedContentInset.top) animated:NO]; }
+    @catch (__unused NSException *e) {}
+    LDDDiagLog(@"[capture] emoji: start grid=%@ cats=%lu size=%.0fx%.0f scroll=%.0f",
+               NSStringFromClass([cv class]), (unsigned long)gLDDEmojiCats.count,
+               cv.bounds.size.width, cv.bounds.size.height, cv.contentSize.height);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.22 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{ LDDEmojiCaptureStep(); });
+}
+
 #pragma mark - 抓取前询问（是 / 否）
 
 /// 键盘一出现先问一句：「抓这块吗？」
@@ -2826,6 +3220,73 @@ static BOOL LDDAskAlreadyAsked(NSString *sig) {
     if (!sig.length) return NO;
     if (!gLDDAskAsked) gLDDAskAsked = [NSMutableSet set];
     return [gLDDAskAsked containsObject:sig];
+}
+
+/// 表情键盘的询问。文案必须说清「会自动翻页、要几十秒」，
+/// 否则用户点完「是」以为没反应。
+static void LDDAutoCaptureAskEmoji(void) {
+    LDDThemeManager *manager = [LDDThemeManager shared];
+    if (!manager.captureEnabled) return;
+    UICollectionView *cv = LDDEmojiCollectionView();
+    if (!cv) return;
+    // 网格刚挂上去时 contentSize 还是 0，这时问「要不要抓」会抓到半页，等它铺开
+    static NSInteger settleTries = 0;
+    if (!cv.window || cv.contentSize.height < cv.bounds.size.height) {
+        if (settleTries < 10) {
+            settleTries += 1;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{ LDDAutoCaptureAskEmoji(); });
+        }
+        return;
+    }
+    settleTries = 0;
+    NSString *appearance = LDDAppearanceForLayout(cv);
+    NSString *sig = [NSString stringWithFormat:@"emoji|%@", appearance];
+    if (LDDAskAlreadyAsked(sig)) return;
+    if (![manager shouldAutoCapturePlane:@"emoji" appearance:appearance]) {
+        LDDDiagLog(@"[capture] emoji ask skip, already captured");
+        [gLDDAskAsked addObject:sig];
+        return;
+    }
+    NSString *appearanceLabel = [appearance isEqualToString:@"dark"] ? @"深色" : @"浅色";
+    NSInteger cats = (NSInteger)[LDDEmojiCategoryControls(cv) count];
+    NSString *detail = [NSString stringWithFormat:
+        @"表情键盘 · %@%@\n自动翻页抓全套，约 30~60 秒，键盘请不要收起。\n只生成 ZIP 记录，不会更换当前皮肤。",
+        appearanceLabel, cats > 1 ? [NSString stringWithFormat:@" · %ld 类", (long)cats] : @""];
+
+    // 没有 App 界面（kbd 这类进程）就画不了卡片：退化为直接抓
+    if (!LDDCardEnsure()) {
+        LDDDiagLog(@"[capture] emoji: no card window, capture directly");
+        [gLDDAskAsked addObject:sig];
+        gLDDForceCaptureOnce = YES;
+        LDDEmojiCaptureStart(YES);
+        return;
+    }
+
+    gLDDAskSig = sig;
+    [gLDDAskAsked addObject:sig];
+    LDDCardShowAsk(detail, ^{
+        LDDDiagLog(@"[capture] emoji confirmed");
+        LDDCardShowProgressLong(@"正在翻页抓取表情…");
+        gLDDForceCaptureOnce = YES;
+        gLDDCaptureDoneBlock = ^(BOOL ok, NSInteger count) {
+            if (ok) {
+                LDDCardShowSuccess([NSString stringWithFormat:@"表情键盘 · %@\n共 %ld 个表情，已保存到「抓取记录」。",
+                                    appearanceLabel, (long)count], ^{
+                    LDDDiagLog(@"[capture] emoji success card confirmed");
+                });
+            } else {
+                LDDCardShowFailure(@"没找到表情键盘，或者表情键盘已经收起。\n让表情键盘留在屏幕上，再点一次「抓取当前键盘」。");
+            }
+        };
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ LDDEmojiCaptureStart(YES); });
+    }, ^{
+        [[LDDThemeManager shared] noteAutoCapturePlane:@"emoji" appearance:appearance];
+        LDDDiagLog(@"[capture] emoji skipped by user");
+        LDDCardHide();
+    });
+    LDDDiagLog(@"[capture] emoji ask shown (%@) cats=%ld", sig, (long)cats);
 }
 
 /// 点「是」之后真正开抓。抓取本身有 12 次重试（约 4 秒），这里只负责在
@@ -2866,6 +3327,13 @@ static void LDDConfirmedCaptureRun(UIView *fallback, NSInteger attempt) {
 static void LDDAutoCaptureAsk(UIView *layout) {
     LDDThemeManager *manager = [LDDThemeManager shared];
     if (!manager.captureEnabled) return;
+
+    // 表情页没有 keyplane，是一块 CollectionView：走单独的一条链路。
+    // 放在最前面判，避免表情页里残留的旧布局把询问带偏。
+    if (LDDEmojiKeyboardVisible()) {
+        LDDAutoCaptureAskEmoji();
+        return;
+    }
 
     // 有些入口（键盘外观变化 / 状态切换）拿不到具体布局，这里自己找一块：
     // 优先「最上层」的那块，和真正抓取时的选择保持一致。
@@ -3241,7 +3709,7 @@ static BOOL gLDDLoggedLayoutDump = NO;
         // 1.0.28：这里不再取 currentTheme（那会触发整轮皮肤扫描 + 图片解码）。
         // 启动阶段只读一个开关值，成本几乎为零；皮肤等键盘真出现时再加载。
         BOOL enabled = [LDDThemeManager shared].enabled;
-        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.42", enabled ? 1 : 0);
+        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.43", enabled ? 1 : 0);
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
                                         NULL, LDDPreferencesChanged,
                                         (__bridge CFStringRef)LDDThemeDidChangeNotification,
