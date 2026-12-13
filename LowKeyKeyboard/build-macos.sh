@@ -42,6 +42,21 @@ echo "THEOS = $THEOS"
 VERSION="$(sed -n 's/^Version: //p' control)"
 echo "版本 = $VERSION"
 
+# Theos 对 rootful（scheme 为空）不会自动填 Architecture，导致 control 里该字段为空，
+# 部分安装器会拒绝。打包后用 dpkg-deb 重建 control，按目标环境补齐正确架构。
+fix_architecture() {
+  local deb="$1" arch="$2" work
+  work="$(mktemp -d)"
+  dpkg-deb -R "$deb" "$work" >/dev/null 2>&1 || { rm -rf "$work"; return 0; }
+  if grep -qE '^Architecture: *$' "$work/DEBIAN/control"; then
+    sed -i "s/^Architecture: *$/Architecture: ${arch}/" "$work/DEBIAN/control"
+    local tmpdeb="${deb}.fixed"
+    dpkg-deb -b "$work" "$tmpdeb" >/dev/null 2>&1 && mv -f "$tmpdeb" "$deb"
+    echo "已修正 Architecture = ${arch} ($(basename "$deb"))"
+  fi
+  rm -rf "$work"
+}
+
 # 产物统一收集到 packages_final/，用明确文件名区分两种越狱环境
 OUT_DIR="packages_final"
 rm -rf "$OUT_DIR"
@@ -52,6 +67,7 @@ echo "       安装路径前缀 /var/jb，Architecture=iphoneos-arm64"
 make clean || true
 THEOS_PACKAGE_SCHEME=rootless make package
 cp packages/*.deb "$OUT_DIR/LowKeyKeyboard-rootless.deb"
+fix_architecture "$OUT_DIR/LowKeyKeyboard-rootless.deb" "iphoneos-arm64"
 rm -f packages/*.deb
 
 echo "====== 校验 rootless 安装路径 (/var/jb) ======"
@@ -67,6 +83,7 @@ echo "       THEOS_PACKAGE_SCHEME 置空 = 默认传统路径，Architecture=iph
 make clean || true
 THEOS_PACKAGE_SCHEME= make package
 cp packages/*.deb "$OUT_DIR/LowKeyKeyboard-rootful.deb"
+fix_architecture "$OUT_DIR/LowKeyKeyboard-rootful.deb" "iphoneos-arm"
 rm -f packages/*.deb
 
 echo "====== 校验 rootful 安装路径 (根目录) ======"
