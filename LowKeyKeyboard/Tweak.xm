@@ -1593,6 +1593,24 @@ static NSMutableArray<NSDictionary *> *LDDCropItems(NSArray<NSDictionary *> *ite
 /// 抓完在本进程提示一次。面板自己有刷新逻辑，不重复弹。
 static __weak UIAlertController *gLDDCaptureAlert = nil;
 
+/// 找一个能挂 alert 的根视图控制器。
+/// 不能直接取 isKeyWindow —— 键盘弹出时 key window 往往是键盘所在的系统窗口，
+/// 它的 rootViewController 是 nil。要挑真正挂着自己 view 的那个窗口。
+static UIViewController *LDDAlertHostViewController(void) {
+    UIViewController *fallback = nil;
+    for (UIWindow *w in LDDAppWindows()) {
+        if (w.hidden || w.alpha <= 0.05) continue;
+        UIViewController *vc = w.rootViewController;
+        if (!vc) continue;
+        while (vc.presentedViewController) vc = vc.presentedViewController;
+        [vc loadViewIfNeeded];
+        if (vc.view.window != w) continue;
+        if (w.isKeyWindow) return vc;
+        if (!fallback) fallback = vc;
+    }
+    return fallback;
+}
+
 static void LDDShowCaptureSuccessAlert(NSInteger count, NSString *kindLabel, NSString *appearance) {
     NSString *bundle = [NSBundle mainBundle].bundleIdentifier ?: @"";
     if ([bundle containsString:@"Preferences"]) return;
@@ -1613,20 +1631,8 @@ static void LDDShowCaptureSuccessAlert(NSInteger count, NSString *kindLabel, NSS
             return;
         }
         // 键盘进程 / 扩展里没有 UIApplication，这里直接放弃；
-        // 有 App 界面时挑一个真正挂着自己的根视图控制器的窗口来弹，
-        // 不能直接取 isKeyWindow —— 键盘弹出时 key window 常常是键盘所在的
-        // 系统窗口，它的 rootViewController 是 nil。
-        UIViewController *host = nil;
-        for (UIWindow *w in LDDAppWindows()) {
-            if (w.hidden || w.alpha <= 0.05) continue;
-            UIViewController *vc = w.rootViewController;
-            if (!vc) continue;
-            while (vc.presentedViewController) vc = vc.presentedViewController;
-            [vc loadViewIfNeeded];
-            if (vc.view.window != w) continue;
-            host = vc;
-            if (w.isKeyWindow) break;
-        }
+        // 有 App 界面时挑一个真正挂着自己的根视图控制器的窗口来弹。
+        UIViewController *host = LDDAlertHostViewController();
         if (!host) return;
         UIAlertController *ac = [UIAlertController alertControllerWithTitle:title
                                                                   message:message
@@ -2197,6 +2203,159 @@ static void LDDAutoCapturePerform(UIView *layout, NSInteger attempt) {
     }
 }
 
+#pragma mark - 抓取前询问（是 / 否）
+
+/// 键盘一出现先问一句：「抓这块吗？」
+/// 由用户点「抓取」才真正截屏 —— 抓的一定是他眼前正在看的那一块，
+/// 从根上避开「切键盘那一瞬间抓到另一页」，也避免在别人面前自动弹成功框。
+static __weak UIAlertController *gLDDAskAlert = nil;
+static __weak UIView *gLDDAskLayout = nil;
+static NSString *gLDDAskKey = nil;
+/// 本次键盘弹出里已经问过（或已抓 / 已跳过）的签名，键盘收起时清空。
+static NSString *gLDDAskDoneSig = nil;
+static NSTimeInterval gLDDAskDoneAt = 0;
+
+static void LDDResetAskSession(void) {
+    gLDDAskDoneSig = nil;
+    gLDDAskDoneAt = 0;
+    gLDDAskKey = nil;
+    gLDDAskLayout = nil;
+    UIAlertController *a = gLDDAskAlert;
+    gLDDAskAlert = nil;
+    if (!a) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (a.presentingViewController) [a dismissViewControllerAnimated:NO completion:nil];
+    });
+}
+
+static void LDDAutoCaptureAsk(UIView *layout) {
+    LDDThemeManager *manager = [LDDThemeManager shared];
+    if (!manager.captureEnabled) return;
+
+    // 有些入口（键盘外观变化 / 状态切换）拿不到具体布局，这里自己找一块：
+    // 优先「最上层」的那块，和真正抓取时的选择保持一致。
+    UIView *target = layout;
+    if (!target || !target.window || target.hidden) {
+        NSArray<UIView *> *vis = LDDVisibleKeyboardLayouts();
+        for (UIView *v in vis) {
+            if (LDDLayoutIsTopmost(v)) { target = v; break; }
+        }
+        if (!target) target = vis.firstObject;
+    }
+    if (!target || !target.window || target.hidden) return;
+
+    NSString *plane = LDDKeyplaneName(target);
+    NSArray<NSDictionary *> *ps = LDDKeyplaneKeyRects(target);
+    NSString *kind = LDDKeyboardKindForPlane(plane, ps);
+    NSString *appearance = @"light";
+    @try {
+        if (@available(iOS 12.0, *)) {
+            appearance = (target.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark) ? @"dark" : @"light";
+        }
+    } @catch (__unused NSException *e) {}
+
+    NSString *sig = [NSString stringWithFormat:@"%@|%@", plane ?: @"", appearance];
+    NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+    if (gLDDAskDoneSig && [gLDDAskDoneSig isEqualToString:sig] && now - gLDDAskDoneAt < 12.0) {
+        LDDDiagLog(@"[capture] ask skip, same keyboard already asked (%@)", sig);
+        return;
+    }
+    if (![manager shouldAutoCapturePlane:plane appearance:appearance]) {
+        LDDDiagLog(@"[capture] ask skip, already captured (%@)", sig);
+        return;
+    }
+
+    NSString *kindLabel = [kind isEqualToString:@"nine"] ? @"九宫格"
+                        : [kind isEqualToString:@"numbers"] ? @"数字键盘"
+                        : [kind isEqualToString:@"symbols"] ? @"符号键盘"
+                        : [kind isEqualToString:@"emoji"] ? @"表情键盘" : @"全键盘";
+    NSString *title = @"抓取当前键盘？";
+    NSString *message = [NSString stringWithFormat:@"%@ · %@%@\n只生成 ZIP 记录，不会更换当前皮肤。",
+                         kindLabel, [appearance isEqualToString:@"dark"] ? @"深色" : @"浅色",
+                         ps.count >= 6 ? [NSString stringWithFormat:@" · %lu 个键", (unsigned long)ps.count] : @""];
+
+    UIViewController *host = LDDAlertHostViewController();
+    if (!host) {
+        // 键盘进程里没有可弹的 App 窗口：退化为直接抓，别让用户按了没反应
+        LDDDiagLog(@"[capture] ask skipped, no host window; capture directly");
+        LDDAutoCapturePerform(target, 0);
+        return;
+    }
+
+    UIAlertController *existing = gLDDAskAlert;
+    if (existing && existing.presentingViewController) {
+        // 已经弹着：换成当前这一页的文案，点「抓取」时抓最新这块
+        gLDDAskLayout = target;
+        gLDDAskKey = sig;
+        gLDDAskDoneSig = sig;
+        gLDDAskDoneAt = now;
+        existing.title = title;
+        existing.message = message;
+        LDDDiagLog(@"[capture] ask refreshed (%@ %@)", kindLabel, appearance);
+        return;
+    }
+
+    gLDDAskLayout = target;
+    gLDDAskKey = sig;
+    gLDDAskDoneSig = sig;
+    gLDDAskDoneAt = now;
+
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:title
+                                                               message:message
+                                                        preferredStyle:UIAlertControllerStyleAlert];
+    __weak UIAlertController *weakAC = ac;
+    [ac addAction:[UIAlertAction actionWithTitle:@"是" style:UIAlertActionStyleDefault
+                                        handler:^(__unused UIAlertAction *action) {
+        UIView *target = gLDDAskLayout;
+        NSString *key = gLDDAskKey;
+        gLDDAskAlert = nil;
+        gLDDAskLayout = nil;
+        gLDDAskKey = nil;
+        if (!key) return;
+        NSArray<NSString *> *parts = [key componentsSeparatedByString:@"|"];
+        NSString *pl = parts.count ? parts[0] : @"";
+        NSString *ap = parts.count > 1 ? parts[1] : @"light";
+        LDDDiagLog(@"[capture] user confirmed, capture now");
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (![LDDThemeManager shared].captureEnabled) return;
+            UIView *live = target;
+            if (!live || !live.window) {
+                NSArray<UIView *> *visible = LDDVisibleKeyboardLayouts();
+                live = visible.count ? visible.firstObject : nil;
+            }
+            if (live) LDDAutoCapturePerform(live, 0);
+            (void)pl; (void)ap;
+        });
+    }]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"否" style:UIAlertActionStyleCancel
+                                        handler:^(__unused UIAlertAction *action) {
+        NSString *key = gLDDAskKey;
+        gLDDAskAlert = nil;
+        gLDDAskLayout = nil;
+        gLDDAskKey = nil;
+        NSArray<NSString *> *parts = [key componentsSeparatedByString:@"|"];
+        NSString *pl = parts.count ? parts[0] : @"";
+        NSString *ap = parts.count > 1 ? parts[1] : @"light";
+        [[LDDThemeManager shared] noteAutoCapturePlane:pl appearance:ap];
+        LDDDiagLog(@"[capture] user skipped");
+    }]];
+    [host presentViewController:ac animated:YES completion:nil];
+    gLDDAskAlert = ac;
+    LDDDiagLog(@"[capture] ask shown (%@ %@)", kindLabel, appearance);
+
+    // 8 秒没人理就自己收掉，别让一个悬浮框一直挡着键盘
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        UIAlertController *a = weakAC;
+        if (!a || gLDDAskAlert != a) return;
+        if (a.presentingViewController) [a dismissViewControllerAnimated:YES completion:nil];
+        gLDDAskAlert = nil;
+        gLDDAskLayout = nil;
+        gLDDAskKey = nil;
+        LDDDiagLog(@"[capture] ask timed out");
+    });
+}
+
 /// 键盘布局每次 layoutSubviews / 键盘出现时调用。
 /// 开关关着时只读一次最新的开关值就返回，开销可以忽略。
 static void LDDAutoCaptureKick(UIView *layout, NSString *reason) {
@@ -2217,7 +2376,7 @@ static void LDDAutoCaptureKick(UIView *layout, NSString *reason) {
     lastKick = now;
     if (reason) LDDDiagLog(@"[capture] auto armed (%@)", reason);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.26 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{ LDDAutoCapturePerform(layout, 0); });
+                   dispatch_get_main_queue(), ^{ LDDAutoCaptureAsk(layout); });
 }
 
 static void LDDPreferencesChanged(CFNotificationCenterRef center, void *observer,
@@ -2423,6 +2582,8 @@ static BOOL gLDDLoggedLayoutDump = NO;
     // 键盘收起 = 这一轮结束：清掉去重表，下次弹出同一块键盘时还会再抓一次。
     // 不清的话，用户关掉键盘再打开，只会在日志里看到一句 already captured。
     [[LDDThemeManager shared] resetAutoCaptureDedupe];
+    // 同时清掉「这次已经问过」的标记，并收掉还挂着的询问框
+    LDDResetAskSession();
 }
 
 %end
