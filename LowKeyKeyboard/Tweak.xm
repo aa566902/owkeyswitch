@@ -737,41 +737,163 @@ static BOOL LDDViewInside(CGRect inner, CGRect outer) {
            inner.size.height <= outer.size.height + 1;
 }
 
-/// 把当前键盘逐键截成 UIImage 并交给 ThemeManager 打包。
-/// 只在 kbd 进程里做（键帽视图都在这里），设置面板只负责发请求。
-static BOOL LDDCaptureSystemKeysNow(void) {
-    // 1) 找最大、可见的键盘布局视图
-    UIView *layout = nil;
-    CGFloat bestArea = 0;
-    for (UIView *candidate in [LDDLayoutRegistry() allObjects]) {
-        if (![candidate isKindOfClass:[UIView class]]) continue;
-        if (!candidate.window || candidate.hidden || candidate.alpha < 0.05) continue;
-        NSString *cls = NSStringFromClass([candidate class]);
-        if ([cls rangeOfString:@"KeyboardLayout" options:NSCaseInsensitiveSearch].location == NSNotFound) continue;
-        CGFloat area = candidate.bounds.size.width * candidate.bounds.size.height;
-        if (area > bestArea) { bestArea = area; layout = candidate; }
+/// 抓取用的键帽判定：比绘制时宽松（辅助键只有 8pt 宽也要抓），
+/// 但同样排除预览气泡 / 放大镜 / 候选浮层。
+static BOOL LDDIsCaptureKeyView(UIView *view) {
+    if (!view || !view.window || view.hidden || view.alpha <= 0.02) return NO;
+    NSString *cls = NSStringFromClass([view class]);
+    if (![cls hasPrefix:@"UIKBKeyView"]) return NO;
+    if ([cls rangeOfString:@"Keyplane" options:NSCaseInsensitiveSearch].location != NSNotFound) return NO;
+    static NSArray<NSString *> *excluded;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        excluded = @[@"Popup", @"Popover", @"Magnifier", @"Callout", @"Prediction", @"Overlay"];
+    });
+    for (NSString *w in excluded) {
+        if ([cls rangeOfString:w options:NSCaseInsensitiveSearch].location != NSNotFound) return NO;
     }
-    if (!layout || bestArea < 10000) {
-        LDDDiagLog(@"[capture] no visible keyboard layout yet");
+    UIView *ancestor = view.superview;
+    for (NSInteger d = 0; ancestor && d < 4; d++, ancestor = ancestor.superview) {
+        NSString *acls = NSStringFromClass([ancestor class]);
+        for (NSString *w in excluded) {
+            if ([acls rangeOfString:w options:NSCaseInsensitiveSearch].location != NSNotFound) return NO;
+        }
+    }
+    CATransform3D t = view.layer.transform;
+    if (fabs(t.m11 - 1.0) > 0.12 || fabs(t.m22 - 1.0) > 0.12) return NO;
+    CGSize s = view.bounds.size;
+    if (s.width < 8.0 || s.height < 8.0) return NO;
+    if (s.width > 600.0 || s.height > 240.0) return NO;
+    return YES;
+}
+
+/// 直接扫窗口找键盘布局。不再依赖弱引用登记表：登记表由
+/// UIKBKeyplaneView layoutSubviews 填充，键盘刚出现时常常还是空的，
+/// 之前就是卡在这一步 —— 请求收得到，却永远不开始抓。
+static NSArray<UIView *> *LDDVisibleKeyboardLayouts(void) {
+    NSMutableArray<UIView *> *result = [NSMutableArray array];
+    for (UIWindow *window in LDDAppWindows()) {
+        if (!window || window.hidden || window.alpha < 0.05) continue;
+        NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:window];
+        NSInteger guard = 0;
+        while (stack.count && guard++ < 4000) {
+            UIView *v = stack.lastObject;
+            [stack removeLastObject];
+            if (!v || v.hidden || v.alpha <= 0.02) continue;
+            NSString *cls = NSStringFromClass([v class]);
+            if ([cls rangeOfString:@"KeyboardLayout" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+                CGSize s = v.bounds.size;
+                if (s.width >= 200.0 && s.height >= 100.0) {
+                    [result addObject:v];
+                    continue;
+                }
+            }
+            [stack addObjectsFromArray:v.subviews];
+        }
+    }
+    return result;
+}
+
+static NSArray<UIView *> *LDDCaptureKeysInLayout(UIView *layout) {
+    NSMutableArray<UIView *> *keys = [NSMutableArray array];
+    NSMutableSet<NSValue *> *seen = [NSMutableSet set];
+    NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:layout];
+    NSInteger guard = 0;
+    while (stack.count && keys.count < 400 && guard++ < 8000) {
+        UIView *v = stack.lastObject;
+        [stack removeLastObject];
+        NSValue *token = [NSValue valueWithNonretainedObject:v];
+        if ([seen containsObject:token]) continue;
+        [seen addObject:token];
+        if (LDDIsCaptureKeyView(v)) {
+            [keys addObject:v];
+            continue;   // 键帽内部不再往下找
+        }
+        [stack addObjectsFromArray:v.subviews];
+    }
+    return keys;
+}
+
+/// 缩小到 24x24 采样，判断图像里有没有实际内容（全透明 = 截图失败）
+static BOOL LDDImageHasContent(UIImage *image) {
+    CGImageRef cg = image.CGImage;
+    if (!cg) return NO;
+    const size_t w = 24, h = 24;
+    unsigned char *buf = calloc(w * h, 4);
+    if (!buf) return YES;
+    BOOL has = NO;
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(buf, w, h, 8, w * 4, cs,
+                                             kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(cs);
+    if (ctx) {
+        CGContextDrawImage(ctx, CGRectMake(0, 0, w, h), cg);
+        for (size_t i = 0; i < w * h; i++) {
+            if (buf[i * 4 + 3] > 8) { has = YES; break; }
+        }
+        CGContextRelease(ctx);
+    }
+    free(buf);
+    return has;
+}
+
+static UIImage *LDDSnapshotOfView(UIView *view, CGFloat scale) {
+    if (!view) return nil;
+    CGSize size = view.bounds.size;
+    if (size.width < 2 || size.height < 2) return nil;
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
+    format.scale = scale > 0 ? scale : 3.0;
+    format.opaque = NO;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:size format:format];
+    UIImage *image = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        BOOL drawn = NO;
+        @try {
+            drawn = [view drawViewHierarchyInRect:view.bounds afterScreenUpdates:NO];
+        } @catch (__unused NSException *e) {}
+        if (!drawn) {
+            @try { [view.layer renderInContext:ctx.CGContext]; } @catch (__unused NSException *e) {}
+        }
+    }];
+    return LDDImageHasContent(image) ? image : nil;
+}
+
+/// 把当前键盘逐键截成 UIImage 并交给 ThemeManager 打包。
+static BOOL LDDCaptureSystemKeysNow(void) {
+    // 1) 找键盘布局（可能同时存在主键盘 + 候选栏）
+    NSArray<UIView *> *layouts = LDDVisibleKeyboardLayouts();
+    if (layouts.count == 0) {
+        LDDDiagLog(@"[capture] no visible keyboard layout");
         return NO;
     }
 
-    // 2) 收集键帽（直接从布局树里扫，避免登记表里混进预览气泡）
-    NSMutableArray<UIView *> *keyViews = [NSMutableArray array];
-    NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:layout];
-    while (stack.count && keyViews.count < 200) {
-        UIView *v = stack.lastObject;
-        [stack removeLastObject];
-        if (LDDIsKeyCapView(v) && v.window && !v.hidden && v.alpha > 0.05) {
-            CGRect r = [v convertRect:v.bounds toView:layout];
-            if (LDDViewInside(r, layout.bounds)) [keyViews addObject:v];
+    UIView *layout = nil;
+    NSArray<UIView *> *bestKeys = nil;
+    for (UIView *cand in layouts) {
+        NSArray<UIView *> *ks = LDDCaptureKeysInLayout(cand);
+        if (!bestKeys || ks.count > bestKeys.count) {
+            layout = cand;
+            bestKeys = ks;
         }
-        for (UIView *sub in v.subviews) [stack addObject:sub];
     }
-    if (keyViews.count < 8) {
-        LDDDiagLog(@"[capture] too few keys (%lu)", (unsigned long)keyViews.count);
+    if (!layout || bestKeys.count < 6) {
+        LDDDiagLog(@"[capture] too few keys (%lu) in %lu layout(s)",
+                   (unsigned long)bestKeys.count, (unsigned long)layouts.count);
         return NO;
     }
+
+    NSMutableArray<UIView *> *keyViews = [bestKeys mutableCopy];
+    NSMutableSet<NSValue *> *seen = [NSMutableSet set];
+    for (UIView *kv in keyViews) [seen addObject:[NSValue valueWithNonretainedObject:kv]];
+    for (UIView *other in layouts) {
+        if (other == layout) continue;
+        for (UIView *kv in LDDCaptureKeysInLayout(other)) {
+            NSValue *token = [NSValue valueWithNonretainedObject:kv];
+            if ([seen containsObject:token]) continue;
+            [seen addObject:token];
+            [keyViews addObject:kv];
+        }
+    }
+
     [keyViews sortUsingComparator:^NSComparisonResult(UIView *a, UIView *b) {
         CGRect ra = [a convertRect:a.bounds toView:layout];
         CGRect rb = [b convertRect:b.bounds toView:layout];
@@ -779,9 +901,14 @@ static BOOL LDDCaptureSystemKeysNow(void) {
         return ra.origin.x < rb.origin.x ? NSOrderedAscending : NSOrderedDescending;
     }];
 
-    // 3) 抓的是「系统原生键盘」：临时藏掉插件自己加的覆盖层和底板图
+    // 2) 抓的是「系统原生键盘」：临时藏掉插件自己加的覆盖层和底板图
     NSMutableArray<UIView *> *hiddenViews = [NSMutableArray array];
     for (UIView *kv in keyViews) {
+        UIView *cover = objc_getAssociatedObject(kv, &kLDDBackgroundImageViewKey);
+        if (cover && !cover.hidden) {
+            cover.hidden = YES;
+            [hiddenViews addObject:cover];
+        }
         for (UIView *sub in kv.subviews) {
             if ((sub.tag == 7788 || sub.tag == 7789 || sub.tag == 7790) && !sub.hidden) {
                 sub.hidden = YES;
@@ -796,53 +923,60 @@ static BOOL LDDCaptureSystemKeysNow(void) {
         [hiddenViews addObject:bgView];
     }
 
-    // 4) 整块键盘截一张，再按每颗键的 frame 裁切
+    // 3) 截图：优先截整个窗口（键盘布局自身 drawViewHierarchy 经常返回空白），
+    //    失败再退回布局、最后退回逐键渲染。
     CGFloat scale = layout.window.screen.scale;
     if (scale <= 0) scale = 3.0;
-    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
-    format.scale = scale;
-    format.opaque = NO;
-    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:layout.bounds.size
-                                                                                format:format];
-    UIImage *snapshot = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
-        BOOL drawn = [layout drawViewHierarchyInRect:layout.bounds afterScreenUpdates:NO];
-        if (!drawn) {
-            // 个别系统视图 drawViewHierarchy 会返回 NO，退回 layer 渲染
-            [layout.layer renderInContext:ctx.CGContext];
-        }
-    }];
+    UIView *snapshotRoot = layout.window ?: layout;
+    UIImage *snapshot = LDDSnapshotOfView(snapshotRoot, scale);
+    if (!snapshot && snapshotRoot != layout) snapshot = LDDSnapshotOfView(layout, scale);
 
     NSMutableArray<NSDictionary *> *entries = [NSMutableArray array];
-    if (snapshot.CGImage) {
-        for (UIView *kv in keyViews) {
-            CGRect rect = [kv convertRect:kv.bounds toView:layout];
-            CGRect pixelRect = CGRectMake(rect.origin.x * scale, rect.origin.y * scale,
-                                          rect.size.width * scale, rect.size.height * scale);
-            pixelRect = CGRectIntegral(pixelRect);
-            if (pixelRect.size.width < 2 || pixelRect.size.height < 2) continue;
-            CGImageRef cropped = CGImageCreateWithImageInRect(snapshot.CGImage, pixelRect);
-            if (!cropped) continue;
-            UIImage *image = [UIImage imageWithCGImage:cropped scale:scale orientation:UIImageOrientationUp];
-            CGImageRelease(cropped);
-            if (!image) continue;
+    NSInteger blankCount = 0;
+    for (UIView *kv in keyViews) {
+        CGRect rectInLayout = [kv convertRect:kv.bounds toView:layout];
+        UIImage *image = nil;
 
-            NSString *name = LDDKeyName(kv);
-            NSString *glyph = LDDKeyGlyph(kv);
-            if (glyph.length == 0) glyph = LDDGlyphFromSystemSubviews(kv, 0);
-            NSString *label = glyph.length ? glyph : (name ?: @"");
-            NSString *file = LDDCaptureFriendlyName(name, glyph);
-            [entries addObject:@{
-                @"image": image,
-                @"name": name ?: @"",
-                @"label": label,
-                @"file": file,
-                @"rect": [NSValue valueWithCGRect:rect],
-            }];
+        if (snapshot) {
+            CGRect rectInRoot = [kv convertRect:kv.bounds toView:snapshotRoot];
+            CGFloat s = snapshot.scale;
+            CGRect px = CGRectMake(rectInRoot.origin.x * s, rectInRoot.origin.y * s,
+                                   rectInRoot.size.width * s, rectInRoot.size.height * s);
+            px = CGRectIntegral(px);
+            CGRect full = CGRectMake(0, 0, snapshot.size.width, snapshot.size.height);
+            px = CGRectIntersection(px, full);
+            if (px.size.width >= 2 && px.size.height >= 2) {
+                CGImageRef cropped = CGImageCreateWithImageInRect(snapshot.CGImage, px);
+                if (cropped) {
+                    UIImage *piece = [UIImage imageWithCGImage:cropped scale:s orientation:UIImageOrientationUp];
+                    CGImageRelease(cropped);
+                    if (LDDImageHasContent(piece)) image = piece;
+                }
+            }
         }
+        if (!image) image = LDDSnapshotOfView(kv, scale);   // 兜底：单独渲染这颗键
+        if (!image) { blankCount++; continue; }
+
+        NSString *name = LDDKeyName(kv);
+        NSString *glyph = LDDKeyGlyph(kv);
+        if (glyph.length == 0) glyph = LDDGlyphFromSystemSubviews(kv, 0);
+        NSString *label = glyph.length ? glyph : (name ?: @"");
+        NSString *file = LDDCaptureFriendlyName(name, glyph);
+        [entries addObject:@{
+            @"image": image,
+            @"name": name ?: @"",
+            @"label": label,
+            @"file": file,
+            @"rect": [NSValue valueWithCGRect:rectInLayout],
+        }];
     }
 
     // 恢复显示
     for (UIView *v in hiddenViews) v.hidden = NO;
+
+    LDDDiagLog(@"[capture] layouts=%lu keys=%lu blank=%ld snapshot=%@ entry=%lu",
+               (unsigned long)layouts.count, (unsigned long)keyViews.count, (long)blankCount,
+               snapshot ? @"yes" : @"no", (unsigned long)entries.count);
 
     if (entries.count == 0) {
         LDDDiagLog(@"[capture] snapshot produced no keys");
@@ -866,36 +1000,69 @@ static BOOL LDDCaptureSystemKeysNow(void) {
         LDDDiagLog(@"[capture] export failed: %@", error.localizedDescription ?: @"unknown");
         return NO;
     }
-    [[LDDThemeManager shared] clearSystemKeyCaptureRequest];
-    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
-                                         (__bridge CFStringRef)LDDSystemKeyCaptureFinishedNotification,
-                                         NULL, NULL, true);
     LDDDiagLog(@"[capture] done, %lu keys, zip=%@", (unsigned long)entries.count, zip);
     return YES;
 }
 
-/// 设置面板发来请求 / 键盘每次布局时调用。
-/// 键盘没弹出来时先记着，等下一次布局再抓，不反复读文件。
-static void LDDTryCaptureSystemKeys(void) {
-    static NSTimeInterval lastCheck = 0;
-    NSTimeInterval now = [NSDate date].timeIntervalSince1970;
-    if (now - lastCheck < 1.0) return;
-    lastCheck = now;
-    // 只有 kbd（真正持有键盘视图的进程）才需要抓；设置进程也注入了本 tweak，
-    // 它没有键盘布局，直接放过，避免每秒读一次请求文件。
-    if (LDDLayoutRegistry().allObjects.count == 0) return;
-    if (![[LDDThemeManager shared] hasPendingSystemKeyCapture]) return;
+/// 抓取节奏控制：收到请求后开一个 20 秒窗口，窗口内每 0.5 秒试一次，
+/// 键盘一出现就立刻抓；成功即停。
+static BOOL gLDDCaptureRunning = NO;
+static NSTimeInterval gLDDCaptureWindowUntil = 0;
+static NSTimeInterval gLDDLastAttempt = 0;
 
-    // 等键盘布局稳定一点再截图，否则会抓到半透明的过渡帧
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
+static void LDDCaptureAttempt(NSString *reason);
+
+static void LDDCaptureAttempt(NSString *reason) {
+    if (gLDDCaptureRunning) return;
+    NSTimeInterval attemptNow = [NSDate date].timeIntervalSince1970;
+    if (attemptNow - gLDDLastAttempt < 0.8) return;   // 布局回调很密，限个速
+    gLDDLastAttempt = attemptNow;
+    if (LDDVisibleKeyboardLayouts().count == 0) {
+        NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+        if (now >= gLDDCaptureWindowUntil) return;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ LDDCaptureAttempt(@"retry"); });
+        return;
+    }
+    gLDDCaptureRunning = YES;
+    // 等键盘弹出的动画结束再截，避免抓到半透明过渡帧
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
-        LDDCaptureSystemKeysNow();
+        @try {
+            LDDCaptureSystemKeysNow();
+        } @catch (NSException *e) {
+            LDDDiagLog(@"[capture] exception: %@", e.reason ?: @"?");
+        }
+        gLDDCaptureRunning = NO;
+        NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+        if ([[LDDThemeManager shared] hasPendingSystemKeyCapture] && now < gLDDCaptureWindowUntil) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{ LDDCaptureAttempt(@"retry"); });
+        }
     });
+}
+
+/// 键盘每次布局 / 弹出 / 收到请求时调用。没有请求时几乎没有开销。
+static void LDDCaptureKick(NSString *reason) {
+    NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+    if (gLDDCaptureWindowUntil > now) {          // 窗口期内直接试
+        LDDCaptureAttempt(reason);
+        return;
+    }
+    // 探测节流：确认有请求后才记时间，避免把重试窗口白白消耗掉
+    static NSTimeInterval lastProbe = 0;
+    if (now - lastProbe < 1.0) return;
+    if (![[LDDThemeManager shared] hasPendingSystemKeyCapture]) return;
+    lastProbe = now;
+    gLDDCaptureWindowUntil = now + 20.0;
+    LDDDiagLog(@"[capture] pending request detected (%@), start retry window", reason ?: @"layout");
+    LDDCaptureAttempt(reason);
 }
 
 static void LDDCaptureRequested(CFNotificationCenterRef center, void *observer,
                                 CFStringRef name, const void *object, CFDictionaryRef userInfo) {
-    LDDTryCaptureSystemKeys();
+    LDDInvalidatePrefsCache();
+    LDDCaptureKick(@"notification");
 }
 
 static void LDDPreferencesChanged(CFNotificationCenterRef center, void *observer,
@@ -979,7 +1146,7 @@ static BOOL gLDDLoggedLayoutDump = NO;
 - (void)layoutSubviews {
     %orig;
     LDDRegisterLayout((UIView *)self);
-    LDDTryCaptureSystemKeys();
+    LDDCaptureKick(@"layout");
     if (!gLDDLoggedLayoutDump) {
         gLDDLoggedLayoutDump = YES;
         NSMutableArray *lines = [NSMutableArray array];
@@ -1004,6 +1171,7 @@ static BOOL gLDDLoggedLayoutDump = NO;
 - (void)layoutSubviews {
     %orig;
     LDDRegisterLayout((UIView *)self);
+    LDDCaptureKick(@"baselayout");
     @try {
         if (!LDDIsEnabled()) return;
         LDDApplyKeyboardBackground(self, LDDCurrentTheme());
@@ -1038,7 +1206,7 @@ static BOOL gLDDLoggedLayoutDump = NO;
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
     LDDDiagLog(@"[hook] UIInputWindowController viewDidAppear, enabled=%d", LDDIsEnabled());
-    LDDTryCaptureSystemKeys();
+    LDDCaptureKick(@"appear");
     dispatch_async(dispatch_get_main_queue(), ^{
         @try {
             // 记录当前输入法标识：若是 com.tencent.xin.keyboard / com.baidu... 等

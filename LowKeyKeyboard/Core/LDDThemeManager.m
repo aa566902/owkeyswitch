@@ -17,6 +17,14 @@ NSString *const LDDSystemKeyCaptureFinishedNotification = @"lk_capture_done";
 static NSString *const kLDDDomain = @"com.lowkey.keyboard";
 static NSString *const kLDDEnabledKey = @"enabled";
 static NSString *const kLDDSelectedKey = @"selectedSkin";
+// 抓取请求 / 结果。走和 enabled、selectedSkin 完全相同的偏好通道：
+// 这条通道实测能在 Preferences 与各 App / kbd 之间即时同步，
+// 而之前用的「请求文件」在某些进程里读不到，表现为点了没反应。
+static NSString *const kLDDCaptureRequestKey = @"captureRequest";
+static NSString *const kLDDCaptureHandledKey = @"captureHandled";
+static NSString *const kLDDCaptureZipKey     = @"captureZip";
+static NSString *const kLDDCaptureCountKey   = @"captureCount";
+static NSString *const kLDDCaptureTimeKey    = @"captureTime";
 
 // =====================================================================
 //  跨进程偏好（v1.0.3 重写：多路径 + 诊断）
@@ -883,13 +891,42 @@ static NSData *LDDDemoBackgroundPNG(void) {
 
 - (void)requestSystemKeyCapture {
     [self ensureDirectories];
-    NSString *stamp = [NSString stringWithFormat:@"%.0f", [NSDate date].timeIntervalSince1970];
-    [stamp writeToFile:[self keyCaptureRequestPath] atomically:YES
-              encoding:NSUTF8StringEncoding error:NULL];
+    NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+    NSString *stamp = [NSString stringWithFormat:@"%.0f", now];
+
+    // 主通道：偏好（和 enabled / selectedSkin 同一条，实测跨进程即时可见）
+    LDDPreferencesSet(kLDDCaptureRequestKey, @(now));
+    // 兜底：两套根目录都写一份请求文件，避免个别进程读不到偏好
+    for (NSString *root in [LDDThemeManager rootDirectoryCandidates]) {
+        [[NSFileManager defaultManager] createDirectoryAtPath:root
+                                  withIntermediateDirectories:YES attributes:nil error:NULL];
+        [stamp writeToFile:[root stringByAppendingPathComponent:@"capture_request.plist"]
+                atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    }
     LDDDiagLog(@"[capture] requested at %@", stamp);
 }
 
+- (NSTimeInterval)systemKeyCaptureRequestStamp {
+    id v = LDDPreferencesCopy(kLDDCaptureRequestKey);
+    return [v respondsToSelector:@selector(doubleValue)] ? [v doubleValue] : 0;
+}
+
+- (NSTimeInterval)systemKeyCaptureHandledStamp {
+    id v = LDDPreferencesCopy(kLDDCaptureHandledKey);
+    return [v respondsToSelector:@selector(doubleValue)] ? [v doubleValue] : 0;
+}
+
+- (void)markSystemKeyCaptureHandled:(NSTimeInterval)stamp {
+    if (stamp <= 0) return;
+    LDDPreferencesSet(kLDDCaptureHandledKey, @(stamp));
+    LDDDiagLog(@"[capture] marked handled at %.0f", stamp);
+}
+
 - (BOOL)hasPendingSystemKeyCapture {
+    // 1) 偏好通道
+    NSTimeInterval req = [self systemKeyCaptureRequestStamp];
+    if (req > 0 && req > [self systemKeyCaptureHandledStamp] + 0.5) return YES;
+    // 2) 文件通道兜底
     NSFileManager *fm = [NSFileManager defaultManager];
     for (NSString *p in [self captureFilePathsNamed:@"capture_request.plist"]) {
         if ([fm fileExistsAtPath:p]) return YES;
@@ -924,7 +961,22 @@ static NSData *LDDDemoBackgroundPNG(void) {
         }
         return info;
     }
-    return nil;
+
+    // 文件通道读不到时退回偏好通道（抓取的进程写到 /var/jb 前缀时，
+    // 设置进程可能看不到那个文件，但偏好是双写的，一定能读到）
+    id timeValue = LDDPreferencesCopy(kLDDCaptureTimeKey);
+    if (![timeValue respondsToSelector:@selector(doubleValue)]) return nil;
+    NSTimeInterval t = [timeValue doubleValue];
+    if (t <= 0) return nil;
+    NSString *zip = LDDPreferencesCopy(kLDDCaptureZipKey);
+    id count = LDDPreferencesCopy(kLDDCaptureCountKey);
+    if (![zip isKindOfClass:[NSString class]] || zip.length == 0) return nil;
+    if (![[NSFileManager defaultManager] fileExistsAtPath:zip]) return nil;
+    return @{
+        @"time": @(t),
+        @"count": [count respondsToSelector:@selector(integerValue)] ? count : @0,
+        @"zip": zip,
+    };
 }
 
 /// 文件名安全化：去掉路径分隔符、冒号等，保留中文
@@ -958,8 +1010,10 @@ static NSString *LDDCaptureSafeName(NSString *name) {
     NSString *stamp = [fmt stringFromDate:[NSDate date]];
     NSString *baseName = [NSString stringWithFormat:@"系统键盘_逐键_%@", stamp];
 
+    // 直接装成一套皮肤（Skins/ 下），装完在面板里就能选中，
+    // 不用再手动把 zip 解压搬进 Skins —— 抓取的目的就是马上能用。
     NSString *exports = self.exportsDirectory;
-    NSString *packageDir = [exports stringByAppendingPathComponent:baseName];
+    NSString *packageDir = [self.skinsDirectory stringByAppendingPathComponent:baseName];
     [fm removeItemAtPath:packageDir error:NULL];
     if (![fm createDirectoryAtPath:packageDir withIntermediateDirectories:YES attributes:nil error:error]) {
         return nil;
@@ -1072,7 +1126,7 @@ static NSString *LDDCaptureSafeName(NSString *name) {
     [readme appendString:@"  同名重复    自动加 -2、-3 后缀\n\n"];
     [readme appendString:@"换皮只要两步：\n"];
     [readme appendString:@"  1. 用同样尺寸的图覆盖 keys/ 下的同名文件（文件名不要改，大小写敏感）；\n"];
-    [readme appendString:@"  2. 整个文件夹放回 Skins 目录，在面板里选中它。\n\n"];
+    [readme appendString:@"  2. 回设置面板，选中这套皮肤即可（它已经装在 Skins 目录里了）。\n\n"];
     [readme appendString:@"图片已按 @3x 解释，像素尺寸 = pt 尺寸 x 3；换图时保持同样像素尺寸最稳。\n"];
     [readme appendString:@"这一版抓的是「系统原生键盘」：抓取前会自动隐藏插件自己的覆盖层。\n"];
     [readme writeToFile:[packageDir stringByAppendingPathComponent:@"说明.txt"]
@@ -1082,25 +1136,41 @@ static NSString *LDDCaptureSafeName(NSString *name) {
       writeToFile:[keysDir stringByAppendingPathComponent:@"README.txt"]
       atomically:YES encoding:NSUTF8StringEncoding error:NULL];
 
-    // ---- 5) 打包 + 记录
+    // ---- 5) 打包（Exports 里留一份可直接分享的 zip）
     NSString *zipPath = [exports stringByAppendingPathComponent:[baseName stringByAppendingString:@".zip"]];
     if (![LDDZipWriter writeZipAtPath:zipPath fromDirectory:packageDir error:error]) {
         return nil;
     }
 
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
     NSDictionary *info = @{
-        @"time": @([[NSDate date] timeIntervalSince1970]),
+        @"time": @(now),
         @"count": @(manifest.count),
         @"zip": zipPath,
         @"directory": packageDir,
         @"appearance": appearance.length ? appearance : @"light",
     };
     NSData *infoData = [NSJSONSerialization dataWithJSONObject:info options:0 error:NULL];
-    [infoData writeToFile:[self keyCaptureLastPath] atomically:YES];
+    // 记录写到两套根目录，谁都能读到；再写一遍偏好，双保险
+    for (NSString *root in [LDDThemeManager rootDirectoryCandidates]) {
+        [infoData writeToFile:[root stringByAppendingPathComponent:@"capture_last.json"] atomically:YES];
+    }
+    LDDPreferencesSet(kLDDCaptureZipKey, zipPath);
+    LDDPreferencesSet(kLDDCaptureCountKey, @(manifest.count));
+    LDDPreferencesSet(kLDDCaptureTimeKey, @(now));
+
+    // 请求标记为已处理，避免别的进程重复抓
+    NSTimeInterval req = [self systemKeyCaptureRequestStamp];
+    [self markSystemKeyCaptureHandled:req > 0 ? req : now];
     [self clearSystemKeyCaptureRequest];
 
-    LDDDiagLog(@"[capture] system keys exported, %lu keys -> %@",
-               (unsigned long)manifest.count, zipPath);
+    // 新皮肤立刻进列表，并通知所有进程重新读皮肤目录
+    [self reloadThemes];
+    LDDPostDarwinNotification(LDDThemeDidChangeNotification);
+    LDDPostDarwinNotification(LDDSystemKeyCaptureFinishedNotification);
+
+    LDDDiagLog(@"[capture] system keys exported, %lu keys -> %@ (skin dir %@)",
+               (unsigned long)manifest.count, zipPath, packageDir);
     return zipPath;
 }
 

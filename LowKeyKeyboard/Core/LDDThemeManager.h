@@ -61,10 +61,16 @@ void LDDInvalidatePrefsCache(void);
 /// 导出目录（/var/mobile/Library/LowKeyKeyboard/Exports）
 @property (nonatomic, copy, readonly) NSString *exportsDirectory;
 
-/// 记下抓取请求：下次任意输入框弹出键盘时，kbd 里自动逐键抓取
+/// 记下抓取请求：下次任意输入框弹出键盘时，自动逐键抓取
 - (void)requestSystemKeyCapture;
 - (BOOL)hasPendingSystemKeyCapture;
 - (void)clearSystemKeyCaptureRequest;
+
+/// 请求时间戳（走偏好通道，跨进程可靠）
+- (NSTimeInterval)systemKeyCaptureRequestStamp;
+- (NSTimeInterval)systemKeyCaptureHandledStamp;
+/// 标记该次请求已处理，避免多个进程重复抓
+- (void)markSystemKeyCaptureHandled:(NSTimeInterval)stamp;
 
 /// 把 kbd 进程抓到的逐键图写成标准皮肤包（keys/ 图 + keys.json + skin.json + 说明），
 /// 返回 zip 绝对路径，并把「最近一次抓取」记录写到 capture_last.json。
