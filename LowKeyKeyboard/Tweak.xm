@@ -1601,8 +1601,8 @@ static void LDDAutoCapturePerform(UIView *layout, NSInteger attempt) {
         target = visible.count ? visible.firstObject : nil;
     }
     if (!target) {
-        if (attempt < 2) {
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
+        if (attempt < 12) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{ LDDAutoCapturePerform(layout, attempt + 1); });
         }
         return;
@@ -1617,8 +1617,11 @@ static void LDDAutoCapturePerform(UIView *layout, NSInteger attempt) {
     }
     gLDDCaptureRunning = NO;
 
-    if (!ok && attempt < 2) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.55 * NSEC_PER_SEC)),
+    // 键盘刚弹出时，键帽往往还没画完（keyplane 只有几颗占位键），这一轮会
+    // 被「残缺页」挡回来。以前只重试 3 次（约 1 秒）就放弃，于是 26 键要等
+    // 用户切一次键盘才抓到。现在给足 4 秒左右，26 键 / 九宫格一出现就抓到。
+    if (!ok && attempt < 12) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{ LDDAutoCapturePerform(target, attempt + 1); });
     }
 }
@@ -1763,6 +1766,9 @@ static BOOL gLDDLoggedLayoutDump = NO;
     %orig;
     dispatch_async(dispatch_get_main_queue(), ^{
         LDDRefreshKeyboards(YES);
+        // 切页面（全键盘 <-> 九宫格 / 数字 / 符号）不一定触发 layoutSubviews，
+        // 这里补一次自动抓取，保证「显示哪一页就抓哪一页」。
+        LDDAutoCaptureKick(nil, @"state");
     });
 }
 
@@ -1862,7 +1868,7 @@ static BOOL gLDDLoggedLayoutDump = NO;
         // 1.0.28：这里不再取 currentTheme（那会触发整轮皮肤扫描 + 图片解码）。
         // 启动阶段只读一个开关值，成本几乎为零；皮肤等键盘真出现时再加载。
         BOOL enabled = [LDDThemeManager shared].enabled;
-        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.35", enabled ? 1 : 0);
+        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.36", enabled ? 1 : 0);
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
                                         NULL, LDDPreferencesChanged,
                                         (__bridge CFStringRef)LDDThemeDidChangeNotification,

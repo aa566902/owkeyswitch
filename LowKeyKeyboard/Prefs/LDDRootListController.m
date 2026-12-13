@@ -717,7 +717,7 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
     self.captureListStack.axis = UILayoutConstraintAxisVertical;
     self.captureListStack.spacing = 6;
 
-    self.captureEmptyLabel = [self labelWithText:@"还没有记录。打开开关后，任意输入框弹出「系统键盘」就会自动抓取并命名；微信 / 搜狗这类第三方输入法的键盘抓不到。记录点一下分享，左滑删除。"
+    self.captureEmptyLabel = [self labelWithText:@"还没有记录。打开开关后，系统键盘一出现就自动抓取，生成一条带时间的 ZIP；微信 / 搜狗这类第三方输入法抓不到。记录点一下分享，左滑删除。"
                                             font:[UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular]
                                            color:[UIColor tertiaryLabelColor]];
     self.captureEmptyLabel.numberOfLines = 3;
@@ -1210,7 +1210,7 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
     }
     NSString *planeText = names.count ? [names componentsJoinedByString:@" + "] : @"全键盘";
     NSInteger total = [info[@"total"] respondsToSelector:@selector(integerValue)] ? [info[@"total"] integerValue] : 1;
-    return [NSString stringWithFormat:@"已抓 %@（%ld 个平面）· 共 %@ 键 · %@。切到别的键盘会自动再抓一次。",
+    return [NSString stringWithFormat:@"已抓 %@（%ld 个平面）· 共 %@ 键 · %@。只生成 ZIP 记录，不会切换当前皮肤。",
             planeText, (long)MAX(total, 1), info[@"count"] ?: @"0", when];
 }
 

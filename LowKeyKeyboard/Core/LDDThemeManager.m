@@ -584,6 +584,9 @@ static NSString *LDDMatchImage(NSArray<NSString *> *files, NSArray<NSString *> *
             // 旧版本（<=1.0.24）在每个被注入进程里自动生成「模板皮肤」，现在
             // 不再生成，但残留目录会在列表里一直挂着一项。直接忽略，不删盘。
             if ([dir rangeOfString:@"模板皮肤"].location != NSNotFound) continue;
+            // 抓取产生的包不再进皮肤列表（1.0.35 起只导出 ZIP）。老版本装进
+            // Skins 的「系统键盘_逐键_*」也一并忽略，避免列表里多出两套。
+            if ([dir hasPrefix:@"系统键盘"]) continue;
             [seen addObject:full];
             LDDTheme *theme = [LDDTheme themeAtPath:full];
             if (!theme) continue;
@@ -599,7 +602,20 @@ static NSString *LDDMatchImage(NSArray<NSString *> *files, NSArray<NSString *> *
         if (a.builtin != b.builtin) return a.builtin ? NSOrderedAscending : NSOrderedDescending;
         return [a.name localizedCompare:b.name];
     }];
-    self.mutableThemes = list;
+
+    // 同名去重：内置只有一个「原生」，磁盘上若还留着同名皮肤（老版本导出、
+    // 用户自己导入的副本），列表里就会并排出现两个「原生」。保留排在前面的
+    // 那个（内置优先），其余不再显示。
+    NSMutableArray<LDDTheme *> *unique = [NSMutableArray array];
+    NSMutableSet<NSString *> *names = [NSMutableSet set];
+    for (LDDTheme *t in list) {
+        NSString *n = [t.name stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (n.length == 0) n = t.identifier ?: @"";
+        if ([names containsObject:n]) continue;
+        [names addObject:n];
+        [unique addObject:t];
+    }
+    self.mutableThemes = unique;
 }
 
 - (NSArray<LDDTheme *> *)themes {
@@ -1065,7 +1081,6 @@ static NSData *LDDDemoBackgroundPNG(void) {
 
 - (NSArray<NSDictionary *> *)systemKeyCaptures {
     NSFileManager *fm = [NSFileManager defaultManager];
-    NSString *dir = self.exportsDirectory;
 
     NSMutableDictionary<NSString *, NSDictionary *> *indexByName = [NSMutableDictionary dictionary];
     for (NSDictionary *e in [self captureIndex]) {
@@ -1075,29 +1090,41 @@ static NSData *LDDDemoBackgroundPNG(void) {
         }
     }
 
-    NSMutableArray<NSDictionary *> *out = [NSMutableArray array];
-    for (NSString *name in ([fm contentsOfDirectoryAtPath:dir error:NULL] ?: @[])) {
-        if (![name hasPrefix:@"系统键盘"] ||
-            ![name.pathExtension.lowercaseString isEqualToString:@"zip"]) continue;
-        NSString *full = [dir stringByAppendingPathComponent:name];
-        NSDictionary *attrs = [fm attributesOfItemAtPath:full error:NULL];
-        if (!attrs) continue;
+    // 抓取发生在 App / kbd 进程，写的是它自己那套根目录；设置面板读的
+    // 可能是另一套。两边都扫一遍，按文件名去重（镜像的同一份），取较新的
+    // 那份，才不会出现「抓成功了但记录里没有」。
+    NSMutableDictionary<NSString *, NSMutableDictionary *> *byName = [NSMutableDictionary dictionary];
+    for (NSString *root in [LDDThemeManager rootDirectoryCandidates]) {
+        NSString *dir = [root stringByAppendingPathComponent:@"Exports"];
+        for (NSString *name in ([fm contentsOfDirectoryAtPath:dir error:NULL] ?: @[])) {
+            if (![name hasPrefix:@"系统键盘"] ||
+                ![name.pathExtension.lowercaseString isEqualToString:@"zip"]) continue;
+            NSString *full = [dir stringByAppendingPathComponent:name];
+            NSDictionary *attrs = [fm attributesOfItemAtPath:full error:NULL];
+            if (!attrs) continue;
+            NSTimeInterval mtime = [attrs[NSFileModificationDate] timeIntervalSince1970];
+            NSDictionary *old = byName[name];
+            if (old && [old[@"time"] doubleValue] >= mtime) continue;
 
-        NSMutableDictionary *item = [NSMutableDictionary dictionary];
-        item[@"zip"] = full;
-        item[@"name"] = name;
-        item[@"time"] = @([attrs[NSFileModificationDate] timeIntervalSince1970]);
-        NSDictionary *meta = indexByName[name];
-        if (meta) {
-            if (meta[@"count"]) item[@"count"] = meta[@"count"];
-            if (meta[@"planes"]) item[@"planes"] = meta[@"planes"];
-            if (meta[@"kind"]) item[@"kind"] = meta[@"kind"];
-            if (meta[@"title"]) item[@"title"] = meta[@"title"];
-            if (meta[@"appearance"]) item[@"appearance"] = meta[@"appearance"];
-            if (meta[@"time"]) item[@"time"] = meta[@"time"];
+            NSMutableDictionary *item = [NSMutableDictionary dictionary];
+            item[@"zip"] = full;
+            item[@"name"] = name;
+            item[@"time"] = @(mtime);
+            NSDictionary *meta = indexByName[name];
+            if (meta) {
+                if (meta[@"count"]) item[@"count"] = meta[@"count"];
+                if (meta[@"planes"]) item[@"planes"] = meta[@"planes"];
+                if (meta[@"kind"]) item[@"kind"] = meta[@"kind"];
+                if (meta[@"title"]) item[@"title"] = meta[@"title"];
+                if (meta[@"appearance"]) item[@"appearance"] = meta[@"appearance"];
+                // 索引里的时间才是「抓取时间」；文件 mtime 可能被拷贝更新
+                if (meta[@"time"]) item[@"time"] = meta[@"time"];
+            }
+            byName[name] = item;
         }
-        [out addObject:item];
     }
+
+    NSMutableArray<NSDictionary *> *out = [NSMutableArray arrayWithArray:byName.allValues];
     [out sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
         return [b[@"time"] compare:a[@"time"]];
     }];
@@ -1386,25 +1413,35 @@ static NSDictionary *LDDJSONDictionaryAtPath(NSString *path) {
     [self ensureDirectories];
     NSFileManager *fm = [NSFileManager defaultManager];
 
-    // 浅色和深色分成两套皮肤。混在同一套里，系统切深浅时必然有一半是白块
-    // （浅色截图贴到深色键盘上）；分开后每套只含自己的图，也各有独立 id，
-    // 两个 zip 导入时不会互相覆盖。
+    // 浅色 / 深色分开导出：文件名、皮肤 id 都带深浅，zip 导入时不会互相覆盖。
     NSString *appearanceValue = appearance.length ? appearance : @"light";
     BOOL isDark = [appearanceValue isEqualToString:@"dark"];
     NSString *appearanceLabel = isDark ? @"深色" : @"浅色";
-    NSString *baseName = [NSString stringWithFormat:@"系统键盘_逐键_%@", appearanceLabel];
+    // ZIP 包内的皮肤 id：用户主动「导入 ZIP 素材」时才会用到。
     NSString *skinID = [NSString stringWithFormat:@"system-keys-native-%@", isDark ? @"dark" : @"light"];
 
-    // 1.0.32 及以前把深浅混在「系统键盘_逐键」一套里，这套已经废了；
-    // 留着只会在皮肤列表里多出一项对不上号的旧皮肤。
-    for (NSString *root in [LDDThemeManager rootDirectoryCandidates]) {
-        NSString *legacy = [[root stringByAppendingPathComponent:@"Skins"]
-                            stringByAppendingPathComponent:@"系统键盘_逐键"];
-        [fm removeItemAtPath:legacy error:NULL];
-    }
-
-    NSString *packageDir = [self.skinsDirectory stringByAppendingPathComponent:baseName];
+    // 抓取只产出 ZIP，不装进皮肤列表。
+    // 之前是把抓到的包直接写进 Skins 并自动选中，结果列表里多出一套
+    // 「系统键盘（原生）· 浅色」，用户还以为是插件自带的皮肤；抓的图
+    // 只是用来导出 / 分享 / 给别的输入法做素材，不该顶掉当前皮肤。
+    // 需要当皮肤用时，走「导入 ZIP 素材」，由用户自己决定。
+    //
+    // 工作目录按深浅分开且持久化：全键盘、九宫格、数字页抓多次会累积到
+    // 同一个包里，导出的 zip 才是完整的一套；放在 Skins 之外，皮肤列表
+    // 不会多出条目。
+    NSString *workRoot = [[self writableRootDirectory] stringByAppendingPathComponent:@"CaptureWork"];
+    NSString *packageDir = [workRoot stringByAppendingPathComponent:appearanceLabel];
     [fm createDirectoryAtPath:packageDir withIntermediateDirectories:YES attributes:nil error:error];
+
+    // 1.0.32 及以前抓取会把皮肤装进 Skins，升级后把这些残留目录清掉，
+    // 免得列表里一直挂着「系统键盘（原生）· 浅色 / 深色」。
+    for (NSString *root in [LDDThemeManager rootDirectoryCandidates]) {
+        NSString *skins = [root stringByAppendingPathComponent:@"Skins"];
+        for (NSString *dir in ([fm contentsOfDirectoryAtPath:skins error:NULL] ?: @[])) {
+            if (![dir hasPrefix:@"系统键盘"]) continue;
+            [fm removeItemAtPath:[skins stringByAppendingPathComponent:dir] error:NULL];
+        }
+    }
 
     NSString *kindSafe = kind.length ? kind : @"qwerty";
     NSString *planeSafe = LDDCaptureSafeName(planeName.length ? planeName : kindSafe);
@@ -1632,20 +1669,9 @@ static NSDictionary *LDDJSONDictionaryAtPath(NSString *path) {
     }
 
     // 抓取多发生在 App 进程，它只写自己读得到的那套根目录（沙盒下是
-    // /var/jb/var/mobile/...），而设置进程读的是 /var/mobile/...，
-    // 不镜像的话面板里永远看不到刚抓到的这套皮肤。
+    // /var/jb/var/mobile/...），而设置进程读的是 /var/mobile/...。
+    // zip 往两套根目录都放一份；面板的抓取记录也会同时扫这两处。
     for (NSString *root in [LDDThemeManager rootDirectoryCandidates]) {
-        NSString *skinRoot = [root stringByAppendingPathComponent:@"Skins"];
-        NSString *mirror = [skinRoot stringByAppendingPathComponent:baseName];
-        // /var/jb/var/mobile 在某环境里是 /var/mobile 的软链：两边其实是同一个
-        // 目录。这时绝不能「先删目标再拷贝」——删的就是刚写好的那份。
-        NSString *realPkg = [packageDir stringByResolvingSymlinksInPath];
-        NSString *realMirror = [mirror stringByResolvingSymlinksInPath];
-        if (![mirror isEqualToString:packageDir] && ![realPkg isEqualToString:realMirror]) {
-            [fm createDirectoryAtPath:skinRoot withIntermediateDirectories:YES attributes:nil error:NULL];
-            [fm removeItemAtPath:mirror error:NULL];
-            [fm copyItemAtPath:packageDir toPath:mirror error:NULL];
-        }
         NSString *exportRoot = [root stringByAppendingPathComponent:@"Exports"];
         NSString *mirrorZip = [exportRoot stringByAppendingPathComponent:zipPath.lastPathComponent];
         NSString *realZip = [zipPath stringByResolvingSymlinksInPath];
@@ -1666,10 +1692,7 @@ static NSDictionary *LDDJSONDictionaryAtPath(NSString *path) {
         @"kind": kindSafe,
         @"planes": kinds,
         @"zip": zipPath,
-        @"directory": packageDir,
         @"appearance": appearanceValue,
-        @"skin": skinID,
-        @"skinName": [NSString stringWithFormat:@"系统键盘（原生）· %@", appearanceLabel],
         @"title": [NSString stringWithFormat:@"%@ · %@", kindLabel, appearanceLabel],
     };
     // 记下这次自动抓的是哪个平面，30 分钟内同一个平面不再重复自动抓
@@ -1679,7 +1702,8 @@ static NSDictionary *LDDJSONDictionaryAtPath(NSString *path) {
     for (NSString *root in [LDDThemeManager rootDirectoryCandidates]) {
         [infoData writeToFile:[root stringByAppendingPathComponent:@"capture_last.json"] atomically:YES];
     }
-    // 历史记录索引：设置面板下方按时间列出，可逐条分享 / 左滑删除
+    // 历史记录索引：设置面板下方按时间列出，可逐条分享 / 左滑删除。
+    // 这一步在通知之前完成，面板收到通知读到的就是已经写好的记录。
     [self appendCaptureIndexEntry:info];
     LDDPreferencesSet(kLDDCaptureZipKey, zipPath);
     LDDPreferencesSet(kLDDCaptureCountKey, @(manifest.count));
@@ -1691,20 +1715,14 @@ static NSDictionary *LDDJSONDictionaryAtPath(NSString *path) {
     [self markSystemKeyCaptureHandled:req > 0 ? req : now];
     [self clearSystemKeyCaptureRequest];
 
-    // 抓完直接生效。只在用户当前选的是「原生」或本系列皮肤时才自动切换，
-    // 不能把用户自己挑的其它皮肤顶掉。
-    id selectedValue = LDDPreferencesCopyCached(kLDDSelectedKey);
-    NSString *selectedID = [selectedValue isKindOfClass:[NSString class]] ? selectedValue : @"";
-    if (selectedID.length == 0 ||
-        [selectedID isEqualToString:@"lowkey.native"] ||
-        [selectedID hasPrefix:@"system-keys-native"]) {
-        LDDPreferencesSet(kLDDSelectedKey, skinID);
-        LDDDiagLog(@"[capture] auto selected skin %@", skinID);
+    // 抓取不碰皮肤列表，也不改当前选中的皮肤：只产出 ZIP 和一条记录。
+    // 需要用抓到的图，去「导入 ZIP 素材」里自己导入。
+    if ([LDDPreferencesCopyCached(kLDDSelectedKey) isKindOfClass:[NSString class]] &&
+        [LDDPreferencesCopyCached(kLDDSelectedKey) hasPrefix:@"system-keys-native"]) {
+        // 老版本自动选中过抓取皮肤，升级后回落到原生，避免选中一个已不存在的 id
+        LDDPreferencesSet(kLDDSelectedKey, @"lowkey.native");
+        LDDPostDarwinNotification(LDDThemeDidChangeNotification);
     }
-
-    // 新皮肤立刻进列表，并通知所有进程重新读皮肤目录
-    [self reloadThemes];
-    LDDPostDarwinNotification(LDDThemeDidChangeNotification);
     LDDPostDarwinNotification(LDDSystemKeyCaptureFinishedNotification);
 
     LDDDiagLog(@"[capture] system keys exported, %lu keys plane=%@ kind=%@ total planes=%lu -> %@",
