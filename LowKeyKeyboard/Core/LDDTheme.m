@@ -233,6 +233,53 @@ static NSString *LDDNormalizedKeyName(NSString *name) {
 + (NSArray<LDDTheme *> *)builtinThemes {
     NSMutableArray *list = [NSMutableArray array];
 
+    // 0. 原生（永远排第一，默认选中）：完全不重绘，保持系统键盘原样。
+    // 缩略图用系统键盘的浅/深两套色，跟随当前模式解析。
+    {
+        LDDTheme *t = [LDDTheme new];
+        t.identifier = @"lowkey.native";
+        t.name = @"原生";
+        t.author = @"系统";
+        t.version = @"iOS";
+        t.appearance = @"auto";
+        t.builtin = YES;
+        t.systemDefault = YES;
+        t.keyboardBackground = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
+            return tc.userInterfaceStyle == UIUserInterfaceStyleDark
+                ? [UIColor colorWithRed:0.11 green:0.11 blue:0.12 alpha:1.0]
+                : [UIColor colorWithRed:0.82 green:0.83 blue:0.85 alpha:1.0];
+        }];
+        t.keyStyle.background = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
+            return tc.userInterfaceStyle == UIUserInterfaceStyleDark
+                ? [UIColor colorWithRed:0.29 green:0.29 blue:0.30 alpha:1.0]
+                : [UIColor whiteColor];
+        }];
+        t.keyStyle.pressed = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
+            return tc.userInterfaceStyle == UIUserInterfaceStyleDark
+                ? [UIColor colorWithRed:0.38 green:0.38 blue:0.40 alpha:1.0]
+                : [UIColor colorWithRed:0.82 green:0.83 blue:0.85 alpha:1.0];
+        }];
+        t.keyStyle.text = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
+            return tc.userInterfaceStyle == UIUserInterfaceStyleDark
+                ? [UIColor whiteColor]
+                : [UIColor blackColor];
+        }];
+        t.keyStyle.secondaryText = [UIColor secondaryLabelColor];
+        t.keyStyle.cornerRadius = 5.0;
+        t.keyStyle.borderWidth = 0;
+        t.specialKeyStyle.background = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
+            return tc.userInterfaceStyle == UIUserInterfaceStyleDark
+                ? [UIColor colorWithRed:0.24 green:0.24 blue:0.25 alpha:1.0]
+                : [UIColor colorWithRed:0.67 green:0.68 blue:0.71 alpha:1.0];
+        }];
+        t.specialKeyStyle.text = t.keyStyle.text;
+        t.specialKeyStyle.cornerRadius = 5.0;
+        t.returnKeyStyle.background = LDDColorFromString(@"#0A84FF");
+        t.returnKeyStyle.text = [UIColor whiteColor];
+        t.returnKeyStyle.cornerRadius = 5.0;
+        [list addObject:t];
+    }
+
     // 1. 极简白
     {
         LDDTheme *t = [LDDTheme new];

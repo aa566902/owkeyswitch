@@ -336,6 +336,8 @@ static CGFloat LDDRelativeLuminance(UIColor *color) {
 static void LDDApplyStyleToKeyView(id object, LDDTheme *theme) {
     UIView *view = (UIView *)object;
     if (!view || !theme) return;
+    // 原生皮肤：什么都不画。已存在的覆盖层由 LDDRefreshKeyboards 的还原分支清理。
+    if (theme.systemDefault) return;
     if (gLDDInKeyStyle) return;
     if (!LDDIsKeyCapView(view)) {
         // 视图已经不再是普通键帽（按键预览气泡、放大镜、被放大的临时层）：
@@ -485,6 +487,8 @@ static void LDDApplyStyleToKeyView(id object, LDDTheme *theme) {
 static void LDDApplyKeyboardBackground(id object, LDDTheme *theme) {
     UIView *layout = (UIView *)object;
     if (!layout || !theme) return;
+    // 原生皮肤：底板也不动，交给 LDDRefreshKeyboards 的还原分支。
+    if (theme.systemDefault) return;
 
     UIView *host = layout.superview ?: layout;
     if (theme.keyboardBackground || theme.keyboardBackgroundImage) {
@@ -715,8 +719,8 @@ static void LDDRefreshKeyboards(BOOL force) {
                (unsigned long)LDDKeyViewRegistry().allObjects.count,
                (unsigned long)LDDLayoutRegistry().allObjects.count);
 
-    if (!enabled) {
-        // 关闭开关：立即清理覆盖层，恢复系统原生外观
+    if (!enabled || theme.systemDefault) {
+        // 关闭开关 / 选中「原生」：立即清理覆盖层与改色，恢复系统原生外观
         for (UIWindow *window in windows) {
             LDDRemoveOverridesInView(window);
             LDDApplyLayoutsRecursively(window, YES, nil);
@@ -1600,7 +1604,7 @@ static NSString *LDDPrefsDirectory(void) {
         // 注意：不能在启动时因"键盘类尚未加载"而早退，否则 Darwin 通知
         // 无法注册，导致换肤必须注销才生效。通知注册与类是否加载无关。
         [LDDThemeManager shared];
-        LDDDiagLog(@"[ctor] manager ready, enabled=%d theme=%@ build=1.0.23",
+        LDDDiagLog(@"[ctor] manager ready, enabled=%d theme=%@ build=1.0.24",
                    [LDDThemeManager shared].enabled, [LDDThemeManager shared].currentTheme.name ?: @"nil");
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
                                         NULL, LDDPreferencesChanged,

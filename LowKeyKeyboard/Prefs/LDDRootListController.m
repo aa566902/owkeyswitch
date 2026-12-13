@@ -97,7 +97,11 @@
     self.theme = theme;
     self.selectedTheme = selected;
     self.nameLabel.text = theme.name;
-    self.authorLabel.text = [NSString stringWithFormat:@"%@ · v%@%@", theme.author, theme.version, theme.builtin ? @" · 内置" : @""];
+    if (theme.systemDefault) {
+        self.authorLabel.text = @"系统原生 · 跟随浅色 / 深色 · 内置";
+    } else {
+        self.authorLabel.text = [NSString stringWithFormat:@"%@ · v%@%@", theme.author, theme.version, theme.builtin ? @" · 内置" : @""];
+    }
 
     CGSize size = CGSizeMake(208, 128);
     UIImage *image = [theme previewImageWithSize:size];

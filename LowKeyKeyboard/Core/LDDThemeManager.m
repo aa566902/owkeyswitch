@@ -515,6 +515,8 @@ static NSString *LDDMatchImage(NSArray<NSString *> *files, NSArray<NSString *> *
     }
 
     [list sortUsingComparator:^NSComparisonResult(LDDTheme *a, LDDTheme *b) {
+        // 原生永远置顶：它代表「不换皮」，放在第一项最符合直觉。
+        if (a.systemDefault != b.systemDefault) return a.systemDefault ? NSOrderedAscending : NSOrderedDescending;
         if (a.builtin != b.builtin) return a.builtin ? NSOrderedAscending : NSOrderedDescending;
         return [a.name localizedCompare:b.name];
     }];

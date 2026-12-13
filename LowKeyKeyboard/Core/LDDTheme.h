@@ -37,6 +37,10 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy, nullable) NSString *path; // 皮肤目录
 @property (nonatomic, assign) BOOL builtin;
 
+/// 原生：不做任何重绘，直接保持系统键盘外观（浅色/深色都跟随系统）。
+/// 选中它等同「不换皮」，但仍算在皮肤列表里，方便随时切回来。
+@property (nonatomic, assign) BOOL systemDefault;
+
 @property (nonatomic, strong) LDDKeyStyle *keyStyle;
 @property (nonatomic, strong) LDDKeyStyle *specialKeyStyle;
 @property (nonatomic, strong) LDDKeyStyle *returnKeyStyle;
