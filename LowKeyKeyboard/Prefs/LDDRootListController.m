@@ -393,6 +393,8 @@ static const CGFloat kLDDDeleteWidth = 74.0;
     self.scrollView = [[UIScrollView alloc] initWithFrame:CGRectZero];
     self.scrollView.translatesAutoresizingMaskIntoConstraints = NO;
     self.scrollView.alwaysBounceVertical = YES;
+    // 让横向手势优先给「抓取记录」行做左滑删除，纵向留给滚动
+    self.scrollView.directionalLockEnabled = YES;
     self.scrollView.contentInset = UIEdgeInsetsMake(8, 0, 36, 0);
     [self.view addSubview:self.scrollView];
 
