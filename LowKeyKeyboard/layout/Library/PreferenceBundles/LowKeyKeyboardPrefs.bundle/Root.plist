@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>items</key>
+	<array>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>只替换 iOS 原生键盘的外观，不读取、不记录任何输入内容。第三方输入法（微信、百度、搜狗）的键盘不受影响，请长按地球图标切回「简体拼音」后再看效果。切换后立即生效，无需注销。</string>
+			<key>label</key>
+			<string>键盘皮肤</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.lowkey.keyboard</string>
+			<key>key</key>
+			<string>enabled</string>
+			<key>label</key>
+			<string>启用键盘皮肤</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSLinkListCell</string>
+			<key>default</key>
+			<string>lowkey.light</string>
+			<key>defaults</key>
+			<string>com.lowkey.keyboard</string>
+			<key>key</key>
+			<string>selectedSkin</string>
+			<key>label</key>
+			<string>皮肤</string>
+			<key>titles</key>
+			<array>
+				<string>极简白</string>
+				<string>暗夜</string>
+				<string>樱</string>
+				<string>赛博</string>
+				<string>模板皮肤（可复制）</string>
+				<string>最近导入的皮肤</string>
+			</array>
+			<key>values</key>
+			<array>
+				<string>lowkey.light</string>
+				<string>lowkey.midnight</string>
+				<string>lowkey.sakura</string>
+				<string>lowkey.cyber</string>
+				<string>template</string>
+				<string>imported-latest</string>
+			</array>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>skin.json 字段：id、name、author、version、appearance(light/dark)；keyboard{background, backgroundImage, blur}；key / specialKey / returnKey{background, pressed, text, secondaryText, border, shadow, cornerRadius, borderWidth, backgroundImage}；font{name, size}；metrics{keyGap, rowGap, inset}。颜色写法 #RRGGBB 或 #RRGGBBAA。省略的字段自动继承默认值。</string>
+			<key>label</key>
+			<string>皮肤格式</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>内置 4 套皮肤可直接选用。自制皮肤放在 /var/mobile/Library/LowKeyKeyboard/Skins/ 下，一个皮肤一个文件夹，清单文件必须叫 skin.json（也兼容 theme.json / manifest.json / config.json）。首次运行会自动生成「模板皮肤」文件夹，里面带 skin.json 和说明.txt，照着改即可。图片文件名任意，但必须与 skin.json 里 backgroundImage 的值完全一致，可放皮肤根目录或 assets/ 子目录，支持 png/jpg，建议用 3x 图。改完在上面选「最近导入的皮肤」套用。</string>
+			<key>label</key>
+			<string>关于</string>
+		</dict>
+	</array>
+</dict>
+</plist>

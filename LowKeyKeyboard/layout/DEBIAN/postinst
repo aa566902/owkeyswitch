@@ -13,8 +13,9 @@ for d in /var/jb/Library/PreferenceLoader/Preferences /Library/PreferenceLoader/
     rm -f "$d/低调键盘.plist" "$d/Root.plist" >/dev/null 2>&1
 done
 
-rm -rf /var/jb/Library/PreferenceBundles/LowKeyKeyboardPrefs.bundle >/dev/null 2>&1
-rm -rf /Library/PreferenceBundles/LowKeyKeyboardPrefs.bundle >/dev/null 2>&1
+# 注意：这里绝对不能删 LowKeyKeyboardPrefs.bundle —— 本版开始它就是设置面板本体，
+# dpkg 刚把文件解开，postinst 再删掉会让入口直接消失。只清理「旧的空壳」：
+# 1.0.8 及更早是另一个 bundle 名（同名但无二进制）已由 dpkg 覆盖，无需处理。
 
 ENTRY=""
 for f in /var/jb/Library/PreferenceLoader/Preferences/LowKeyKeyboard.plist \

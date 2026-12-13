@@ -108,8 +108,7 @@ echo "====== 校验 arm64e: chained fixups + PTR_ARM64E ======"
 # LC_DYLD_CHAINED_FIXUPS，且段的 pointer_format 必须是 PTR_ARM64E 系列
 # （1=PTR_ARM64E、9=PTR_ARM64E_USERLAND、12=PTR_ARM64E_USERLAND24）。
 # LLVM 的 ld64.lld 只会写 PTR_64_OFFSET(6)，所以必须用 Xcode 的 Apple ld64。
-# 这里直接查最终 deb 里的 dylib：Theos 中间产物是按架构分开的薄文件，
-# 用 lipo -thin 会失败，所以自己解析 fat 头取 arm64e 切片。
+# 这里直接查最终 deb 里的两个 Mach-O：tweak dylib 与设置面板 bundle 的二进制。
 python3 - packages_final/*.deb <<'PYCHECK'
 import glob, os, shutil, struct, subprocess, sys, tempfile
 
@@ -118,6 +117,7 @@ SUBTYPE_ARM64E = 0x80000002
 LC_DYLD_CHAINED_FIXUPS = 0x80000034
 LC_DYLD_INFO = {0x22, 0x80000022}
 ALLOWED = {1: 'PTR_ARM64E', 9: 'PTR_ARM64E_USERLAND', 12: 'PTR_ARM64E_USERLAND24'}
+TARGETS = ['LowKeyKeyboard.dylib', 'LowKeyKeyboardPrefs']
 
 
 def slices(data):
@@ -163,8 +163,7 @@ def check_arm64e(blob, where):
         if rel == 0:
             continue
         pos = starts + rel
-        fmt = struct.unpack_from('<H', b, pos + 6)[0]
-        formats.add(fmt)
+        formats.add(struct.unpack_from('<H', b, pos + 6)[0])
         pages += struct.unpack_from('<H', b, pos + 20)[0]
     names = [ALLOWED.get(f, str(f)) for f in sorted(formats)]
     print('  %s: fixups_version=%d pointer_format=%s pages=%d' % (where, version, names, pages))
@@ -175,30 +174,35 @@ def check_arm64e(blob, where):
         sys.exit('%s: 链没有任何页，fixup 表为空' % where)
 
 
-ok = False
+checked = 0
 for deb in sys.argv[1:]:
     tmp = tempfile.mkdtemp()
     try:
         subprocess.run(['dpkg-deb', '-x', deb, tmp], check=True)
-        paths = glob.glob(os.path.join(tmp, '**', 'LowKeyKeyboard.dylib'), recursive=True)
-        if not paths:
-            sys.exit('%s: 包内没有 LowKeyKeyboard.dylib' % os.path.basename(deb))
-        data = open(paths[0], 'rb').read()
-        found = False
-        for ctype, csub, blob in slices(data):
-            if ctype != CPU_ARM64 or (csub & 0xFFFFFFFF) != SUBTYPE_ARM64E:
-                continue
-            found = True
-            check_arm64e(blob, '%s arm64e' % os.path.basename(deb))
-            ok = True
-        if not found:
-            print('  %s: 只有 arm64 切片（该包不可能注入设置进程）' % os.path.basename(deb))
+        base = os.path.basename(deb)
+        for target in TARGETS:
+            paths = glob.glob(os.path.join(tmp, '**', target), recursive=True)
+            paths = [p for p in paths if os.path.isfile(p)]
+            if not paths:
+                if target == 'LowKeyKeyboardPrefs':
+                    sys.exit('%s: 缺少设置面板二进制 %s（bundle 没打进包里）' % (base, target))
+                sys.exit('%s: 包内没有 %s' % (base, target))
+            data = open(paths[0], 'rb').read()
+            found = False
+            for ctype, csub, blob in slices(data):
+                if ctype != CPU_ARM64 or (csub & 0xFFFFFFFF) != SUBTYPE_ARM64E:
+                    continue
+                found = True
+                check_arm64e(blob, '%s %s arm64e' % (base, target))
+                checked += 1
+            if not found:
+                sys.exit('%s: %s 没有 arm64e 切片' % (base, target))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
-if not ok:
-    sys.exit('两个包都没有合格的 arm64e 切片，拒绝交付')
-print('  ✓ arm64e 切片格式合格')
+if checked == 0:
+    sys.exit('没有校验到任何 arm64e 切片')
+print('  ✓ %d 个 arm64e 切片格式合格' % checked)
 PYCHECK
 
 echo "====== 入口 plist 与架构自检 ======"
@@ -206,6 +210,14 @@ for deb in packages_final/*.deb; do
   echo "--- $(basename "$deb") ---"
   dpkg-deb -c "$deb" | grep -E "PreferenceLoader/Preferences/LowKeyKeyboard.plist" \
     && echo "  ✓ 含设置入口 plist" || echo "  ✗ 缺少设置入口 plist!" >&2
+  # 入口 plist 里写的是 bundle 名，bundle 必须真的在包里，否则 PreferenceLoader
+  # 会整条丢弃（这就是 1.0.9~1.0.16 入口一直不出现的形态）。
+  dpkg-deb -c "$deb" | grep -q "PreferenceBundles/LowKeyKeyboardPrefs.bundle/LowKeyKeyboardPrefs$" \
+    && echo "  ✓ 含设置面板 bundle 二进制" || { echo "  ✗ 缺少设置面板 bundle 二进制!" >&2; exit 1; }
+  dpkg-deb -c "$deb" | grep -q "PreferenceBundles/LowKeyKeyboardPrefs.bundle/Info.plist" \
+    && echo "  ✓ 含 bundle Info.plist" || { echo "  ✗ 缺少 bundle Info.plist!" >&2; exit 1; }
+  dpkg-deb -c "$deb" | grep -q "PreferenceBundles/LowKeyKeyboardPrefs.bundle/Root.plist" \
+    && echo "  ✓ 含面板 Root.plist" || { echo "  ✗ 缺少面板 Root.plist!" >&2; exit 1; }
   # 关键：ElleKit 只扫描 usr/lib/TweakInject，装错目录 dylib 永远不会被加载
   dpkg-deb -c "$deb" | grep -E "usr/lib/TweakInject/LowKeyKeyboard\.(dylib|plist)" \
     && echo "  ✓ dylib/plist 位于 ElleKit 扫描目录 usr/lib/TweakInject" \

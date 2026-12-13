@@ -861,7 +861,7 @@ static NSString *LDDPrefsDirectory(void) {
         NSUInteger existing = NSNotFound;
         for (NSUInteger i = 0; i < list.count; i++) {
             PSSpecifier *s = (PSSpecifier *)list[i];
-            // 入口名字现在是「0 低调键盘 1.0.16」，版本号会变，所以不能只看前缀；
+            // 入口名字现在是「0 低调键盘 1.0.17」，版本号会变，所以不能只看前缀；
             // 只要名字里含「低调键盘」就认为已经是同一条，避免插出两个入口。
             if ([[s name] rangeOfString:@"低调键盘"].location != NSNotFound) { existing = i; break; }
         }
@@ -882,7 +882,7 @@ static NSString *LDDPrefsDirectory(void) {
         // 通过 pl_bundle + pl_alt_plist_name 告诉它去哪读 items —— 与
         // PreferenceLoader 内部生成入口时用的是同一套私有键。
         NSInteger cell = [psCell cellTypeFromString:@"PSLinkCell"];
-        PSSpecifier *entry = [psSpec preferenceSpecifierNamed:@"0 低调键盘 1.0.16" target:self set:NULL get:NULL
+        PSSpecifier *entry = [psSpec preferenceSpecifierNamed:@"0 低调键盘 1.0.17" target:self set:NULL get:NULL
                                                       detail:plc cell:cell edit:NULL];
         [entry setProperty:bundle forKey:@"pl_bundle"];
         [entry setProperty:@"LowKeyKeyboard" forKey:@"pl_alt_plist_name"];

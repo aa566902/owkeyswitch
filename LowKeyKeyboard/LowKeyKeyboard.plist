@@ -2,27 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!--
-	  关键（v1.0.4）：ElleKit 的 tweak_needinject() 判定逻辑是
-	  「Bundles / Classes / Executables 三者至少命中一个才注入」，
-	  空 Filter 会直接 return false —— 即永不注入。
-	  因此这里必须给出真实可命中的条件。
-	  com.apple.UIKit 是关键：任何加载了 UIKit 的 App 进程都能命中，
-	  等价于「所有 App」，键盘正是运行在 App 进程内的。
-	-->
 	<key>Filter</key>
 	<dict>
-		<!--
-		  v1.0.5：iOS 16 起系统键盘是「进程外渲染」。
-		  App 进程里只有 UIInputSetHostView + _UIRemoteKeyboardPlaceholderView，
-		  真正的 UIKeyboardLayoutStar / UIKBKeyView 在键盘进程 /usr/libexec/kbd 里，
-		  所以必须保证 kbd 也被注入 —— 这是此前"日志里只有 App、永远 0 个键帽"的根因。
-		-->
-		<key>Executables</key>
-		<array>
-			<string>kbd</string>
-			<string>Preferences</string>
-		</array>
 		<key>Bundles</key>
 		<array>
 			<string>com.apple.UIKit</string>
@@ -56,6 +37,10 @@
 			<string>UIKeyboardImpl</string>
 			<string>UIKeyboardLayoutStar</string>
 			<string>UIInputWindowController</string>
+		</array>
+		<key>Executables</key>
+		<array>
+			<string>kbd</string>
 		</array>
 	</dict>
 </dict>

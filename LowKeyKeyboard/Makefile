@@ -20,10 +20,12 @@ export ARCHS = arm64 arm64e
 # rootless → /var/jb（Dopamine / palera1n rootless）；置空 → 传统根目录
 export THEOS_PACKAGE_SCHEME
 
-# 装完只重启「设置」和键盘进程。
+# 装完只重启键盘进程。
 # 不要写 SpringBoard：killall SpringBoard 等于注销，用户明确要求不自动注销；
 # 而且 SpringBoard 是 arm64e，本插件完全不需要注入它。
-INSTALL_TARGET_PROCESSES = Preferences kbd
+# 也不再重启 Preferences：设置面板现在由 PreferenceBundle 提供，
+# 与 dylib 无关，dylib 不再注入设置进程。
+INSTALL_TARGET_PROCESSES = kbd
 
 include $(THEOS)/makefiles/common.mk
 
@@ -42,6 +44,23 @@ LowKeyKeyboard_LIBRARIES = z
 # rootless scheme 下 Theos 会自动加 /var/jb 前缀。
 LowKeyKeyboard_INSTALL_PATH = /usr/lib/TweakInject
 
-# 设置面板是纯 plist（layout/Library/PreferenceLoader/Preferences），
-# 不再编译 PreferenceBundle：没有 Mach-O 二进制，就没有架构 / dyld 绑定风险。
 include $(THEOS_MAKE_PATH)/tweak.mk
+
+# ---------------------------------------------------------------------
+#  设置面板：标准 PreferenceBundle
+# ---------------------------------------------------------------------
+#  为什么必须是 bundle，而不是「纯 plist 入口」：
+#    纯 plist 入口（entry 里没有 bundle 键）在这种 iOS 16 + Dopamine 环境
+#    下从未被 PreferenceLoader 识别过，1.0.9~1.0.16 试了七轮都不显示；
+#    而 1.0.8 用 bundle 时入口是能出现在「越狱插件」列表里的（只是当时
+#    bundle 二进制是 legacy bindings，点进去报 bad bind opcode）。
+#    现在 arm64e 能用 Apple ld64 正常生成，所以回到 bundle 这条路。
+BUNDLE_NAME = LowKeyKeyboardPrefs
+LowKeyKeyboardPrefs_FILES = Prefs/LDDSimplePrefsController.m
+LowKeyKeyboardPrefs_CFLAGS = -fobjc-arc -Wno-deprecated-declarations
+LowKeyKeyboardPrefs_LDFLAGS = -Wl,-fixup_chains -Wl,-not_for_dyld_shared_cache
+LowKeyKeyboardPrefs_FRAMEWORKS = UIKit Foundation
+LowKeyKeyboardPrefs_PRIVATE_FRAMEWORKS = Preferences
+LowKeyKeyboardPrefs_INSTALL_PATH = /Library/PreferenceBundles
+
+include $(THEOS_MAKE_PATH)/bundle.mk

@@ -129,10 +129,11 @@ build_pkg () {
   # PreferenceLoader 在没有 bundle 时，会把「入口文件名」当作内容页 plist 名，
   # 去同目录加载 <入口文件名>.plist 的 items —— 因此两者必须同一个文件。
   # 全程无 Mach-O 二进制 → 不会出现 arm64/arm64e 架构或 dyld 绑定问题。
-  cp layout/Library/PreferenceLoader/Preferences/LowKeyKeyboard.plist "$root$prefix/Library/PreferenceLoader/Preferences/"
-  cp layout/Library/PreferenceLoader/Preferences/icon.png "$root$prefix/Library/PreferenceLoader/Preferences/"
-  chmod 0644 "$root$prefix/Library/PreferenceLoader/Preferences/LowKeyKeyboard.plist" \
-             "$root$prefix/Library/PreferenceLoader/Preferences/icon.png"
+  # 本地通道无法编译 PreferenceBundle：设置面板二进制必须是带 PTR_ARM64E
+  # chained fixups 的 arm64e 镜像，而 LLVM 的 ld64.lld 只会写 PTR_64_OFFSET。
+  # 因此本地包「不带设置入口」，只用于验证 tweak 本体能否编译通过；
+  # 正式安装包由 GitHub macOS 云构建（Apple ld64）产出。
+  echo "提示：本地构建不含设置面板（需要 macOS + Apple ld64），仅用于编译自检。"
   # 关键：iOS 16 的键盘进程 kbd 是常驻的，安装后必须重启它，新注入才会生效。
   # 同时重启 Preferences 让新的设置面板 plist 立即被读取，再注销一次让注入全部落地。
   cat > "$root/DEBIAN/postinst" <<'SH'
