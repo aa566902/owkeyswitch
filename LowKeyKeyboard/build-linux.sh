@@ -68,19 +68,6 @@ build_arch () {
     patch_cpusubtype "$OUT/LowKeyKeyboard-$arch.dylib"
   fi
 
-  # 3) 设置面板 bundle（极简 PSListController 子类）
-  local pobj="$OUT/prefs-$arch"
-  mkdir -p "$pobj"
-  clang -target "$arch-apple-ios16.0" -isysroot "$SDK" -fobjc-arc -fblocks \
-        -I. -ICore -I/tmp/lkinc -I/opt/build/theos/vendor/include -O2 -c Prefs/LDDSimplePrefsController.m \
-        -o "$pobj/LDDSimplePrefsController.o"
-  "$LD" -arch "$linkarch" -platform_version ios 16.0 16.0 -bundle \
-        -o "$OUT/LowKeyKeyboardPrefs-$arch" "$pobj"/*.o \
-        -syslibroot "$SDK" -F "$SDK/System/Library/Frameworks" -L "$SDK/usr/lib" \
-        -framework UIKit -framework Foundation -undefined dynamic_lookup
-  if [ "$arch" = "arm64e" ]; then
-    patch_cpusubtype "$OUT/LowKeyKeyboardPrefs-$arch"
-  fi
 }
 
 for arch in $ARCHS; do
@@ -90,12 +77,9 @@ done
 # 4) 合并为 fat binary（dylib 与设置面板都必须双架构）
 "$LIPO" -create -output "$OUT/LowKeyKeyboard.dylib" \
         "$OUT"/LowKeyKeyboard-arm64.dylib "$OUT"/LowKeyKeyboard-arm64e.dylib
-"$LIPO" -create -output "$OUT/LowKeyKeyboardPrefs" \
-        "$OUT"/LowKeyKeyboardPrefs-arm64 "$OUT"/LowKeyKeyboardPrefs-arm64e
 
 # 5) 签名（必须在 lipo 之后：签名覆盖 Mach-O 头，先签后合会失效）
 "$LDID" -S "$OUT/LowKeyKeyboard.dylib"
-"$LDID" -S "$OUT/LowKeyKeyboardPrefs"
 
 # 6) 打包
 VERSION=$(sed -n 's/^Version: //p' control)
@@ -118,22 +102,23 @@ build_pkg () {
     cp LowKeyKeyboard.plist "$root$td/"
     chmod 0644 "$root$td/LowKeyKeyboard.dylib" "$root$td/LowKeyKeyboard.plist"
   done
-  cp layout/Library/PreferenceLoader/Preferences/LowKeyKeyboard.plist "$root$prefix/Library/PreferenceLoader/Preferences/"
+  # 设置页：入口 plist + 同级 Root.plist，全部由系统 PSListController 渲染，
+  # 不含任何 Mach-O 二进制 → 不存在 arm64/arm64e 架构与 dyld 绑定问题。
+  # 入口文件名必须与 label 完全一致，否则 PreferenceLoader 会改写 plist 名。
+  cp "layout/Library/PreferenceLoader/Preferences/低调键盘.plist" "$root$prefix/Library/PreferenceLoader/Preferences/"
+  cp layout/Library/PreferenceLoader/Preferences/Root.plist "$root$prefix/Library/PreferenceLoader/Preferences/"
   cp layout/Library/PreferenceLoader/Preferences/icon.png "$root$prefix/Library/PreferenceLoader/Preferences/"
-
-  # 设置面板：极简控制器 + Root.plist。
-  # 二进制为 arm64 + arm64e 双架构，签名在 lipo 之后完成，
-  # 因此 Preferences(arm64e) dlopen 时不会再报 incompatible architecture。
-  local pfb="$root$prefix/Library/PreferenceBundles/LowKeyKeyboardPrefs.bundle"
-  mkdir -p "$pfb"
-  cp "$OUT/LowKeyKeyboardPrefs" "$pfb/LowKeyKeyboardPrefs"
-  cp Prefs/Resources/Info.plist "$pfb/Info.plist"
-  cp Prefs/Resources/Root.plist "$pfb/Root.plist"
-  cp Prefs/Resources/icon.png "$pfb/icon.png"
   # 关键：iOS 16 的键盘进程 kbd 是常驻的，安装后必须重启它，新注入才会生效。
   # 同时重启 Preferences 让新的设置面板 plist 立即被读取，再注销一次让注入全部落地。
   cat > "$root/DEBIAN/postinst" <<'SH'
 #!/bin/sh
+# 1.0.8 及更早版本装过 PreferenceBundle，残留会导致旧入口与新入口同时出现
+rm -rf /var/jb/Library/PreferenceBundles/LowKeyKeyboardPrefs.bundle >/dev/null 2>&1 || true
+rm -rf /Library/PreferenceBundles/LowKeyKeyboardPrefs.bundle >/dev/null 2>&1 || true
+# 旧版入口叫 LowKeyKeyboard.plist（带 bundle），新版是「低调键盘.plist」，
+# 不清掉会出现两个同名入口，其中一个点了报错。
+rm -f /var/jb/Library/PreferenceLoader/Preferences/LowKeyKeyboard.plist >/dev/null 2>&1 || true
+rm -f /Library/PreferenceLoader/Preferences/LowKeyKeyboard.plist >/dev/null 2>&1 || true
 killall -9 kbd >/dev/null 2>&1 || true
 killall -9 Preferences >/dev/null 2>&1 || true
 if [ -x /var/jb/usr/bin/sbreload ]; then
@@ -147,6 +132,13 @@ exit 0
 SH
   cat > "$root/DEBIAN/postrm" <<'SH'
 #!/bin/sh
+# 1.0.8 及更早版本装过 PreferenceBundle，残留会导致旧入口与新入口同时出现
+rm -rf /var/jb/Library/PreferenceBundles/LowKeyKeyboardPrefs.bundle >/dev/null 2>&1 || true
+rm -rf /Library/PreferenceBundles/LowKeyKeyboardPrefs.bundle >/dev/null 2>&1 || true
+# 旧版入口叫 LowKeyKeyboard.plist（带 bundle），新版是「低调键盘.plist」，
+# 不清掉会出现两个同名入口，其中一个点了报错。
+rm -f /var/jb/Library/PreferenceLoader/Preferences/LowKeyKeyboard.plist >/dev/null 2>&1 || true
+rm -f /Library/PreferenceLoader/Preferences/LowKeyKeyboard.plist >/dev/null 2>&1 || true
 killall -9 kbd >/dev/null 2>&1 || true
 exit 0
 SH
@@ -165,7 +157,6 @@ for l in lines:
         out.append('Installed-Size: %d' % (total // 1024 + 1))
 open(dst, 'w', encoding='utf-8').write('\n'.join(out) + '\n')
 PY
-  chmod 0755 "$root$prefix/Library/PreferenceBundles/LowKeyKeyboardPrefs.bundle/LowKeyKeyboardPrefs"
   dpkg-deb -b --root-owner-group -Zgzip "$root" "$out" >/dev/null
   echo "built: $out"
 }
