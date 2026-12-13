@@ -59,7 +59,13 @@ build_arch () {
   local linkarch=arm64
 
   # 2) 链接 dylib（只含键盘渲染与主题逻辑，不含设置界面）
-  "$LD" -arch "$linkarch" -platform_version ios 16.0 16.0 -dylib -o "$OUT/LowKeyKeyboard-$arch.dylib" \
+  # -fixup_chains 生成 chained fixups：iOS 15+ 的 arm64e 进程（设置/Preferences）
+  # 只接受这种格式，用 legacy LC_DYLD_INFO 会被 dyld 拒绝（bad bind opcode），
+  # 表现就是 dylib 在设置进程里静默不加载、入口永远不出现。
+  # ld64.lld 只对 arm64 支持该选项，所以两个切片都按 arm64 链接，
+  # arm64e 切片在下面把 cpusubtype 改成 2；chained fixups 的解析规则由
+  # 镜像内的 pointer_format 决定，与 cputype 无关，arm64e 进程可以正常修复 PTR_64。
+  "$LD" -arch "$linkarch" -platform_version ios 16.0 16.0 -dylib -fixup_chains -o "$OUT/LowKeyKeyboard-$arch.dylib" \
         "$objdir"/*.o -syslibroot "$SDK" -F "$SDK/System/Library/Frameworks" -L "$SDK/usr/lib" \
         -framework UIKit -framework Foundation -framework CoreGraphics -framework QuartzCore \
         -lz -undefined dynamic_lookup -install_name /usr/lib/TweakInject/LowKeyKeyboard.dylib

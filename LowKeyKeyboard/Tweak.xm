@@ -880,7 +880,7 @@ static NSString *LDDPrefsDirectory(void) {
         // 通过 pl_bundle + pl_alt_plist_name 告诉它去哪读 items —— 与
         // PreferenceLoader 内部生成入口时用的是同一套私有键。
         NSInteger cell = [psCell cellTypeFromString:@"PSLinkCell"];
-        PSSpecifier *entry = [psSpec preferenceSpecifierNamed:@"低调键盘 1.0.12" target:self set:NULL get:NULL
+        PSSpecifier *entry = [psSpec preferenceSpecifierNamed:@"低调键盘 1.0.13" target:self set:NULL get:NULL
                                                       detail:plc cell:cell edit:NULL];
         [entry setProperty:bundle forKey:@"pl_bundle"];
         [entry setProperty:@"LowKeyKeyboard" forKey:@"pl_alt_plist_name"];
