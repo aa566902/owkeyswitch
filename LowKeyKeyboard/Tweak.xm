@@ -18,6 +18,13 @@
 #import "Core/LDDThemeManager.h"
 #import "Core/LDDTheme.h"
 
+// iOS 16 键盘窗口控制器（私有类）。键盘出现/布局时它是可靠入口，
+// 社区多款 iOS 16 改色 tweak 均通过 hook 它来命中键盘视图层级。
+@interface UIInputWindowController : NSObject
+- (void)viewDidLoad;
+- (void)viewDidAppear:(BOOL)animated;
+@end
+
 static char kLDDAppliedVersionKey;
 static char kLDDBackgroundImageViewKey;   // 覆盖层（键帽背景）
 static char kLDDGlyphLabelKey;            // 自绘字符标签
@@ -34,6 +41,17 @@ static BOOL LDDIsEnabled(void) {
 
 static LDDTheme *LDDCurrentTheme(void) {
     return [LDDThemeManager shared].currentTheme;
+}
+
+/// iOS 16 键帽类不止 UIKBKeyView 一个：还有 UIKBKeyView 的父类/子类变体
+/// （如 UIKBKeyViewBase 等）。认死单一类名会漏掉大量键帽。这里做动态识别：
+/// 类名含 "KBKey" 或 "KeyView" 的 UIView 都视为键帽候选。
+static BOOL LDDIsKeyCapView(UIView *view) {
+    if (![view isKindOfClass:[UIView class]]) return NO;
+    NSString *cls = NSStringFromClass([view class]);
+    if ([cls rangeOfString:@"KBKey"].location != NSNotFound) return YES;
+    if ([cls rangeOfString:@"KeyView"].location != NSNotFound) return YES;
+    return NO;
 }
 
 #pragma mark - 按键名 / 字符
@@ -149,6 +167,9 @@ static void LDDApplyStyleToKeyView(id object, LDDTheme *theme) {
         [view addSubview:cover];
         objc_setAssociatedObject(view, &kLDDBackgroundImageViewKey, cover, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    // iOS 16 系统在 layoutSubviews 里会把键帽图层重新置顶，这里强制把覆盖层
+    // 与字符标签提到最前，确保真正盖住系统位图。
+    [view bringSubviewToFront:cover];
     cover.frame = view.bounds;
     cover.layer.cornerRadius = style.cornerRadius;
     if (@available(iOS 13.0, *)) cover.layer.cornerCurve = kCACornerCurveContinuous;
@@ -187,6 +208,7 @@ static void LDDApplyStyleToKeyView(id object, LDDTheme *theme) {
         [view addSubview:label];
         objc_setAssociatedObject(view, &kLDDGlyphLabelKey, label, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    [view bringSubviewToFront:label];
     label.frame = view.bounds;
     label.text = glyph;
     label.textColor = style.text ?: [UIColor labelColor];
@@ -252,7 +274,7 @@ static void LDDRestoreKeyboardBackground(id object) {
 static void LDDApplyRecursively(id object, LDDTheme *theme, NSInteger version, BOOL force) {
     UIView *view = (UIView *)object;
     if (!view) return;
-    if ([view isKindOfClass:NSClassFromString(@"UIKBKeyView")]) {
+    if (LDDIsKeyCapView(view)) {
         NSNumber *applied = objc_getAssociatedObject(view, &kLDDAppliedVersionKey);
         if (force || applied.integerValue != version) {
             LDDApplyStyleToKeyView(view, theme);
@@ -265,7 +287,7 @@ static void LDDApplyRecursively(id object, LDDTheme *theme, NSInteger version, B
 }
 
 static void LDDRemoveOverridesInView(UIView *view) {
-    if ([view isKindOfClass:NSClassFromString(@"UIKBKeyView")]) {
+    if (LDDIsKeyCapView(view)) {
         UIView *cover = objc_getAssociatedObject(view, &kLDDBackgroundImageViewKey);
         [cover removeFromSuperview];
         objc_setAssociatedObject(view, &kLDDBackgroundImageViewKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -279,6 +301,24 @@ static void LDDRemoveOverridesInView(UIView *view) {
     }
 }
 
+/// 递归查找键盘布局视图（UIKeyboardLayoutStar / UIKeyboardLayout）并应用底板。
+/// iOS 16 里键盘布局视图可能嵌在多层级容器下，直接遍历 window.subviews 会漏。
+static void LDDApplyLayoutsRecursively(UIView *view, BOOL restore, LDDTheme *theme) {
+    if (!view) return;
+    NSString *cls = NSStringFromClass([view class]);
+    BOOL isLayout = ([cls rangeOfString:@"UIKeyboardLayout"].location != NSNotFound);
+    if (isLayout) {
+        if (restore) {
+            LDDRestoreKeyboardBackground(view);
+        } else {
+            LDDApplyKeyboardBackground(view, theme);
+        }
+    }
+    for (UIView *sub in [view.subviews copy]) {
+        LDDApplyLayoutsRecursively(sub, restore, theme);
+    }
+}
+
 static void LDDRefreshKeyboards(BOOL force) {
     NSArray<UIWindow *> *windows = [UIApplication sharedApplication].windows;
 
@@ -286,12 +326,7 @@ static void LDDRefreshKeyboards(BOOL force) {
         // 关闭开关：立即清理覆盖层，恢复系统原生外观
         for (UIWindow *window in windows) {
             LDDRemoveOverridesInView(window);
-            for (UIView *sub in window.subviews) {
-                if ([sub isKindOfClass:NSClassFromString(@"UIKeyboardLayoutStar")] ||
-                    [sub isKindOfClass:NSClassFromString(@"UIKeyboardLayout")]) {
-                    LDDRestoreKeyboardBackground(sub);
-                }
-            }
+            LDDApplyLayoutsRecursively(window, YES, nil);
         }
         return;
     }
@@ -302,12 +337,7 @@ static void LDDRefreshKeyboards(BOOL force) {
     NSInteger version = gLDDApplyVersion;
     for (UIWindow *window in windows) {
         LDDApplyRecursively(window, theme, version, force);
-        for (UIView *sub in window.subviews) {
-            if ([sub isKindOfClass:NSClassFromString(@"UIKeyboardLayoutStar")] ||
-                [sub isKindOfClass:NSClassFromString(@"UIKeyboardLayout")]) {
-                LDDApplyKeyboardBackground(sub, theme);
-            }
-        }
+        LDDApplyLayoutsRecursively(window, NO, theme);
     }
 }
 
@@ -370,6 +400,27 @@ static void LDDPreferencesChanged(CFNotificationCenterRef center, void *observer
 %hook UIKeyboardImpl
 
 - (void)setKeyboardState:(id)state {
+    %orig;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        LDDRefreshKeyboards(YES);
+    });
+}
+
+%end
+
+// iOS 16 键盘视图由 UIInputWindowController 承载。这是社区多款改色 tweak
+// 在 iOS 16 验证有效的入口：键盘显示 / 布局变化后从这里向下遍历整个层级，
+// 比只 hook 键帽 view 更可靠，能覆盖更换输入法、弹出/收起等场景。
+%hook UIInputWindowController
+
+- (void)viewDidLoad {
+    %orig;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        LDDRefreshKeyboards(YES);
+    });
+}
+
+- (void)viewDidAppear:(BOOL)animated {
     %orig;
     dispatch_async(dispatch_get_main_queue(), ^{
         LDDRefreshKeyboards(YES);

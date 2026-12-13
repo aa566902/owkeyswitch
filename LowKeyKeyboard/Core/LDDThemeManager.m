@@ -6,24 +6,57 @@
 #import "LDDThemeManager.h"
 #import "LDDZipArchive.h"
 
-NSString *const LDDThemeDidChangeNotification   = @"com.lowkey.keyboard/themeChanged";
-NSString *const LDDSwitchStateDidChangeNotification = @"com.lowkey.keyboard/stateChanged";
+// Darwin notification 名称务必 <= 31 字符，否则 notify_register 会静默失败，
+// 导致换肤/切换的跨进程通知发不出去（表现为"必须注销才生效"）。
+NSString *const LDDThemeDidChangeNotification       = @"lk_theme_changed";
+NSString *const LDDSwitchStateDidChangeNotification = @"lk_switch_changed";
 
 static NSString *const kLDDDomain = @"com.lowkey.keyboard";
 static NSString *const kLDDEnabledKey = @"enabled";
 static NSString *const kLDDSelectedKey = @"selectedSkin";
 
-#pragma mark - 跨进程偏好读写
+// =====================================================================
+//  跨进程偏好（关键修复 v1.0.2）
+// ---------------------------------------------------------------------
+//  旧版用 CFPreferencesCopyAppValue(key, "com.lowkey.keyboard") 读取。
+//  设置面板运行在 Preferences 进程，写入的是全局 domain；而 tweak 注入在
+//  微信等【沙盒 App】进程里，CFPreferences 会把非自身 domain 重定向到该
+//  App 的容器副本，导致永远读到 nil / NO —— 表现就是"开关明明开着，键盘
+//  却毫无变化"。
+//
+//  修复：设置面板与 tweak 统一读写【绝对 plist 路径】。该目录全局可读，
+//  不受沙盒 domain 重定向影响；同时保留 CFPreferences 双写作为兼容兜底。
+// =====================================================================
+static NSString *const kLDDSharedPrefsPath = @"/var/mobile/Library/Preferences/com.lowkey.keyboard.plist";
+
+static NSMutableDictionary *LDDReadSharedPrefs(void) {
+    NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:kLDDSharedPrefsPath];
+    return d ? [d mutableCopy] : [NSMutableDictionary dictionary];
+}
 
 static id LDDPreferencesCopy(NSString *key) {
+    // 1) 优先读共享文件（跨沙盒可靠）
+    id value = LDDReadSharedPrefs()[key];
+    if (value != nil) return value;
+
+    // 2) 兜底：CFPreferences（兼容历史安装残留的值）
     CFStringRef k = (__bridge CFStringRef)key;
     CFStringRef app = (__bridge CFStringRef)kLDDDomain;
     CFPreferencesAppSynchronize(app);
-    id value = CFBridgingRelease(CFPreferencesCopyAppValue(k, app));
-    return value;
+    return CFBridgingRelease(CFPreferencesCopyAppValue(k, app));
 }
 
 static void LDDPreferencesSet(NSString *key, id value) {
+    // 1) 写共享文件（供沙盒 App 内的 tweak 读取）
+    NSMutableDictionary *prefs = LDDReadSharedPrefs();
+    if (value != nil) {
+        prefs[key] = value;
+    } else {
+        [prefs removeObjectForKey:key];
+    }
+    [prefs writeToFile:kLDDSharedPrefsPath atomically:YES];
+
+    // 2) 双写 CFPreferences（保持与系统偏好面板语义一致）
     CFStringRef k = (__bridge CFStringRef)key;
     CFStringRef app = (__bridge CFStringRef)kLDDDomain;
     CFPreferencesSetAppValue(k, (__bridge CFPropertyListRef)value, app);

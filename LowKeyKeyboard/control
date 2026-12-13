@@ -1,7 +1,7 @@
 Package: com.lowkey.keyboard
 Name: 低调键盘
-Version: 1.0.1
-Description: iOS 16.0–17.x 原生键盘皮肤替换。内置多套皮肤，支持导入 ZIP 素材，兼容微信输入法 / 百度输入法皮肤包。仅重绘外观，不读取输入内容。1.0.1 修复：改用 Xcode 云构建产出 arm64+arm64e 双架构（带 PAC 签名），修复 arm64e 设备「设置」中不显示入口的问题。
+Version: 1.0.2
+Description: iOS 16.0–17.x 原生键盘皮肤替换。内置多套皮肤，支持导入 ZIP 素材，兼容微信输入法 / 百度输入法皮肤包。仅重绘外观，不读取输入内容。1.0.2 关键修复：改用绝对 plist 路径跨进程读取偏好（修复沙盒 App 里开关读不到导致皮肤不生效）、缩短 Darwin 通知名保证换肤即时生效、新增 UIInputWindowController 入口与动态键帽类识别覆盖 iOS 16 键帽。1.0.1：arm64+arm64e 双架构（带 PAC 签名），修复设置入口不显示。
 Depiction: iOS 16.0–17.x 原生键盘皮肤，卡片式设置面板，实时预览，支持 ZIP 皮肤导入。
 Maintainer: 低调
 Author: 低调
