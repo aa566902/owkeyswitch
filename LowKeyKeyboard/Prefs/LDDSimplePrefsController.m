@@ -1,4 +1,5 @@
 #import <Preferences/PSListController.h>
+#import <Preferences/PSSpecifier.h>
 #import <Foundation/Foundation.h>
 #import <notify.h>
 #import <stdarg.h>
