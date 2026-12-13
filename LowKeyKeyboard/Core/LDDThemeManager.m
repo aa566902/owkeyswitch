@@ -28,6 +28,10 @@ static NSString *const kLDDCaptureTimeKey    = @"captureTime";
 static NSString *const kLDDCaptureErrorKey   = @"captureError";
 static NSString *const kLDDDiagKey           = @"diagEnabled";
 static NSString *const kLDDCaptureEnabledKey = @"captureEnabled";
+// 自动抓取去重：记「最近一次自动抓到的平面 + 深浅」。开关打开后键盘每次
+// 弹出都会触发布局回调，没有这个签名就会几秒钟生成十几条一模一样的记录。
+static NSString *const kLDDAutoCaptureSigKey = @"autoCaptureSig";
+static NSString *const kLDDAutoCaptureAtKey  = @"autoCaptureAt";
 
 // =====================================================================
 //  跨进程偏好（v1.0.3 重写：多路径 + 诊断）
@@ -521,11 +525,11 @@ static NSString *LDDMatchImage(NSArray<NSString *> *files, NSArray<NSString *> *
     LDDPostDarwinNotification(LDDThemeDidChangeNotification);
 }
 
-/// 抓取默认开启（用户装了插件就是要用这个功能）。
+/// 自动抓取开关默认关闭。打开后键盘一出现就自动逐键抓取并按键盘类型命名。
 - (BOOL)captureEnabled {
     id v = LDDPreferencesCopyCached(kLDDCaptureEnabledKey);
-    if (!v) return YES;
-    return [v respondsToSelector:@selector(boolValue)] ? [v boolValue] : YES;
+    if (!v) return NO;
+    return [v respondsToSelector:@selector(boolValue)] ? [v boolValue] : NO;
 }
 
 - (void)setCaptureEnabled:(BOOL)on {
@@ -923,14 +927,20 @@ static NSData *LDDDemoBackgroundPNG(void) {
     for (NSString *root in [LDDThemeManager rootDirectoryCandidates]) {
         NSString *skinRoot = [root stringByAppendingPathComponent:@"Skins"];
         NSString *mirror = [skinRoot stringByAppendingPathComponent:baseName];
-        if (![mirror isEqualToString:packageDir]) {
+        // /var/jb/var/mobile 在某环境里是 /var/mobile 的软链：两边其实是同一个
+        // 目录。这时绝不能「先删目标再拷贝」——删的就是刚写好的那份。
+        NSString *realPkg = [packageDir stringByResolvingSymlinksInPath];
+        NSString *realMirror = [mirror stringByResolvingSymlinksInPath];
+        if (![mirror isEqualToString:packageDir] && ![realPkg isEqualToString:realMirror]) {
             [fm createDirectoryAtPath:skinRoot withIntermediateDirectories:YES attributes:nil error:NULL];
             [fm removeItemAtPath:mirror error:NULL];
             [fm copyItemAtPath:packageDir toPath:mirror error:NULL];
         }
         NSString *exportRoot = [root stringByAppendingPathComponent:@"Exports"];
         NSString *mirrorZip = [exportRoot stringByAppendingPathComponent:zipPath.lastPathComponent];
-        if (![mirrorZip isEqualToString:zipPath]) {
+        NSString *realZip = [zipPath stringByResolvingSymlinksInPath];
+        NSString *realMirrorZip = [mirrorZip stringByResolvingSymlinksInPath];
+        if (![mirrorZip isEqualToString:zipPath] && ![realZip isEqualToString:realMirrorZip]) {
             [fm createDirectoryAtPath:exportRoot withIntermediateDirectories:YES attributes:nil error:NULL];
             [fm removeItemAtPath:mirrorZip error:NULL];
             [fm copyItemAtPath:zipPath toPath:mirrorZip error:NULL];
@@ -1002,6 +1012,8 @@ static NSData *LDDDemoBackgroundPNG(void) {
         @"planes": info[@"planes"] ?: @[],
         @"kind": info[@"kind"] ?: @"qwerty",
         @"plane": info[@"plane"] ?: @"",
+        @"appearance": info[@"appearance"] ?: @"",
+        @"title": info[@"title"] ?: @"",
     } atIndex:0];
 
     // 最多留 12 条，超出的连 zip 一起删掉，避免占满用户空间
@@ -1048,6 +1060,8 @@ static NSData *LDDDemoBackgroundPNG(void) {
             if (meta[@"count"]) item[@"count"] = meta[@"count"];
             if (meta[@"planes"]) item[@"planes"] = meta[@"planes"];
             if (meta[@"kind"]) item[@"kind"] = meta[@"kind"];
+            if (meta[@"title"]) item[@"title"] = meta[@"title"];
+            if (meta[@"appearance"]) item[@"appearance"] = meta[@"appearance"];
             if (meta[@"time"]) item[@"time"] = meta[@"time"];
         }
         [out addObject:item];
@@ -1109,7 +1123,9 @@ static NSData *LDDDemoBackgroundPNG(void) {
 }
 
 - (void)requestSystemKeyCapture {
-    if (!self.captureEnabled) return;
+    // 手动抓取是一次明确的用户动作，不要求先打开自动抓取开关：
+    // 1.0.30 及以前开关默认开、关掉后按钮直接变灰，用户想「就抓这一次」
+    // 反而找不到入口。这里只要求开关不被用来拦截手动请求。
     [self ensureDirectories];
     NSTimeInterval now = [NSDate date].timeIntervalSince1970;
     NSString *stamp = [NSString stringWithFormat:@"%.0f", now];
@@ -1141,7 +1157,6 @@ static NSData *LDDDemoBackgroundPNG(void) {
 }
 
 - (BOOL)hasPendingSystemKeyCapture {
-    if (!self.captureEnabled) return NO;
     NSTimeInterval req = [self systemKeyCaptureRequestStamp];
     if (req <= 0) return NO;
     // 过期请求自动作废：用户点完「抓取」后如果没弹键盘就退出去了，
@@ -1156,6 +1171,33 @@ static NSData *LDDDemoBackgroundPNG(void) {
     for (NSString *p in [self captureFilePathsNamed:@"capture_request.plist"]) {
         [[NSFileManager defaultManager] removeItemAtPath:p error:NULL];
     }
+}
+
+#pragma mark - 自动抓取（开关打开后键盘一出现就抓）
+
+/// 同一平面 + 同一深浅 30 分钟内只自动抓一次。
+/// 键盘每次弹出、每次切输入框都会调 layoutSubviews，不去重会瞬间刷出
+/// 十几条一样的记录；但换九宫格 / 切深色属于不同签名，仍会各抓一次。
+- (BOOL)shouldAutoCapturePlane:(nullable NSString *)plane appearance:(nullable NSString *)appearance {
+    if (!self.captureEnabled) return NO;
+    NSString *sig = [NSString stringWithFormat:@"%@|%@",
+                     plane.length ? plane : @"",
+                     [appearance isEqualToString:@"dark"] ? @"dark" : @"light"];
+    id lastSig = LDDPreferencesCopy(kLDDAutoCaptureSigKey);
+    id lastAt = LDDPreferencesCopy(kLDDAutoCaptureAtKey);
+    NSTimeInterval at = [lastAt respondsToSelector:@selector(doubleValue)] ? [lastAt doubleValue] : 0;
+    if ([lastSig isKindOfClass:[NSString class]] && [lastSig isEqualToString:sig] &&
+        [NSDate date].timeIntervalSince1970 - at < 1800.0) {
+        return NO;
+    }
+    return YES;
+}
+
+- (void)noteAutoCapturePlane:(nullable NSString *)plane appearance:(nullable NSString *)appearance {
+    LDDPreferencesSet(kLDDAutoCaptureSigKey, [NSString stringWithFormat:@"%@|%@",
+        plane.length ? plane : @"",
+        [appearance isEqualToString:@"dark"] ? @"dark" : @"light"]);
+    LDDPreferencesSet(kLDDAutoCaptureAtKey, @([[NSDate date] timeIntervalSince1970]));
 }
 
 - (nullable NSDictionary *)lastSystemKeyCaptureInfo {
@@ -1206,9 +1248,17 @@ static NSData *LDDDemoBackgroundPNG(void) {
     };
 }
 
+/// 键盘类型 -> 中文名。抓取记录和 zip 文件名都用它，一眼能看出抓的是哪种键盘。
+static NSString *LDDCaptureKindLabel(NSString *kind) {
+    if ([kind isEqualToString:@"nine"]) return @"九宫格";
+    if ([kind isEqualToString:@"numbers"]) return @"数字键盘";
+    if ([kind isEqualToString:@"symbols"]) return @"符号键盘";
+    if ([kind isEqualToString:@"emoji"]) return @"表情键盘";
+    return @"全键盘";
+}
+
 /// 文件名安全化：去掉路径分隔符、冒号等，保留中文
-static NSString *LDDCaptureSafeName(NSString *name) {
-    if (![name isKindOfClass:[NSString class]] || name.length == 0) return @"key";
+static NSString *LDDCaptureSafeName(NSString *name) {    if (![name isKindOfClass:[NSString class]] || name.length == 0) return @"key";
     NSMutableString *s = [name mutableCopy];
     for (NSString *bad in @[@"/", @":", @"\\", @"\n", @"\r", @"?"]) {
         [s replaceOccurrencesOfString:bad withString:@"_" options:0 range:NSMakeRange(0, s.length)];
@@ -1444,13 +1494,17 @@ static NSString *LDDCaptureSafeName(NSString *name) {
     [fm createDirectoryAtPath:exports withIntermediateDirectories:YES attributes:nil error:NULL];
     NSDateFormatter *stampFmt = [[NSDateFormatter alloc] init];
     stampFmt.dateFormat = @"yyyyMMdd-HHmmss";
-    NSString *zipName = [NSString stringWithFormat:@"%@_%@.zip",
-                         @"系统键盘_逐键", [stampFmt stringFromDate:[NSDate date]]];
+    NSString *stampText = [stampFmt stringFromDate:[NSDate date]];
+    NSString *kindLabel = LDDCaptureKindLabel(kindSafe);
+    NSString *appearanceLabel = [appearanceValue isEqualToString:@"dark"] ? @"深色" : @"浅色";
+    // 名字里直接带键盘类型和深浅：系统键盘_九宫格_深色_20261213-213311.zip
+    NSString *zipBase = [NSString stringWithFormat:@"系统键盘_%@_%@_%@",
+                         kindLabel, appearanceLabel, stampText];
+    NSString *zipName = [zipBase stringByAppendingString:@".zip"];
     NSString *zipPath = [exports stringByAppendingPathComponent:zipName];
     NSInteger dup = 2;
     while ([fm fileExistsAtPath:zipPath]) {
-        zipName = [NSString stringWithFormat:@"%@_%@-%ld.zip", @"系统键盘_逐键",
-                   [stampFmt stringFromDate:[NSDate date]], (long)dup++];
+        zipName = [NSString stringWithFormat:@"%@-%ld.zip", zipBase, (long)dup++];
         zipPath = [exports stringByAppendingPathComponent:zipName];
     }
     if (![LDDZipWriter writeZipAtPath:zipPath fromDirectory:packageDir error:error]) {
@@ -1463,14 +1517,20 @@ static NSString *LDDCaptureSafeName(NSString *name) {
     for (NSString *root in [LDDThemeManager rootDirectoryCandidates]) {
         NSString *skinRoot = [root stringByAppendingPathComponent:@"Skins"];
         NSString *mirror = [skinRoot stringByAppendingPathComponent:baseName];
-        if (![mirror isEqualToString:packageDir]) {
+        // /var/jb/var/mobile 在某环境里是 /var/mobile 的软链：两边其实是同一个
+        // 目录。这时绝不能「先删目标再拷贝」——删的就是刚写好的那份。
+        NSString *realPkg = [packageDir stringByResolvingSymlinksInPath];
+        NSString *realMirror = [mirror stringByResolvingSymlinksInPath];
+        if (![mirror isEqualToString:packageDir] && ![realPkg isEqualToString:realMirror]) {
             [fm createDirectoryAtPath:skinRoot withIntermediateDirectories:YES attributes:nil error:NULL];
             [fm removeItemAtPath:mirror error:NULL];
             [fm copyItemAtPath:packageDir toPath:mirror error:NULL];
         }
         NSString *exportRoot = [root stringByAppendingPathComponent:@"Exports"];
         NSString *mirrorZip = [exportRoot stringByAppendingPathComponent:zipPath.lastPathComponent];
-        if (![mirrorZip isEqualToString:zipPath]) {
+        NSString *realZip = [zipPath stringByResolvingSymlinksInPath];
+        NSString *realMirrorZip = [mirrorZip stringByResolvingSymlinksInPath];
+        if (![mirrorZip isEqualToString:zipPath] && ![realZip isEqualToString:realMirrorZip]) {
             [fm createDirectoryAtPath:exportRoot withIntermediateDirectories:YES attributes:nil error:NULL];
             [fm removeItemAtPath:mirrorZip error:NULL];
             [fm copyItemAtPath:zipPath toPath:mirrorZip error:NULL];
@@ -1488,7 +1548,10 @@ static NSString *LDDCaptureSafeName(NSString *name) {
         @"zip": zipPath,
         @"directory": packageDir,
         @"appearance": appearanceValue,
+        @"title": [NSString stringWithFormat:@"%@ · %@", kindLabel, appearanceLabel],
     };
+    // 记下这次自动抓的是哪个平面，30 分钟内同一个平面不再重复自动抓
+    [self noteAutoCapturePlane:planeSafe appearance:appearanceValue];
     NSData *infoData = [NSJSONSerialization dataWithJSONObject:info options:0 error:NULL];
     // 记录写到两套根目录，谁都能读到；再写一遍偏好，双保险
     for (NSString *root in [LDDThemeManager rootDirectoryCandidates]) {

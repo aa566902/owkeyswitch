@@ -63,13 +63,15 @@ void LDDInvalidatePrefsCache(void);
 
 #pragma mark - 逐键抓取系统键盘
 
-/// 逐键抓取总开关（默认开启）。关闭后不再响应抓取请求，键盘进程里也不做任何探测。
+/// 自动抓取开关（默认关闭）。打开后，任意 App 里系统键盘一出现就自动逐键抓取，
+/// 并按「全键盘 / 九宫格 / 数字 / 符号 · 浅色 / 深色」命名，记进下方记录列表。
+/// 关闭后不再自动抓取；「抓取当前键盘」按钮仍然可以手动抓一次。
 @property (nonatomic, assign) BOOL captureEnabled;
 
 /// 导出目录（/var/mobile/Library/LowKeyKeyboard/Exports）
 @property (nonatomic, copy, readonly) NSString *exportsDirectory;
 
-/// 已抓取的记录，按时间倒序。每项：zip / time / count / planes(数组) / kind / plane
+/// 已抓取的记录，按时间倒序。每项：zip / time / count / planes(数组) / kind / plane / title
 - (NSArray<NSDictionary *> *)systemKeyCaptures;
 
 /// 删除一条抓取记录（同时删掉 zip 文件）
@@ -79,6 +81,10 @@ void LDDInvalidatePrefsCache(void);
 - (void)requestSystemKeyCapture;
 - (BOOL)hasPendingSystemKeyCapture;
 - (void)clearSystemKeyCaptureRequest;
+
+/// 自动抓取去重：同一个平面 + 同一深浅 30 分钟内只抓一次，返回 NO 表示跳过
+- (BOOL)shouldAutoCapturePlane:(nullable NSString *)plane appearance:(nullable NSString *)appearance;
+- (void)noteAutoCapturePlane:(nullable NSString *)plane appearance:(nullable NSString *)appearance;
 
 /// 请求时间戳（走偏好通道，跨进程可靠）
 - (NSTimeInterval)systemKeyCaptureRequestStamp;

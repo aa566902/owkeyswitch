@@ -238,22 +238,22 @@ static const CGFloat kLDDDeleteWidth = 74.0;
     if ([count respondsToSelector:@selector(integerValue)] && [count integerValue] > 0) {
         [parts addObject:[NSString stringWithFormat:@"%@ 键", count]];
     }
-    NSArray *planes = [info[@"planes"] isKindOfClass:[NSArray class]] ? info[@"planes"] : nil;
-    NSMutableArray<NSString *> *planeNames = [NSMutableArray array];
-    for (id k in planes) {
-        if (![k isKindOfClass:[NSString class]]) continue;
-        NSString *label = k;
-        if ([k isEqualToString:@"qwerty"]) label = @"全键盘";
-        else if ([k isEqualToString:@"nine"]) label = @"九宫格";
-        else if ([k isEqualToString:@"numbers"]) label = @"数字";
-        else if ([k isEqualToString:@"symbols"]) label = @"符号";
-        else if ([k isEqualToString:@"emoji"]) label = @"表情";
-        if (![planeNames containsObject:label]) [planeNames addObject:label];
-    }
-    if (planeNames.count) [parts addObject:[planeNames componentsJoinedByString:@" + "]];
-    if (parts.count == 0) [parts addObject:@"点击分享"];
+    if (when.length) [parts addObject:when];
+    [parts addObject:@"点按分享"];
 
-    _titleLabel.text = when;
+    // 标题直接用抓取时生成的「全键盘 · 浅色」这类名字；老记录没有 title 就按 kind 兜底
+    NSString *title = info[@"title"];
+    if (![title isKindOfClass:[NSString class]] || title.length == 0) {
+        NSString *kind = info[@"kind"];
+        if ([kind isEqualToString:@"nine"]) title = @"九宫格";
+        else if ([kind isEqualToString:@"numbers"]) title = @"数字键盘";
+        else if ([kind isEqualToString:@"symbols"]) title = @"符号键盘";
+        else if ([kind isEqualToString:@"emoji"]) title = @"表情键盘";
+        else if ([kind isKindOfClass:[NSString class]] && kind.length) title = @"全键盘";
+        else title = @"系统键盘";
+    }
+
+    _titleLabel.text = title;
     _subLabel.text = [parts componentsJoinedByString:@" · "];
     [self closeSwipe];
 }
@@ -336,7 +336,21 @@ static const CGFloat kLDDDeleteWidth = 74.0;
 - (void)reloadCaptureRows;
 - (void)startSystemKeyCapture;
 - (void)shareCaptureZip:(NSString *)zipPath;
+- (void)handleCaptureFinishedNotification;
 @end
+
+/// 自动抓取发生在别的进程（App / kbd）里，抓完会发这条 Darwin 通知。
+/// 面板正开着时立刻刷新，用户不用退出去再进来才能看到新记录。
+static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *observer,
+                                       CFStringRef name, const void *object,
+                                       CFDictionaryRef userInfo) {
+    id target = (__bridge id)observer;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if ([target respondsToSelector:@selector(handleCaptureFinishedNotification)]) {
+            [target handleCaptureFinishedNotification];
+        }
+    });
+}
 
 @implementation LDDRootListController
 
@@ -371,6 +385,30 @@ static const CGFloat kLDDDeleteWidth = 74.0;
 
     [self buildInterface];
     [self reloadUI];
+
+    // 先摘再挂，避免 view 被重新加载时重复注册同一个回调
+    CFNotificationCenterRemoveObserver(CFNotificationCenterGetDarwinNotifyCenter(),
+                                       (__bridge const void *)(self),
+                                       (__bridge CFStringRef)LDDSystemKeyCaptureFinishedNotification,
+                                       NULL);
+    CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
+                                    (__bridge const void *)(self),
+                                    LDDCaptureFinishedCallback,
+                                    (__bridge CFStringRef)LDDSystemKeyCaptureFinishedNotification,
+                                    NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
+}
+
+- (void)dealloc {
+    CFNotificationCenterRemoveObserver(CFNotificationCenterGetDarwinNotifyCenter(),
+                                       (__bridge const void *)(self),
+                                       (__bridge CFStringRef)LDDSystemKeyCaptureFinishedNotification,
+                                       NULL);
+}
+
+- (void)handleCaptureFinishedNotification {
+    if (!self.isViewLoaded || !self.view.window) return;
+    if (self.captureStatusLabel) self.captureStatusLabel.text = [self captureStatusText];
+    [self reloadCaptureRows];
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -655,7 +693,7 @@ static const CGFloat kLDDDeleteWidth = 74.0;
     UILabel *capDesc = [self labelWithText:@""
                                       font:[UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular]
                                      color:[UIColor secondaryLabelColor]];
-    capDesc.numberOfLines = 2;
+    capDesc.numberOfLines = 3;
     self.captureStatusLabel = capDesc;
 
     self.captureActionButton = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -677,10 +715,10 @@ static const CGFloat kLDDDeleteWidth = 74.0;
     self.captureListStack.axis = UILayoutConstraintAxisVertical;
     self.captureListStack.spacing = 6;
 
-    self.captureEmptyLabel = [self labelWithText:@"还没有记录。抓完会出现在这里：点一下分享，左滑删除。"
+    self.captureEmptyLabel = [self labelWithText:@"还没有记录。打开开关后，任意输入框弹出「系统键盘」就会自动抓取并命名；微信 / 搜狗这类第三方输入法的键盘抓不到。记录点一下分享，左滑删除。"
                                             font:[UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular]
                                            color:[UIColor tertiaryLabelColor]];
-    self.captureEmptyLabel.numberOfLines = 2;
+    self.captureEmptyLabel.numberOfLines = 3;
 
     UIStackView *capStack = [[UIStackView alloc] initWithArrangedSubviews:
         @[capTitleRow, capDesc, self.captureActionButton, listTitle, self.captureListStack, self.captureEmptyLabel]];
@@ -860,11 +898,12 @@ static const CGFloat kLDDDeleteWidth = 74.0;
 
     if (self.captureStatusLabel) self.captureStatusLabel.text = [self captureStatusText];
 
-    // 抓取开关（默认开）
+    // 自动抓取开关（默认关）：打开后键盘一出现就自动抓
     if (self.captureSwitch) self.captureSwitch.on = manager.captureEnabled;
+    // 手动按钮始终可用：不打开自动抓取也能「就抓这一次」
     if (self.captureActionButton) {
-        self.captureActionButton.enabled = manager.captureEnabled;
-        self.captureActionButton.alpha = manager.captureEnabled ? 1.0 : 0.4;
+        self.captureActionButton.enabled = YES;
+        self.captureActionButton.alpha = 1.0;
     }
     [self reloadCaptureRows];
 
@@ -1071,8 +1110,6 @@ static const CGFloat kLDDDeleteWidth = 74.0;
 
 - (void)captureSwitchChanged:(UISwitch *)sender {
     [LDDThemeManager shared].captureEnabled = sender.isOn;
-    self.captureActionButton.enabled = sender.isOn;
-    self.captureActionButton.alpha = sender.isOn ? 1.0 : 0.4;
     if (self.captureStatusLabel) self.captureStatusLabel.text = [self captureStatusText];
     UIImpactFeedbackGenerator *feedback = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
     [feedback impactOccurred];
@@ -1139,12 +1176,13 @@ static const CGFloat kLDDDeleteWidth = 74.0;
 #pragma mark - 抓取皮肤格式
 
 - (NSString *)captureStatusText {
-    if (![LDDThemeManager shared].captureEnabled) {
-        return @"抓取已关闭。打开右侧开关后，点「抓取当前键盘」开始。";
+    LDDThemeManager *manager = [LDDThemeManager shared];
+    if (!manager.captureEnabled) {
+        return @"自动抓取已关闭。打开右侧开关后，键盘一出现就自动抓取并按键盘类型命名；也可以点下面手动抓一次。";
     }
-    NSDictionary *info = [[LDDThemeManager shared] lastSystemKeyCaptureInfo];
+    NSDictionary *info = [manager lastSystemKeyCaptureInfo];
     if (!info) {
-        return @"点一下，回任意输入框弹出键盘，自动把每颗键抓成独立 PNG";
+        return @"已开启：去任意输入框弹出系统键盘，会自动逐键抓取并命名。全键盘 / 九宫格会分别记录，30 分钟内同一个键盘不重复抓。";
     }
     NSString *error = info[@"error"];
     if ([error isKindOfClass:[NSString class]] && error.length) {
@@ -1170,21 +1208,13 @@ static const CGFloat kLDDDeleteWidth = 74.0;
     }
     NSString *planeText = names.count ? [names componentsJoinedByString:@" + "] : @"全键盘";
     NSInteger total = [info[@"total"] respondsToSelector:@selector(integerValue)] ? [info[@"total"] integerValue] : 1;
-    return [NSString stringWithFormat:@"已抓 %@（%ld 个平面）· 共 %@ 键 · %@，切到别的键盘再点一次可补齐",
+    return [NSString stringWithFormat:@"已抓 %@（%ld 个平面）· 共 %@ 键 · %@。切到别的键盘会自动再抓一次。",
             planeText, (long)MAX(total, 1), info[@"count"] ?: @"0", when];
 }
 
 - (void)captureSystemKeysTapped {
-    // 不再弹「抓取 / 分享最近一次」的选择框：每次抓取都会在下方留一条记录，
-    // 想分享直接点那条记录就行。
-    if (![LDDThemeManager shared].captureEnabled) {
-        UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"抓取已关闭"
-            message:@"先打开「抓取系统键盘皮肤」右侧的开关。"
-            preferredStyle:UIAlertControllerStyleAlert];
-        [ac addAction:[UIAlertAction actionWithTitle:@"知道了" style:UIAlertActionStyleDefault handler:nil]];
-        [self presentViewController:ac animated:YES completion:nil];
-        return;
-    }
+    // 手动抓取不需要先打开自动开关：这两件事互不影响。
+    // 每次抓取都会在下方留一条记录，想分享直接点那条记录就行。
     [self startSystemKeyCapture];
 }
 
@@ -1197,7 +1227,7 @@ static const CGFloat kLDDDeleteWidth = 74.0;
     [feedback impactOccurred];
 
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"已排队，等键盘出现"
-        message:@"现在回到任意 App，点一下输入框让键盘弹出来。\n用系统「英文 / 拼音」键盘抓；要九宫格就先切到九宫格再点一次，两次会自动合并到同一套皮肤。\n键盘完全弹出后约 1 秒自动逐键截图。抓完回到本页，记录会出现在卡片下方，点一下即可分享。"
+        message:@"回到任意 App 点一下输入框，系统键盘完全弹出后会自动逐键截图并命名。\n用系统「英文 / 拼音」键盘；微信输入法、搜狗这类第三方键盘不归系统管，抓不到。\n抓完回到本页，记录会出现在卡片下方，点一下即可分享。"
         preferredStyle:UIAlertControllerStyleAlert];
     [ac addAction:[UIAlertAction actionWithTitle:@"知道了" style:UIAlertActionStyleDefault handler:nil]];
     [self presentViewController:ac animated:YES completion:nil];

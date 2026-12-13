@@ -1057,18 +1057,41 @@ static UIImage *LDDSnapshotOfView(UIView *view, CGFloat scale) {
 }
 
 /// 把当前键盘逐键截成 UIImage 并交给 ThemeManager 打包。
-static BOOL LDDCaptureSystemKeysNow(void) {
-    // 别的进程可能已经抓完并写了 captureHandled，这里再看一眼，避免重复抓
-    if (![[LDDThemeManager shared] hasPendingSystemKeyCapture]) {
+/// hintLayout：触发本次抓取的键盘布局视图（layoutSubviews 里的 self）。
+///            iOS 16 系统键盘可能渲染在 kbd 进程里，那里拿不到
+///            UIApplication.windows，只扫窗口会永远「找不到键盘」；
+///            有触发点给的视图 + 登记表兜底，才算真的能抓到。
+/// automatic：开关触发的自动抓取。失败不写「抓取失败」提示，也不弹任何东西，
+///            等下一次布局回调再试；手动抓取才把失败原因写到面板。
+static BOOL LDDCaptureSystemKeysNow(UIView *hintLayout, BOOL automatic) {
+    LDDThemeManager *manager = [LDDThemeManager shared];
+    if (automatic) {
+        if (!manager.captureEnabled) return NO;
+    } else if (![manager hasPendingSystemKeyCapture]) {
+        // 别的进程可能已经抓完并写了 captureHandled，这里再看一眼，避免重复抓
         LDDDiagLog(@"[capture] request already handled, skip");
         return YES;
     }
+
     // 1) 找键盘布局（可能同时存在主键盘 + 候选栏）
-    NSArray<UIView *> *layouts = LDDVisibleKeyboardLayouts();
+    NSMutableArray<UIView *> *layouts = [NSMutableArray array];
+    if (hintLayout && hintLayout.window && !hintLayout.hidden) {
+        [layouts addObject:hintLayout];
+    }
+    for (UIView *v in LDDVisibleKeyboardLayouts()) {
+        if (![layouts containsObject:v]) [layouts addObject:v];
+    }
+    // 窗口扫不到时退回登记表：kbd 不是 UIApplication，只有 hook 见过的布局视图
+    for (UIView *v in LDDLayoutRegistry().allObjects) {
+        if (!v.window || v.hidden || v.alpha <= 0.02) continue;
+        if (![layouts containsObject:v]) [layouts addObject:v];
+    }
     if (layouts.count == 0) {
         LDDDiagLog(@"[capture] no visible keyboard layout");
-        [[LDDThemeManager shared] noteSystemKeyCaptureFailure:
-            @"没找到系统键盘。请先把输入法切回「系统英文 / 拼音键盘」再点一次 —— 微信输入法、搜狗这类第三方输入法的键盘不归系统管。"];
+        if (!automatic) {
+            [manager noteSystemKeyCaptureFailure:
+                @"没找到系统键盘。请先把输入法切回「系统英文 / 拼音键盘」再点一次 —— 微信输入法、搜狗这类第三方输入法的键盘不归系统管。"];
+        }
         return NO;
     }
 
@@ -1095,9 +1118,11 @@ static BOOL LDDCaptureSystemKeysNow(void) {
         LDDDiagLog(@"[capture] too few keys (views=%lu plane=%lu) in %lu layout(s)",
                    (unsigned long)viewKeys.count, (unsigned long)planeKeys.count,
                    (unsigned long)layouts.count);
-        [[LDDThemeManager shared] noteSystemKeyCaptureFailure:
-            [NSString stringWithFormat:@"只认出 %ld 颗键（视图 %lu / 平面 %lu）。键盘可能还没画完，或当前是第三方输入法；请切回系统键盘、等键盘完全弹出后再试。",
-             (long)total, (unsigned long)viewKeys.count, (unsigned long)planeKeys.count]];
+        if (!automatic) {
+            [manager noteSystemKeyCaptureFailure:
+                [NSString stringWithFormat:@"只认出 %ld 颗键（视图 %lu / 平面 %lu）。键盘可能还没画完，或当前是第三方输入法；请切回系统键盘、等键盘完全弹出后再试。",
+                 (long)total, (unsigned long)viewKeys.count, (unsigned long)planeKeys.count]];
+        }
         return NO;
     }
 
@@ -1105,6 +1130,21 @@ static BOOL LDDCaptureSystemKeysNow(void) {
     // 全键盘抓一次、九宫格抓一次，会自动合并到同一套皮肤。
     NSString *planeName = LDDKeyplaneName(layout);
     NSString *keyboardKind = LDDKeyboardKindForPlane(planeName, planeKeys);
+
+    NSString *appearance = @"light";
+    @try {
+        if (@available(iOS 12.0, *)) {
+            appearance = (layout.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark) ? @"dark" : @"light";
+        }
+    } @catch (__unused NSException *e) {}
+
+    // 自动抓取去重：同一个平面 + 同一深浅 30 分钟内只留一条记录。
+    // 键盘一弹出 layoutSubviews 会连调很多次，不去重会瞬间刷十几条。
+    if (automatic && ![manager shouldAutoCapturePlane:planeName appearance:appearance]) {
+        LDDDiagLog(@"[capture] auto skip, plane=%@ appearance=%@ already captured",
+                   planeName.length ? planeName : keyboardKind, appearance);
+        return YES;
+    }
 
     // 2) 合并：以 keyplane 几何为准（覆盖全部按键），有真视图的键再借它的字符/名字
     NSMutableArray<NSDictionary *> *items = [NSMutableArray array];
@@ -1246,18 +1286,13 @@ static BOOL LDDCaptureSystemKeysNow(void) {
 
     if (entries.count < 6) {
         LDDDiagLog(@"[capture] snapshot produced no keys");
-        [[LDDThemeManager shared] noteSystemKeyCaptureFailure:
-            [NSString stringWithFormat:@"找到 %lu 颗键，但只截出 %lu 张图（空白 %ld）。多为截图时机太早，请等键盘完全弹出后再点一次。",
-             (unsigned long)items.count, (unsigned long)entries.count, (long)blankCount]];
+        if (!automatic) {
+            [manager noteSystemKeyCaptureFailure:
+                [NSString stringWithFormat:@"找到 %lu 颗键，但只截出 %lu 张图（空白 %ld）。多为截图时机太早，请等键盘完全弹出后再点一次。",
+                 (unsigned long)items.count, (unsigned long)entries.count, (long)blankCount]];
+        }
         return NO;
     }
-
-    NSString *appearance = @"light";
-    @try {
-        if (@available(iOS 12.0, *)) {
-            appearance = (layout.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark) ? @"dark" : @"light";
-        }
-    } @catch (__unused NSException *e) {}
 
     NSError *error = nil;
     NSString *zip = [[LDDThemeManager shared] exportSystemKeyCapture:entries
@@ -1269,8 +1304,9 @@ static BOOL LDDCaptureSystemKeysNow(void) {
                                                                 error:&error];
     if (zip.length == 0) {
         LDDDiagLog(@"[capture] export failed: %@", error.localizedDescription ?: @"unknown");
-        [[LDDThemeManager shared] noteSystemKeyCaptureFailure:
-            error.localizedDescription ?: @"导出失败，请再试一次"];
+        if (!automatic) {
+            [manager noteSystemKeyCaptureFailure:error.localizedDescription ?: @"导出失败，请再试一次"];
+        }
         return NO;
     }
     LDDDiagLog(@"[capture] done, %lu keys, zip=%@", (unsigned long)entries.count, zip);
@@ -1302,7 +1338,7 @@ static void LDDCaptureAttempt(NSString *reason) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         @try {
-            LDDCaptureSystemKeysNow();
+            LDDCaptureSystemKeysNow(nil, NO);
         } @catch (NSException *e) {
             LDDDiagLog(@"[capture] exception: %@", e.reason ?: @"?");
         }
@@ -1357,6 +1393,57 @@ static void LDDCaptureRequested(CFNotificationCenterRef center, void *observer,
                                 CFStringRef name, const void *object, CFDictionaryRef userInfo) {
     LDDInvalidatePrefsCache();
     LDDCaptureKick(@"notification");
+}
+
+#pragma mark - 自动抓取（开关打开后，键盘一出现就抓）
+
+/// 自动抓取：0.45 秒后截（等键盘弹出动画结束）。
+/// 失败时最多再试 2 次 —— layoutSubviews 在键盘停稳后就不再调用，
+/// 只靠回调重试会在「第一次截太早」时彻底错过。
+static void LDDAutoCapturePerform(UIView *layout, NSInteger attempt) {
+    LDDThemeManager *manager = [LDDThemeManager shared];
+    if (!manager.captureEnabled) return;
+    if (gLDDCaptureRunning) return;
+
+    UIView *target = layout;
+    if (!target || !target.window || target.hidden) {
+        NSArray<UIView *> *visible = LDDVisibleKeyboardLayouts();
+        target = visible.count ? visible.firstObject : nil;
+    }
+    if (!target) {
+        if (attempt < 2) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{ LDDAutoCapturePerform(layout, attempt + 1); });
+        }
+        return;
+    }
+
+    gLDDCaptureRunning = YES;
+    BOOL ok = NO;
+    @try {
+        ok = LDDCaptureSystemKeysNow(target, YES);
+    } @catch (NSException *e) {
+        LDDDiagLog(@"[capture] auto exception: %@", e.reason ?: @"?");
+    }
+    gLDDCaptureRunning = NO;
+
+    if (!ok && attempt < 2) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.9 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ LDDAutoCapturePerform(target, attempt + 1); });
+    }
+}
+
+/// 键盘布局每次 layoutSubviews / 键盘出现时调用。
+/// 开关关着时只读一次缓存值就返回，开销可以忽略。
+static void LDDAutoCaptureKick(UIView *layout, NSString *reason) {
+    if (![LDDThemeManager shared].captureEnabled) return;
+    static NSTimeInterval lastKick = 0;
+    NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+    if (now - lastKick < 1.2) return;      // 布局回调很密，限个速
+    lastKick = now;
+    if (reason) LDDDiagLog(@"[capture] auto armed (%@)", reason);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{ LDDAutoCapturePerform(layout, 0); });
 }
 
 static void LDDPreferencesChanged(CFNotificationCenterRef center, void *observer,
@@ -1441,6 +1528,7 @@ static BOOL gLDDLoggedLayoutDump = NO;
     %orig;
     LDDRegisterLayout((UIView *)self);
     LDDCaptureKick(@"layout");
+    LDDAutoCaptureKick((UIView *)self, @"layout");
     if (!gLDDLoggedLayoutDump) {
         gLDDLoggedLayoutDump = YES;
         NSMutableArray *lines = [NSMutableArray array];
@@ -1468,6 +1556,7 @@ static BOOL gLDDLoggedLayoutDump = NO;
     %orig;
     LDDRegisterLayout((UIView *)self);
     LDDCaptureKick(@"baselayout");
+    LDDAutoCaptureKick((UIView *)self, @"baselayout");
     @try {
         if (!LDDIsEnabled()) return;
         LDDTheme *t = LDDCurrentTheme();
@@ -1505,6 +1594,7 @@ static BOOL gLDDLoggedLayoutDump = NO;
     %orig;
     LDDDiagLog(@"[hook] UIInputWindowController viewDidAppear, enabled=%d", LDDIsEnabled());
     LDDCaptureKick(@"appear");
+    LDDAutoCaptureKick(nil, @"appear");
     dispatch_async(dispatch_get_main_queue(), ^{
         @try {
             // 记录当前输入法标识：若是 com.tencent.xin.keyboard / com.baidu... 等
@@ -1582,7 +1672,7 @@ static BOOL gLDDLoggedLayoutDump = NO;
         // 1.0.28：这里不再取 currentTheme（那会触发整轮皮肤扫描 + 图片解码）。
         // 启动阶段只读一个开关值，成本几乎为零；皮肤等键盘真出现时再加载。
         BOOL enabled = [LDDThemeManager shared].enabled;
-        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.30", enabled ? 1 : 0);
+        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.31", enabled ? 1 : 0);
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
                                         NULL, LDDPreferencesChanged,
                                         (__bridge CFStringRef)LDDThemeDidChangeNotification,
