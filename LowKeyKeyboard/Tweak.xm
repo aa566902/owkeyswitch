@@ -1200,23 +1200,27 @@ static void LDDShowCaptureSuccessAlert(NSInteger count, NSString *kindLabel, NSS
                          [appearance isEqualToString:@"dark"] ? @"深色" : @"浅色",
                          (long)count];
     dispatch_async(dispatch_get_main_queue(), ^{
-        UIWindow *win = nil;
+        // 键盘进程 / 扩展里没有 UIApplication，这里直接放弃；
+        // 有 App 界面时挑一个真正挂着自己的根视图控制器的窗口来弹，
+        // 不能直接取 isKeyWindow —— 键盘弹出时 key window 常常是键盘所在的
+        // 系统窗口，它的 rootViewController 是 nil。
+        UIViewController *host = nil;
         for (UIWindow *w in LDDAppWindows()) {
-            if (!w.hidden && w.alpha > 0.05 && w.isKeyWindow) { win = w; break; }
+            if (w.hidden || w.alpha <= 0.05) continue;
+            UIViewController *vc = w.rootViewController;
+            if (!vc) continue;
+            while (vc.presentedViewController) vc = vc.presentedViewController;
+            [vc loadViewIfNeeded];
+            if (vc.view.window != w) continue;
+            host = vc;
+            if (w.isKeyWindow) break;
         }
-        if (!win) {
-            for (UIWindow *w in LDDAppWindows()) {
-                if (!w.hidden && w.alpha > 0.05) { win = w; break; }
-            }
-        }
-        UIViewController *vc = win.rootViewController;
-        while (vc.presentedViewController) vc = vc.presentedViewController;
-        if (!vc || vc.view.window != win) return;
+        if (!host) return;
         UIAlertController *ac = [UIAlertController alertControllerWithTitle:title
                                                                   message:message
                                                            preferredStyle:UIAlertControllerStyleAlert];
         [ac addAction:[UIAlertAction actionWithTitle:@"确认" style:UIAlertActionStyleDefault handler:nil]];
-        [vc presentViewController:ac animated:YES completion:nil];
+        [host presentViewController:ac animated:YES completion:nil];
         LDDDiagLog(@"[capture] success alert shown (%ld keys)", (long)count);
     });
 }
