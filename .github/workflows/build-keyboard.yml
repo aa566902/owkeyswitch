@@ -1,0 +1,38 @@
+name: 构建低调键盘 deb
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'LowKeyKeyboard/**'
+      - '.github/workflows/build-keyboard.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - name: 检出仓库
+        uses: actions/checkout@v4
+
+      - name: 缓存 Theos
+        id: theos-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/theos
+          key: theos-${{ runner.os }}-v1
+
+      - name: 构建 deb (arm64 + arm64e / PAC)
+        working-directory: LowKeyKeyboard
+        run: |
+          chmod +x build-macos.sh
+          ./build-macos.sh
+
+      - name: 上传 deb 产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: LowKeyKeyboard-deb
+          path: LowKeyKeyboard/packages/*.deb
+          if-no-files-found: error

@@ -1,0 +1,41 @@
+//
+//  LDDThemeManager.h
+//  低调键盘 (LowKeyKeyboard)
+//
+
+#import <UIKit/UIKit.h>
+#import "LDDTheme.h"
+
+NS_ASSUME_NONNULL_BEGIN
+
+extern NSString *const LDDThemeDidChangeNotification;
+extern NSString *const LDDSwitchStateDidChangeNotification;
+
+@interface LDDThemeManager : NSObject
+
+@property (nonatomic, class, readonly) LDDThemeManager *shared;
+
+/// 总开关
+@property (nonatomic, assign) BOOL enabled;
+
+/// 当前皮肤（enabled 为 NO 时不会被使用）
+@property (nonatomic, strong, readonly, nullable) LDDTheme *currentTheme;
+
+/// 所有可用皮肤（内置 + 已导入），按名称排序
+@property (nonatomic, strong, readonly) NSArray<LDDTheme *> *themes;
+
+/// 皮肤目录（可写）
+@property (nonatomic, copy, readonly) NSString *skinsDirectory;
+
+- (void)reloadThemes;
+- (BOOL)selectThemeWithIdentifier:(NSString *)identifier;
+
+/// 导入 zip（微信 / 百度 / 通用皮肤包），返回新皮肤
+- (nullable LDDTheme *)importThemeFromZip:(NSString *)zipPath error:(NSError **)error;
+
+/// 删除导入的皮肤
+- (BOOL)deleteTheme:(LDDTheme *)theme error:(NSError **)error;
+
+@end
+
+NS_ASSUME_NONNULL_END

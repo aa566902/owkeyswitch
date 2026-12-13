@@ -1,0 +1,36 @@
+{
+  "id": "example.sunset",
+  "name": "落日",
+  "author": "低调",
+  "version": "1.0",
+  "appearance": "light",
+  "keyboard": {
+    "backgroundImage": "assets/bg.png",
+    "background": "#FF8E7A"
+  },
+  "key": {
+    "background": "#FFFFFF",
+    "backgroundImage": "assets/key.png",
+    "text": "#4A2E3F",
+    "secondaryText": "#8C6577",
+    "cornerRadius": 8,
+    "border": "#FFFFFF60",
+    "borderWidth": 0.6,
+    "pressed": "#FFE2D8"
+  },
+  "specialKey": {
+    "background": "#FFD9CC",
+    "text": "#4A2E3F",
+    "cornerRadius": 8
+  },
+  "returnKey": {
+    "background": "#FF6B9D",
+    "text": "#FFFFFF",
+    "cornerRadius": 8
+  },
+  "metrics": {
+    "keyGap": 6,
+    "rowGap": 11,
+    "inset": 3
+  }
+}

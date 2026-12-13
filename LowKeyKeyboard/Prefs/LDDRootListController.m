@@ -1,0 +1,472 @@
+//
+//  LDDRootListController.m
+//  低调键盘 (LowKeyKeyboard) 设置面板
+//
+//  作者：低调
+//
+
+#import <UIKit/UIKit.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import "../Core/LDDThemeManager.h"
+#import "../Core/LDDTheme.h"
+
+#pragma mark - PreferenceLoader 基类声明（运行时由 Preferences 框架提供）
+
+@interface PSListController : UIViewController
+- (id)specifiers;
+- (void)setSpecifiers:(id)specifiers;
+- (void)reloadSpecifiers;
+- (void)setRootController:(id)controller;
+- (void)setParentController:(id)controller;
+- (void)setSpecifier:(id)specifier;
+@end
+
+#pragma mark - 皮肤行
+
+@interface LDDThemeCell : UIControl
+@property (nonatomic, strong) UIImageView *preview;
+@property (nonatomic, strong) UILabel *nameLabel;
+@property (nonatomic, strong) UILabel *authorLabel;
+@property (nonatomic, strong) UIImageView *checkView;
+@property (nonatomic, strong) LDDTheme *theme;
+@property (nonatomic, assign) BOOL selectedTheme;
+- (void)configureWithTheme:(LDDTheme *)theme selected:(BOOL)selected;
+@end
+
+@implementation LDDThemeCell
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        self.backgroundColor = [UIColor secondarySystemBackgroundColor];
+        self.layer.cornerRadius = 14;
+        if (@available(iOS 13.0, *)) self.layer.cornerCurve = kCACornerCurveContinuous;
+
+        _preview = [[UIImageView alloc] init];
+        _preview.translatesAutoresizingMaskIntoConstraints = NO;
+        _preview.contentMode = UIViewContentModeScaleAspectFill;
+        _preview.clipsToBounds = YES;
+        _preview.layer.cornerRadius = 9;
+        _preview.layer.borderWidth = 0.5;
+        _preview.layer.borderColor = [UIColor separatorColor].CGColor;
+        [self addSubview:_preview];
+
+        _nameLabel = [[UILabel alloc] init];
+        _nameLabel.translatesAutoresizingMaskIntoConstraints = NO;
+        _nameLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+        _nameLabel.textColor = [UIColor labelColor];
+        [self addSubview:_nameLabel];
+
+        _authorLabel = [[UILabel alloc] init];
+        _authorLabel.translatesAutoresizingMaskIntoConstraints = NO;
+        _authorLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightRegular];
+        _authorLabel.textColor = [UIColor secondaryLabelColor];
+        [self addSubview:_authorLabel];
+
+        _checkView = [[UIImageView alloc] init];
+        _checkView.translatesAutoresizingMaskIntoConstraints = NO;
+        _checkView.contentMode = UIViewContentModeScaleAspectFit;
+        [self addSubview:_checkView];
+
+        [NSLayoutConstraint activateConstraints:@[
+            [_preview.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:10],
+            [_preview.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
+            [_preview.widthAnchor constraintEqualToConstant:104],
+            [_preview.heightAnchor constraintEqualToConstant:64],
+
+            [_nameLabel.leadingAnchor constraintEqualToAnchor:_preview.trailingAnchor constant:12],
+            [_nameLabel.topAnchor constraintEqualToAnchor:self.topAnchor constant:18],
+            [_nameLabel.trailingAnchor constraintLessThanOrEqualToAnchor:_checkView.leadingAnchor constant:-8],
+
+            [_authorLabel.leadingAnchor constraintEqualToAnchor:_nameLabel.leadingAnchor],
+            [_authorLabel.topAnchor constraintEqualToAnchor:_nameLabel.bottomAnchor constant:5],
+
+            [_checkView.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-14],
+            [_checkView.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
+            [_checkView.widthAnchor constraintEqualToConstant:22],
+            [_checkView.heightAnchor constraintEqualToConstant:22],
+        ]];
+    }
+    return self;
+}
+
+- (void)configureWithTheme:(LDDTheme *)theme selected:(BOOL)selected {
+    self.theme = theme;
+    self.selectedTheme = selected;
+    self.nameLabel.text = theme.name;
+    self.authorLabel.text = [NSString stringWithFormat:@"%@ · v%@%@", theme.author, theme.version, theme.builtin ? @" · 内置" : @""];
+
+    CGSize size = CGSizeMake(208, 128);
+    UIImage *image = [theme previewImageWithSize:size];
+    self.preview.image = image;
+
+    self.checkView.image = [UIImage systemImageNamed:selected ? @"checkmark.circle.fill" : @"circle"];
+    self.checkView.tintColor = selected ? [UIColor systemBlueColor] : [UIColor tertiaryLabelColor];
+    self.layer.borderWidth = selected ? 1.5 : 0;
+    self.layer.borderColor = [UIColor systemBlueColor].CGColor;
+}
+
+- (void)setHighlighted:(BOOL)highlighted {
+    [super setHighlighted:highlighted];
+    [UIView animateWithDuration:0.12 animations:^{
+        self.alpha = highlighted ? 0.65 : 1.0;
+    }];
+}
+
+@end
+
+#pragma mark - 设置控制器
+
+@interface LDDRootListController : PSListController <UIDocumentPickerDelegate, UINavigationControllerDelegate>
+@property (nonatomic, strong) UIScrollView *scrollView;
+@property (nonatomic, strong) UISwitch *masterSwitch;
+@property (nonatomic, strong) UILabel *statusLabel;
+@property (nonatomic, strong) UIView *skinContainer;
+@property (nonatomic, strong) NSMutableArray<LDDThemeCell *> *themeCells;
+@end
+
+@implementation LDDRootListController
+
+- (id)specifiers {
+    return @[];
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"低调键盘";
+    self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
+
+    // PSListController 的 view 在不同系统版本上可能是 UITableView 本身，也可能包含一个 table
+    if ([self.view isKindOfClass:[UITableView class]]) {
+        UITableView *tv = (UITableView *)self.view;
+        tv.scrollEnabled = NO;
+        tv.separatorStyle = UITableViewCellSeparatorStyleNone;
+        tv.backgroundColor = [UIColor systemGroupedBackgroundColor];
+        if (@available(iOS 11.0, *)) {
+            tv.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+        }
+    } else {
+        for (UIView *sub in self.view.subviews) {
+            if ([sub isKindOfClass:[UITableView class]]) sub.hidden = YES;
+        }
+    }
+
+    [self buildInterface];
+    [self reloadUI];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self reloadUI];
+}
+
+#pragma mark - 界面
+
+- (UILabel *)labelWithText:(NSString *)text font:(UIFont *)font color:(UIColor *)color {
+    UILabel *label = [[UILabel alloc] init];
+    label.text = text;
+    label.font = font;
+    label.textColor = color;
+    label.numberOfLines = 0;
+    return label;
+}
+
+- (void)buildInterface {
+    self.scrollView = [[UIScrollView alloc] initWithFrame:CGRectZero];
+    self.scrollView.translatesAutoresizingMaskIntoConstraints = NO;
+    self.scrollView.alwaysBounceVertical = YES;
+    self.scrollView.contentInset = UIEdgeInsetsMake(8, 0, 36, 0);
+    [self.view addSubview:self.scrollView];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [self.scrollView.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor],
+        [self.scrollView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [self.scrollView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [self.scrollView.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+    ]];
+
+    UIStackView *stack = [[UIStackView alloc] init];
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.spacing = 18;
+    [self.scrollView addSubview:stack];
+    [NSLayoutConstraint activateConstraints:@[
+        [stack.topAnchor constraintEqualToAnchor:self.scrollView.topAnchor constant:18],
+        [stack.leadingAnchor constraintEqualToAnchor:self.scrollView.leadingAnchor constant:20],
+        [stack.trailingAnchor constraintEqualToAnchor:self.scrollView.trailingAnchor constant:-20],
+        [stack.bottomAnchor constraintEqualToAnchor:self.scrollView.bottomAnchor constant:-24],
+        [stack.widthAnchor constraintEqualToAnchor:self.scrollView.widthAnchor constant:-40],
+    ]];
+
+    // ── 头部
+    UIView *header = [[UIView alloc] init];
+    UIStackView *headerStack = [[UIStackView alloc] init];
+    headerStack.translatesAutoresizingMaskIntoConstraints = NO;
+    headerStack.axis = UILayoutConstraintAxisVertical;
+    headerStack.spacing = 6;
+    [header addSubview:headerStack];
+    [NSLayoutConstraint activateConstraints:@[
+        [headerStack.topAnchor constraintEqualToAnchor:header.topAnchor constant:6],
+        [headerStack.leadingAnchor constraintEqualToAnchor:header.leadingAnchor],
+        [headerStack.trailingAnchor constraintEqualToAnchor:header.trailingAnchor],
+        [headerStack.bottomAnchor constraintEqualToAnchor:header.bottomAnchor],
+    ]];
+
+    UILabel *title = [self labelWithText:@"低调键盘" font:[UIFont systemFontOfSize:30 weight:UIFontWeightBold] color:[UIColor labelColor]];
+    UILabel *subtitle = [self labelWithText:@"LOW KEY KEYBOARD" font:[UIFont systemFontOfSize:11 weight:UIFontWeightMedium] color:[UIColor tertiaryLabelColor]];
+    subtitle.attributedText = [[NSAttributedString alloc] initWithString:@"LOW KEY KEYBOARD"
+        attributes:@{NSFontAttributeName:[UIFont systemFontOfSize:11 weight:UIFontWeightSemibold],
+                     NSForegroundColorAttributeName:[UIColor tertiaryLabelColor],
+                     NSKernAttributeName:@2.4}];
+    UILabel *author = [self labelWithText:@"作者 · 低调    适配 iOS 16.0 – 17.x" font:[UIFont systemFontOfSize:12.5 weight:UIFontWeightRegular] color:[UIColor secondaryLabelColor]];
+    [headerStack addArrangedSubview:title];
+    [headerStack addArrangedSubview:subtitle];
+    [headerStack addArrangedSubview:author];
+    [headerStack setCustomSpacing:2 afterView:title];
+    [headerStack setCustomSpacing:10 afterView:subtitle];
+    [stack addArrangedSubview:header];
+
+    // ── 总开关卡片
+    UIView *switchCard = [[UIView alloc] init];
+    switchCard.backgroundColor = [UIColor secondarySystemBackgroundColor];
+    switchCard.layer.cornerRadius = 16;
+    if (@available(iOS 13.0, *)) switchCard.layer.cornerCurve = kCACornerCurveContinuous;
+
+    UILabel *switchTitle = [self labelWithText:@"启用键盘皮肤" font:[UIFont systemFontOfSize:16 weight:UIFontWeightSemibold] color:[UIColor labelColor]];
+    switchTitle.translatesAutoresizingMaskIntoConstraints = NO;
+    UILabel *switchDesc = [self labelWithText:@"关闭后立即恢复系统原生键盘外观" font:[UIFont systemFontOfSize:12 weight:UIFontWeightRegular] color:[UIColor secondaryLabelColor]];
+    switchDesc.translatesAutoresizingMaskIntoConstraints = NO;
+    switchDesc.numberOfLines = 1;
+    switchDesc.adjustsFontSizeToFitWidth = YES;
+    switchDesc.minimumScaleFactor = 0.85;
+
+    self.masterSwitch = [[UISwitch alloc] init];
+    self.masterSwitch.translatesAutoresizingMaskIntoConstraints = NO;
+    self.masterSwitch.onTintColor = [UIColor systemBlueColor];
+    [self.masterSwitch addTarget:self action:@selector(masterSwitchChanged:) forControlEvents:UIControlEventValueChanged];
+
+    [switchCard addSubview:switchTitle];
+    [switchCard addSubview:switchDesc];
+    [switchCard addSubview:self.masterSwitch];
+    [NSLayoutConstraint activateConstraints:@[
+        [switchTitle.leadingAnchor constraintEqualToAnchor:switchCard.leadingAnchor constant:16],
+        [switchTitle.topAnchor constraintEqualToAnchor:switchCard.topAnchor constant:15],
+        [switchTitle.trailingAnchor constraintLessThanOrEqualToAnchor:self.masterSwitch.leadingAnchor constant:-10],
+
+        [switchDesc.leadingAnchor constraintEqualToAnchor:switchTitle.leadingAnchor],
+        [switchDesc.topAnchor constraintEqualToAnchor:switchTitle.bottomAnchor constant:4],
+        [switchDesc.trailingAnchor constraintLessThanOrEqualToAnchor:self.masterSwitch.leadingAnchor constant:-10],
+        [switchDesc.bottomAnchor constraintEqualToAnchor:switchCard.bottomAnchor constant:-15],
+
+        [self.masterSwitch.trailingAnchor constraintEqualToAnchor:switchCard.trailingAnchor constant:-16],
+        [self.masterSwitch.centerYAnchor constraintEqualToAnchor:switchCard.centerYAnchor],
+    ]];
+    [stack addArrangedSubview:switchCard];
+
+    // ── 皮肤标题行
+    UIView *sectionHeader = [[UIView alloc] init];
+    UILabel *sectionTitle = [self labelWithText:@"皮肤" font:[UIFont systemFontOfSize:19 weight:UIFontWeightBold] color:[UIColor labelColor]];
+    sectionTitle.translatesAutoresizingMaskIntoConstraints = NO;
+    self.statusLabel = [self labelWithText:@"" font:[UIFont systemFontOfSize:12 weight:UIFontWeightRegular] color:[UIColor secondaryLabelColor]];
+    self.statusLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    self.statusLabel.textAlignment = NSTextAlignmentRight;
+    [sectionHeader addSubview:sectionTitle];
+    [sectionHeader addSubview:self.statusLabel];
+    [NSLayoutConstraint activateConstraints:@[
+        [sectionTitle.leadingAnchor constraintEqualToAnchor:sectionHeader.leadingAnchor constant:2],
+        [sectionTitle.topAnchor constraintEqualToAnchor:sectionHeader.topAnchor],
+        [sectionTitle.bottomAnchor constraintEqualToAnchor:sectionHeader.bottomAnchor],
+        [self.statusLabel.trailingAnchor constraintEqualToAnchor:sectionHeader.trailingAnchor constant:-2],
+        [self.statusLabel.centerYAnchor constraintEqualToAnchor:sectionTitle.centerYAnchor],
+        [self.statusLabel.leadingAnchor constraintGreaterThanOrEqualToAnchor:sectionTitle.trailingAnchor constant:8],
+    ]];
+    [stack addArrangedSubview:sectionHeader];
+
+    // ── 皮肤列表容器
+    self.skinContainer = [[UIView alloc] init];
+    UIStackView *skinStack = [[UIStackView alloc] init];
+    skinStack.translatesAutoresizingMaskIntoConstraints = NO;
+    skinStack.axis = UILayoutConstraintAxisVertical;
+    skinStack.spacing = 10;
+    skinStack.tag = 9001;
+    [self.skinContainer addSubview:skinStack];
+    [NSLayoutConstraint activateConstraints:@[
+        [skinStack.topAnchor constraintEqualToAnchor:self.skinContainer.topAnchor],
+        [skinStack.leadingAnchor constraintEqualToAnchor:self.skinContainer.leadingAnchor],
+        [skinStack.trailingAnchor constraintEqualToAnchor:self.skinContainer.trailingAnchor],
+        [skinStack.bottomAnchor constraintEqualToAnchor:self.skinContainer.bottomAnchor],
+    ]];
+    [stack addArrangedSubview:self.skinContainer];
+
+    // ── 导入按钮
+    UIButton *importButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    importButton.translatesAutoresizingMaskIntoConstraints = NO;
+    importButton.backgroundColor = [UIColor secondarySystemBackgroundColor];
+    importButton.layer.cornerRadius = 16;
+    if (@available(iOS 13.0, *)) importButton.layer.cornerCurve = kCACornerCurveContinuous;
+    importButton.layer.borderWidth = 1;
+    importButton.layer.borderColor = [[UIColor systemBlueColor] colorWithAlphaComponent:0.25].CGColor;
+
+    UIImageView *plus = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"square.and.arrow.down"]];
+    plus.translatesAutoresizingMaskIntoConstraints = NO;
+    plus.tintColor = [UIColor systemBlueColor];
+    plus.contentMode = UIViewContentModeScaleAspectFit;
+    [importButton addSubview:plus];
+
+    UILabel *importTitle = [self labelWithText:@"导入 ZIP 素材" font:[UIFont systemFontOfSize:15.5 weight:UIFontWeightSemibold] color:[UIColor labelColor]];
+    importTitle.translatesAutoresizingMaskIntoConstraints = NO;
+    UILabel *importDesc = [self labelWithText:@"支持原生键盘 / 微信输入法 / 百度输入法皮肤包" font:[UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular] color:[UIColor secondaryLabelColor]];
+    importDesc.translatesAutoresizingMaskIntoConstraints = NO;
+    importDesc.adjustsFontSizeToFitWidth = YES;
+    importDesc.minimumScaleFactor = 0.8;
+    [importButton addSubview:importTitle];
+    [importButton addSubview:importDesc];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [importButton.heightAnchor constraintEqualToConstant:66],
+        [plus.leadingAnchor constraintEqualToAnchor:importButton.leadingAnchor constant:18],
+        [plus.centerYAnchor constraintEqualToAnchor:importButton.centerYAnchor],
+        [plus.widthAnchor constraintEqualToConstant:22],
+        [plus.heightAnchor constraintEqualToConstant:22],
+
+        [importTitle.leadingAnchor constraintEqualToAnchor:plus.trailingAnchor constant:12],
+        [importTitle.topAnchor constraintEqualToAnchor:importButton.topAnchor constant:15],
+        [importTitle.trailingAnchor constraintEqualToAnchor:importButton.trailingAnchor constant:-16],
+
+        [importDesc.leadingAnchor constraintEqualToAnchor:importTitle.leadingAnchor],
+        [importDesc.topAnchor constraintEqualToAnchor:importTitle.bottomAnchor constant:3],
+        [importDesc.trailingAnchor constraintEqualToAnchor:importButton.trailingAnchor constant:-16],
+    ]];
+    [importButton addTarget:self action:@selector(importTapped) forControlEvents:UIControlEventTouchUpInside];
+    [stack addArrangedSubview:importButton];
+
+    // ── 底部说明
+    UILabel *footer = [self labelWithText:@"皮肤仅重绘键盘外观，不读取任何输入内容。\n导入的素材保存在 /var/mobile/Library/LowKeyKeyboard"
+                                    font:[UIFont systemFontOfSize:11 weight:UIFontWeightRegular]
+                                   color:[UIColor tertiaryLabelColor]];
+    footer.textAlignment = NSTextAlignmentCenter;
+    [stack addArrangedSubview:footer];
+}
+
+#pragma mark - 数据刷新
+
+- (void)reloadUI {
+    LDDThemeManager *manager = [LDDThemeManager shared];
+    [manager reloadThemes];
+
+    self.masterSwitch.on = manager.enabled;
+
+    UIStackView *skinStack = [self.skinContainer viewWithTag:9001];
+    for (UIView *v in [skinStack.arrangedSubviews copy]) {
+        [skinStack removeArrangedSubview:v];
+        [v removeFromSuperview];
+    }
+    self.themeCells = [NSMutableArray array];
+
+    LDDTheme *current = manager.currentTheme;
+    for (LDDTheme *theme in manager.themes) {
+        LDDThemeCell *cell = [[LDDThemeCell alloc] initWithFrame:CGRectZero];
+        cell.translatesAutoresizingMaskIntoConstraints = NO;
+        [cell configureWithTheme:theme selected:[theme.identifier isEqualToString:current.identifier]];
+        [cell.heightAnchor constraintEqualToConstant:84].active = YES;
+        [cell addTarget:self action:@selector(themeCellTapped:) forControlEvents:UIControlEventTouchUpInside];
+
+        UILongPressGestureRecognizer *longPress = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(themeCellLongPressed:)];
+        [cell addGestureRecognizer:longPress];
+
+        [skinStack addArrangedSubview:cell];
+        [self.themeCells addObject:cell];
+    }
+
+    self.statusLabel.text = [NSString stringWithFormat:@"%lu 套 · 当前 %@", (unsigned long)manager.themes.count, current.name ?: @"—"];
+    self.statusLabel.alpha = manager.enabled ? 1.0 : 0.45;
+    self.skinContainer.alpha = manager.enabled ? 1.0 : 0.45;
+    self.skinContainer.userInteractionEnabled = manager.enabled ? YES : NO;
+}
+
+#pragma mark - 动作
+
+- (void)masterSwitchChanged:(UISwitch *)sender {
+    [LDDThemeManager shared].enabled = sender.isOn;
+    [UIView animateWithDuration:0.2 animations:^{
+        self.skinContainer.alpha = sender.isOn ? 1.0 : 0.45;
+        self.statusLabel.alpha = sender.isOn ? 1.0 : 0.45;
+    }];
+    self.skinContainer.userInteractionEnabled = sender.isOn;
+
+    UIImpactFeedbackGenerator *feedback = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+    [feedback impactOccurred];
+}
+
+- (void)themeCellTapped:(LDDThemeCell *)cell {
+    if (!cell.theme) return;
+    [[LDDThemeManager shared] selectThemeWithIdentifier:cell.theme.identifier];
+    [self reloadUI];
+    UIImpactFeedbackGenerator *feedback = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+    [feedback impactOccurred];
+}
+
+- (void)themeCellLongPressed:(UILongPressGestureRecognizer *)gesture {
+    if (gesture.state != UIGestureRecognizerStateBegan) return;
+    LDDThemeCell *cell = (LDDThemeCell *)gesture.view;
+    if (!cell.theme || cell.theme.builtin) return;
+
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:cell.theme.name
+                                                                   message:@"删除这套导入的皮肤？"
+                                                            preferredStyle:UIAlertControllerStyleActionSheet];
+    [alert addAction:[UIAlertAction actionWithTitle:@"删除" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+        [[LDDThemeManager shared] deleteTheme:cell.theme error:NULL];
+        [self reloadUI];
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    alert.popoverPresentationController.sourceView = cell;
+    alert.popoverPresentationController.sourceRect = cell.bounds;
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)importTapped {
+    UIDocumentPickerViewController *picker;
+    if (@available(iOS 14.0, *)) {
+        UTType *zipType = [UTType typeWithIdentifier:@"public.zip-archive"];
+        picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[zipType ?: UTTypeData]
+                                                                           asCopy:YES];
+    } else {
+        picker = [[UIDocumentPickerViewController alloc] initWithDocumentTypes:@[@"public.zip-archive"]
+                                                                        inMode:UIDocumentPickerModeImport];
+    }
+    picker.delegate = self;
+    picker.allowsMultipleSelection = NO;
+    [self presentViewController:picker animated:YES completion:nil];
+}
+
+#pragma mark - UIDocumentPickerDelegate
+
+- (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+    NSURL *url = urls.firstObject;
+    if (!url) return;
+
+    BOOL scoped = [url startAccessingSecurityScopedResource];
+    NSError *error = nil;
+    LDDTheme *theme = [[LDDThemeManager shared] importThemeFromZip:url.path error:&error];
+    if (scoped) [url stopAccessingSecurityScopedResource];
+
+    if (theme) {
+        [self reloadUI];
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"导入成功"
+                                                                       message:[NSString stringWithFormat:@"已应用「%@」，回到键盘即可看到效果。", theme.name]
+                                                                preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+        [self presentViewController:alert animated:YES completion:nil];
+    } else {
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"导入失败"
+                                                                       message:error.localizedDescription ?: @"无法读取这个皮肤包"
+                                                                preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"知道了" style:UIAlertActionStyleDefault handler:nil]];
+        [self presentViewController:alert animated:YES completion:nil];
+    }
+}
+
+- (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)controller {
+    // 用户取消，无需处理
+}
+
+@end

@@ -1,0 +1,356 @@
+//
+//  LDDThemeManager.m
+//  低调键盘 (LowKeyKeyboard)
+//
+
+#import "LDDThemeManager.h"
+#import "LDDZipArchive.h"
+
+NSString *const LDDThemeDidChangeNotification   = @"com.lowkey.keyboard/themeChanged";
+NSString *const LDDSwitchStateDidChangeNotification = @"com.lowkey.keyboard/stateChanged";
+
+static NSString *const kLDDDomain = @"com.lowkey.keyboard";
+static NSString *const kLDDEnabledKey = @"enabled";
+static NSString *const kLDDSelectedKey = @"selectedSkin";
+
+#pragma mark - 跨进程偏好读写
+
+static id LDDPreferencesCopy(NSString *key) {
+    CFStringRef k = (__bridge CFStringRef)key;
+    CFStringRef app = (__bridge CFStringRef)kLDDDomain;
+    CFPreferencesAppSynchronize(app);
+    id value = CFBridgingRelease(CFPreferencesCopyAppValue(k, app));
+    return value;
+}
+
+static void LDDPreferencesSet(NSString *key, id value) {
+    CFStringRef k = (__bridge CFStringRef)key;
+    CFStringRef app = (__bridge CFStringRef)kLDDDomain;
+    CFPreferencesSetAppValue(k, (__bridge CFPropertyListRef)value, app);
+    CFPreferencesAppSynchronize(app);
+}
+
+static void LDDPostDarwinNotification(NSString *name) {
+    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                         (__bridge CFStringRef)name, NULL, NULL, true);
+}
+
+#pragma mark - 皮肤包适配（微信 / 百度 / 通用）
+
+@interface LDDThemeAdapter : NSObject
++ (nullable NSDictionary *)skinDictionaryForDirectory:(NSString *)dir suggestedName:(NSString *)name;
+@end
+
+@implementation LDDThemeAdapter
+
+static NSArray<NSString *> *LDDAllFiles(NSString *root) {
+    NSMutableArray *result = [NSMutableArray array];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSDirectoryEnumerator *en = [fm enumeratorAtPath:root];
+    for (NSString *rel in en) {
+        BOOL dir = NO;
+        NSString *full = [root stringByAppendingPathComponent:rel];
+        [fm fileExistsAtPath:full isDirectory:&dir];
+        if (!dir) [result addObject:rel];
+    }
+    return result;
+}
+
+/// 从任意文本配置中提取“键 -> 颜色”的候选
+static void LDDCollectColors(NSString *text, NSMutableDictionary *out) {
+    if (text.length == 0) return;
+    NSRegularExpression *regex = [NSRegularExpression regularExpressionWithPattern:
+        @"[\"']?([A-Za-z0-9_\\-\\.]{2,32})[\"']?\\s*[:=]\\s*[\"']?(#[0-9a-fA-F]{6,8})" options:0 error:NULL];
+    [regex enumerateMatchesInString:text options:0 range:NSMakeRange(0, text.length)
+                         usingBlock:^(NSTextCheckingResult *m, NSMatchingFlags flags, BOOL *stop) {
+        if (m.numberOfRanges < 3) return;
+        NSString *key = [[text substringWithRange:[m rangeAtIndex:1]] lowercaseString];
+        NSString *value = [text substringWithRange:[m rangeAtIndex:2]];
+        if (key.length && value.length) out[key] = value;
+    }];
+}
+
+static NSString *LDDMatchColor(NSDictionary *colors, NSArray<NSString *> *keywords) {
+    for (NSString *kw in keywords) {
+        for (NSString *key in colors) {
+            if ([key containsString:kw]) return colors[key];
+        }
+    }
+    return nil;
+}
+
+static NSString *LDDMatchImage(NSArray<NSString *> *files, NSArray<NSString *> *keywords, NSArray<NSString *> *exclude) {
+    for (NSString *file in files) {
+        NSString *lower = file.lastPathComponent.lowercaseString;
+        if (!([lower hasSuffix:@".png"] || [lower hasSuffix:@".jpg"] || [lower hasSuffix:@".jpeg"])) continue;
+        BOOL blocked = NO;
+        for (NSString *ex in exclude) {
+            if ([lower containsString:ex]) { blocked = YES; break; }
+        }
+        if (blocked) continue;
+        for (NSString *kw in keywords) {
+            if ([lower containsString:kw]) return file;
+        }
+    }
+    return nil;
+}
+
++ (nullable NSDictionary *)skinDictionaryForDirectory:(NSString *)dir suggestedName:(NSString *)name {
+    NSArray<NSString *> *files = LDDAllFiles(dir);
+    if (files.count == 0) return nil;
+
+    // 1) 优先看有没有我们自己的 skin.json
+    for (NSString *rel in files) {
+        if ([rel.lastPathComponent isEqualToString:@"skin.json"]) {
+            NSData *d = [NSData dataWithContentsOfFile:[dir stringByAppendingPathComponent:rel]];
+            id obj = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:NULL] : nil;
+            if ([obj isKindOfClass:[NSDictionary class]] && obj[@"key"]) return obj;
+        }
+    }
+
+    // 2) 收集文本配置里的颜色
+    NSMutableDictionary *colors = [NSMutableDictionary dictionary];
+    for (NSString *rel in files) {
+        NSString *ext = rel.pathExtension.lowercaseString;
+        if (!([ext isEqualToString:@"json"] || [ext isEqualToString:@"plist"] ||
+              [ext isEqualToString:@"xml"] || [ext isEqualToString:@"ini"] ||
+              [ext isEqualToString:@"txt"] || [ext isEqualToString:@"cfg"])) continue;
+        NSString *full = [dir stringByAppendingPathComponent:rel];
+        NSData *d = [NSData dataWithContentsOfFile:full];
+        if (d.length > 2 * 1024 * 1024) continue;
+        NSString *text = [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
+        if (!text) text = [[NSString alloc] initWithData:d encoding:NSISOLatin1StringEncoding];
+        LDDCollectColors(text, colors);
+    }
+
+    // 3) 图片槽位映射
+    NSString *keyboardBG = LDDMatchImage(files, @[@"keyboard_bg", @"keyboard-bg", @"bg_keyboard", @"background", @"bg"], @[@"key_", @"btn"]);
+    NSString *keyBG      = LDDMatchImage(files, @[@"key_bg", @"key-bg", @"btn_bg", @"button", @"key"], @[@"keyboard", @"return", @"space", @"shift", @"delete"]);
+    NSString *returnBG   = LDDMatchImage(files, @[@"return", @"enter", @"send"], @[]);
+    NSString *spaceBG    = LDDMatchImage(files, @[@"space"], @[]);
+
+    NSString *bgColor = LDDMatchColor(colors, @[@"keyboardbackground", @"background", @"bgcolor", @"bg"]);
+    NSString *keyColor = LDDMatchColor(colors, @[@"keybackground", @"keybg", @"buttonbackground", @"key"]);
+    NSString *textColor = LDDMatchColor(colors, @[@"keytext", @"textcolor", @"fontcolor", @"text"]);
+    NSString *returnColor = LDDMatchColor(colors, @[@"return", @"enter", @"send"]);
+
+    // 一个图片都没有、也没有颜色，则认为不是皮肤包
+    if (!keyboardBG && !keyBG && !bgColor && !keyColor) return nil;
+
+    NSMutableDictionary *key = [NSMutableDictionary dictionary];
+    if (keyColor) key[@"background"] = keyColor;
+    if (textColor) key[@"text"] = textColor;
+    if (keyBG) key[@"backgroundImage"] = [@"assets/" stringByAppendingString:keyBG.lastPathComponent];
+    key[@"cornerRadius"] = @6;
+
+    NSMutableDictionary *skin = [NSMutableDictionary dictionary];
+    skin[@"id"] = [NSString stringWithFormat:@"imported.%@", [[NSUUID UUID] UUIDString]];
+    skin[@"name"] = name.length ? name : @"导入皮肤";
+    skin[@"author"] = @"导入";
+    skin[@"version"] = @"1.0";
+    skin[@"appearance"] = @"light";
+    skin[@"key"] = key;
+
+    NSMutableDictionary *keyboard = [NSMutableDictionary dictionary];
+    if (bgColor) keyboard[@"background"] = bgColor;
+    if (keyboardBG) keyboard[@"backgroundImage"] = [@"assets/" stringByAppendingString:keyboardBG.lastPathComponent];
+    if (keyboard.count) skin[@"keyboard"] = keyboard;
+
+    NSMutableDictionary *special = [NSMutableDictionary dictionary];
+    if (keyColor) special[@"background"] = keyColor;
+    if (textColor) special[@"text"] = textColor;
+    if (spaceBG) special[@"backgroundImage"] = [@"assets/" stringByAppendingString:spaceBG.lastPathComponent];
+    if (special.count) skin[@"specialKey"] = special;
+
+    NSMutableDictionary *ret = [NSMutableDictionary dictionary];
+    if (returnColor) ret[@"background"] = returnColor;
+    if (returnBG) ret[@"backgroundImage"] = [@"assets/" stringByAppendingString:returnBG.lastPathComponent];
+    ret[@"text"] = @"#FFFFFF";
+    skin[@"returnKey"] = ret;
+
+    return skin;
+}
+
+@end
+
+#pragma mark - LDDThemeManager
+
+@interface LDDThemeManager ()
+@property (nonatomic, strong) NSMutableArray<LDDTheme *> *mutableThemes;
+@property (nonatomic, copy) NSString *rootDirectory;
+@end
+
+@implementation LDDThemeManager
+
++ (LDDThemeManager *)shared {
+    static LDDThemeManager *instance;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        instance = [LDDThemeManager new];
+        [instance reloadThemes];
+    });
+    return instance;
+}
+
+- (instancetype)init {
+    if ((self = [super init])) {
+        _rootDirectory = @"/var/mobile/Library/LowKeyKeyboard";
+        _mutableThemes = [NSMutableArray array];
+    }
+    return self;
+}
+
+- (NSString *)skinsDirectory {
+    return [self.rootDirectory stringByAppendingPathComponent:@"Skins"];
+}
+
+- (BOOL)enabled {
+    id v = LDDPreferencesCopy(kLDDEnabledKey);
+    if ([v respondsToSelector:@selector(boolValue)]) return [v boolValue];
+    return YES; // 默认开启
+}
+
+- (void)setEnabled:(BOOL)enabled {
+    LDDPreferencesSet(kLDDEnabledKey, @(enabled));
+    LDDPostDarwinNotification(LDDSwitchStateDidChangeNotification);
+    LDDPostDarwinNotification(LDDThemeDidChangeNotification);
+}
+
+- (void)ensureDirectories {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    [fm createDirectoryAtPath:self.rootDirectory withIntermediateDirectories:YES attributes:nil error:NULL];
+    [fm createDirectoryAtPath:self.skinsDirectory withIntermediateDirectories:YES attributes:nil error:NULL];
+}
+
+- (void)reloadThemes {
+    [self ensureDirectories];
+    NSMutableArray *list = [NSMutableArray arrayWithArray:[LDDTheme builtinThemes]];
+
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSArray<NSString *> *dirs = [fm contentsOfDirectoryAtPath:self.skinsDirectory error:NULL];
+    for (NSString *dir in dirs) {
+        NSString *full = [self.skinsDirectory stringByAppendingPathComponent:dir];
+        BOOL isDir = NO;
+        if (![fm fileExistsAtPath:full isDirectory:&isDir] || !isDir) continue;
+        LDDTheme *theme = [LDDTheme themeAtPath:full];
+        if (theme) [list addObject:theme];
+    }
+
+    [list sortUsingComparator:^NSComparisonResult(LDDTheme *a, LDDTheme *b) {
+        if (a.builtin != b.builtin) return a.builtin ? NSOrderedAscending : NSOrderedDescending;
+        return [a.name localizedCompare:b.name];
+    }];
+    self.mutableThemes = list;
+}
+
+- (NSArray<LDDTheme *> *)themes {
+    if (self.mutableThemes.count == 0) [self reloadThemes];
+    return [self.mutableThemes copy];
+}
+
+- (nullable LDDTheme *)currentTheme {
+    NSString *selected = LDDPreferencesCopy(kLDDSelectedKey);
+    if (![selected isKindOfClass:[NSString class]] || selected.length == 0) {
+        return self.themes.firstObject;
+    }
+    for (LDDTheme *theme in self.themes) {
+        if ([theme.identifier isEqualToString:selected]) return theme;
+    }
+    return self.themes.firstObject;
+}
+
+- (BOOL)selectThemeWithIdentifier:(NSString *)identifier {
+    if (![identifier isKindOfClass:[NSString class]] || identifier.length == 0) return NO;
+    LDDPreferencesSet(kLDDSelectedKey, identifier);
+    LDDPostDarwinNotification(LDDThemeDidChangeNotification);
+    return YES;
+}
+
+- (nullable LDDTheme *)importThemeFromZip:(NSString *)zipPath error:(NSError **)error {
+    [self ensureDirectories];
+    NSFileManager *fm = [NSFileManager defaultManager];
+
+    NSString *temp = [NSTemporaryDirectory() stringByAppendingPathComponent:
+                      [NSString stringWithFormat:@"lowkey-import-%@", [[NSUUID UUID] UUIDString]]];
+    if (![LDDZipArchive extractArchiveAtPath:zipPath toPath:temp error:error]) return nil;
+
+    // 若 zip 里只有一层目录，向下钻取
+    NSString *skinRoot = temp;
+    for (NSInteger depth = 0; depth < 3; depth++) {
+        NSArray *items = [fm contentsOfDirectoryAtPath:skinRoot error:NULL];
+        NSMutableArray *visible = [NSMutableArray array];
+        for (NSString *item in items) {
+            if ([item hasPrefix:@"."] || [item isEqualToString:@"__MACOSX"]) continue;
+            [visible addObject:item];
+        }
+        if (visible.count == 1) {
+            NSString *only = [skinRoot stringByAppendingPathComponent:visible.firstObject];
+            BOOL isDir = NO;
+            if ([fm fileExistsAtPath:only isDirectory:&isDir] && isDir) {
+                skinRoot = only;
+                continue;
+            }
+        }
+        break;
+    }
+
+    NSString *displayName = zipPath.lastPathComponent.stringByDeletingPathExtension;
+
+    NSDictionary *skinDict = [LDDThemeAdapter skinDictionaryForDirectory:skinRoot suggestedName:displayName];
+    if (!skinDict) {
+        [fm removeItemAtPath:temp error:NULL];
+        if (error) {
+            *error = [NSError errorWithDomain:@"com.lowkey.keyboard" code:10 userInfo:@{
+                NSLocalizedDescriptionKey: @"这个 ZIP 里没有找到可用的皮肤配置或素材"
+            }];
+        }
+        return nil;
+    }
+
+    NSString *identifier = [NSString stringWithFormat:@"imported-%@", [[NSUUID UUID] UUIDString]];
+    NSMutableDictionary *finalDict = [skinDict mutableCopy];
+    finalDict[@"id"] = identifier;
+    if (![finalDict[@"name"] isKindOfClass:[NSString class]] || [finalDict[@"name"] length] == 0) {
+        finalDict[@"name"] = displayName;
+    }
+
+    NSData *json = [NSJSONSerialization dataWithJSONObject:finalDict options:NSJSONWritingPrettyPrinted error:NULL];
+    [json writeToFile:[skinRoot stringByAppendingPathComponent:@"skin.json"] atomically:YES];
+
+    NSString *destination = [self.skinsDirectory stringByAppendingPathComponent:identifier];
+    [fm removeItemAtPath:destination error:NULL];
+    NSError *moveError = nil;
+    if (![fm moveItemAtPath:skinRoot toPath:destination error:&moveError]) {
+        [fm removeItemAtPath:temp error:NULL];
+        if (error) *error = moveError;
+        return nil;
+    }
+    [fm removeItemAtPath:temp error:NULL];
+
+    [self reloadThemes];
+    LDDTheme *theme = [LDDTheme themeAtPath:destination];
+    if (theme) [self selectThemeWithIdentifier:theme.identifier];
+    return theme;
+}
+
+- (BOOL)deleteTheme:(LDDTheme *)theme error:(NSError **)error {
+    if (!theme || theme.builtin || theme.path.length == 0) {
+        if (error) {
+            *error = [NSError errorWithDomain:@"com.lowkey.keyboard" code:11 userInfo:@{
+                NSLocalizedDescriptionKey: @"内置皮肤不能删除"
+            }];
+        }
+        return NO;
+    }
+    BOOL ok = [[NSFileManager defaultManager] removeItemAtPath:theme.path error:error];
+    if (ok) {
+        if ([[self currentTheme].identifier isEqualToString:theme.identifier]) {
+            LDDPreferencesSet(kLDDSelectedKey, self.themes.firstObject.identifier ?: @"");
+        }
+        [self reloadThemes];
+        LDDPostDarwinNotification(LDDThemeDidChangeNotification);
+    }
+    return ok;
+}
+
+@end
