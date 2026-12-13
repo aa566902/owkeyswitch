@@ -1626,6 +1626,8 @@ static NSMutableArray<NSDictionary *> *LDDCropItems(NSArray<NSDictionary *> *ite
 /// 抓完在本进程提示一次。面板自己有刷新逻辑，不重复弹。
 static __weak UIAlertController *gLDDCaptureAlert = nil;
 
+static UIWindow *gLDDCardWindow = nil;
+
 /// 找一个能挂 alert 的根视图控制器。
 /// 不能直接取 isKeyWindow —— 键盘弹出时 key window 往往是键盘所在的系统窗口，
 /// 它的 rootViewController 是 nil。要挑真正挂着自己 view 的那个窗口。
@@ -1633,6 +1635,7 @@ static UIViewController *LDDAlertHostViewController(void) {
     UIViewController *fallback = nil;
     for (UIWindow *w in LDDAppWindows()) {
         if (w.hidden || w.alpha <= 0.05) continue;
+        if (w == gLDDCardWindow) continue;          // 卡片窗口不挂系统 alert
         UIViewController *vc = w.rootViewController;
         if (!vc) continue;
         while (vc.presentedViewController) vc = vc.presentedViewController;
@@ -1644,7 +1647,12 @@ static UIViewController *LDDAlertHostViewController(void) {
     return fallback;
 }
 
+static BOOL LDDCardVisible(void);
+
 static void LDDShowCaptureSuccessAlert(NSInteger count, NSString *kindLabel, NSString *appearance) {
+    // 卡片模式下由卡片自己展示 100% 进度，别再弹系统 alert
+    // （alert 会 resign 第一响应者，键盘当场收起来）
+    if (LDDCardVisible()) return;
     NSString *bundle = [NSBundle mainBundle].bundleIdentifier ?: @"";
     if ([bundle containsString:@"Preferences"]) return;
     NSString *title = @"已抓取成功";
@@ -1678,6 +1686,338 @@ static void LDDShowCaptureSuccessAlert(NSInteger count, NSString *kindLabel, NSS
         gLDDCaptureAlert = ac;
         LDDDiagLog(@"[capture] success alert shown (%ld keys)", (long)count);
     });
+}
+
+#pragma mark - 键盘上方的小卡片（询问 / 进度 / 完成）
+
+/// 这里不用 UIAlertController：只要 present 一个 alert，输入框就会 resign 第一
+/// 响应者，键盘当场收起来。用户点「是」的时候键盘已经不在屏幕上，抓到的只能是
+/// 空白或上一个页面的残影 —— 日志里「user confirmed」后面什么都没有就是这个原因。
+///
+/// 改用独立 UIWindow 画一张卡片：不做 makeKey、不碰第一响应者，键盘一直留在原处。
+/// 窗口空白处的 hitTest 返回 nil，触摸照常落到下面的键盘 / App 上。
+
+static UIView *gLDDCardView = nil;
+static NSTimer *gLDDCardTimer = nil;
+static NSInteger gLDDCardTick = 0;
+
+/// 用户点了「是」，这一次抓取要绕过「本次弹出已抓过」的去重。
+static BOOL gLDDForceCaptureOnce = NO;
+/// 抓到 / 放弃时回调一次（只对「点了是」的这次生效）。
+typedef void (^LDDCaptureDoneBlock)(BOOL ok, NSInteger count);
+static LDDCaptureDoneBlock gLDDCaptureDoneBlock = nil;
+
+static void LDDNotifyCaptureDone(BOOL ok, NSInteger count) {
+    LDDCaptureDoneBlock b = gLDDCaptureDoneBlock;
+    gLDDCaptureDoneBlock = nil;
+    if (b) b(ok, count);
+}
+
+static BOOL LDDCardVisible(void) {
+    return gLDDCardWindow != nil && !gLDDCardWindow.hidden;
+}
+
+@interface LDDOverlayWindow : UIWindow
+@end
+
+@implementation LDDOverlayWindow
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *v = [super hitTest:point withEvent:event];
+    if (v == self) return nil;
+    if (v == self.rootViewController.view) return nil;   // 卡片以外的地方全部穿透
+    return v;
+}
+@end
+
+@interface LDDCaptureCard : UIView
+@property (nonatomic, strong) UILabel *titleLabel;
+@property (nonatomic, strong) UILabel *detailLabel;
+@property (nonatomic, strong) UILabel *percentLabel;
+@property (nonatomic, strong) UIProgressView *progressView;
+@property (nonatomic, strong) UIStackView *askRow;
+@property (nonatomic, strong) UIButton *doneButton;
+@property (nonatomic, copy) void (^onYes)(void);
+@property (nonatomic, copy) void (^onNo)(void);
+@property (nonatomic, copy) void (^onDone)(void);
+- (instancetype)initWithWidth:(CGFloat)width;
+- (void)showAskDetail:(NSString *)detail;
+- (void)showProgressDetail:(NSString *)detail;
+- (void)updateProgress:(CGFloat)value detail:(NSString *)detail;
+- (void)showSuccessDetail:(NSString *)detail;
+- (void)showFailureDetail:(NSString *)detail;
+@end
+
+@implementation LDDCaptureCard {
+    UIStackView *_stack;
+    UIColor *_fill;
+    UIColor *_label;
+    UIColor *_sub;
+}
+
+- (instancetype)initWithWidth:(CGFloat)width {
+    if ((self = [super initWithFrame:CGRectMake(0, 0, width, 10)])) {
+        _fill = [UIColor secondarySystemBackgroundColor];
+        _label = [UIColor labelColor];
+        _sub = [UIColor secondaryLabelColor];
+
+        self.backgroundColor = _fill;
+        self.layer.cornerRadius = 18;
+        self.layer.cornerCurve = kCACornerCurveContinuous;
+        self.layer.shadowColor = UIColor.blackColor.CGColor;
+        self.layer.shadowOpacity = 0.18;
+        self.layer.shadowRadius = 18;
+        self.layer.shadowOffset = CGSizeMake(0, 6);
+
+        _stack = [[UIStackView alloc] init];
+        _stack.axis = UILayoutConstraintAxisVertical;
+        _stack.spacing = 10;
+        _stack.translatesAutoresizingMaskIntoConstraints = NO;
+        [self addSubview:_stack];
+        [NSLayoutConstraint activateConstraints:@[
+            [_stack.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:18],
+            [_stack.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-18],
+            [_stack.topAnchor constraintEqualToAnchor:self.topAnchor constant:16],
+            [_stack.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-16],
+        ]];
+
+        _titleLabel = [[UILabel alloc] init];
+        _titleLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+        _titleLabel.textColor = _label;
+        _titleLabel.textAlignment = NSTextAlignmentCenter;
+        _titleLabel.numberOfLines = 2;
+        [_stack addArrangedSubview:_titleLabel];
+
+        _detailLabel = [[UILabel alloc] init];
+        _detailLabel.font = [UIFont systemFontOfSize:13];
+        _detailLabel.textColor = _sub;
+        _detailLabel.textAlignment = NSTextAlignmentCenter;
+        _detailLabel.numberOfLines = 4;
+        [_stack addArrangedSubview:_detailLabel];
+
+        _progressView = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
+        _progressView.progressTintColor = [UIColor systemBlueColor];
+        _progressView.trackTintColor = [UIColor tertiarySystemFillColor];
+        _progressView.layer.cornerRadius = 3;
+        _progressView.clipsToBounds = YES;
+        _progressView.hidden = YES;
+        [_progressView.heightAnchor constraintEqualToConstant:6].active = YES;
+        [_stack addArrangedSubview:_progressView];
+
+        _percentLabel = [[UILabel alloc] init];
+        _percentLabel.font = [UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightMedium];
+        _percentLabel.textColor = _sub;
+        _percentLabel.textAlignment = NSTextAlignmentCenter;
+        _percentLabel.hidden = YES;
+        [_stack addArrangedSubview:_percentLabel];
+
+        UIButton *no = [self makeButton:@"否" bg:[UIColor tertiarySystemFillColor] fg:_label];
+        [no addTarget:self action:@selector(tapNo) forControlEvents:UIControlEventTouchUpInside];
+        UIButton *yes = [self makeButton:@"是" bg:[UIColor systemBlueColor] fg:[UIColor whiteColor]];
+        [yes addTarget:self action:@selector(tapYes) forControlEvents:UIControlEventTouchUpInside];
+
+        _askRow = [[UIStackView alloc] init];
+        _askRow.axis = UILayoutConstraintAxisHorizontal;
+        _askRow.spacing = 10;
+        _askRow.distribution = UIStackViewDistributionFillEqually;
+        [_askRow addArrangedSubview:no];
+        [_askRow addArrangedSubview:yes];
+        [_stack addArrangedSubview:_askRow];
+
+        _doneButton = [self makeButton:@"确认" bg:[UIColor systemBlueColor] fg:[UIColor whiteColor]];
+        [_doneButton addTarget:self action:@selector(tapDone) forControlEvents:UIControlEventTouchUpInside];
+        _doneButton.hidden = YES;
+        [_stack addArrangedSubview:_doneButton];
+    }
+    return self;
+}
+
+- (UIButton *)makeButton:(NSString *)title bg:(UIColor *)bg fg:(UIColor *)fg {
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+    [b setTitle:title forState:UIControlStateNormal];
+    [b setTitleColor:fg forState:UIControlStateNormal];
+    b.titleLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
+    b.backgroundColor = bg;
+    b.layer.cornerRadius = 11;
+    b.translatesAutoresizingMaskIntoConstraints = NO;
+    [b.heightAnchor constraintEqualToConstant:42].active = YES;
+    return b;
+}
+
+- (void)tapYes { if (self.onYes) self.onYes(); }
+- (void)tapNo { if (self.onNo) self.onNo(); }
+- (void)tapDone { if (self.onDone) self.onDone(); }
+
+- (void)showAskDetail:(NSString *)detail {
+    self.titleLabel.text = @"抓取当前键盘？";
+    self.detailLabel.text = detail;
+    self.progressView.hidden = YES;
+    self.percentLabel.hidden = YES;
+    [self.progressView setProgress:0 animated:NO];
+    self.askRow.hidden = NO;
+    self.doneButton.hidden = YES;
+}
+
+- (void)showProgressDetail:(NSString *)detail {
+    self.titleLabel.text = @"正在抓取键盘…";
+    self.detailLabel.text = detail;
+    self.progressView.hidden = NO;
+    self.percentLabel.hidden = NO;
+    [self.progressView setProgress:0.02 animated:NO];
+    self.percentLabel.text = @"2%";
+    self.askRow.hidden = YES;
+    self.doneButton.hidden = YES;
+}
+
+- (void)updateProgress:(CGFloat)value detail:(NSString *)detail {
+    CGFloat v = MAX(0.0, MIN(1.0, value));
+    if (!self.progressView.hidden) [self.progressView setProgress:v animated:YES];
+    if (!self.percentLabel.hidden) {
+        self.percentLabel.text = [NSString stringWithFormat:@"%ld%%", (long)lround(v * 100.0)];
+    }
+    if (detail.length) self.detailLabel.text = detail;
+}
+
+- (void)showSuccessDetail:(NSString *)detail {
+    self.titleLabel.text = @"已抓取成功";
+    self.detailLabel.text = detail;
+    self.progressView.hidden = NO;
+    self.percentLabel.hidden = NO;
+    [self.progressView setProgress:1.0 animated:YES];
+    self.percentLabel.text = @"100%";
+    self.askRow.hidden = YES;
+    self.doneButton.hidden = NO;
+    [self.doneButton setTitle:@"确认" forState:UIControlStateNormal];
+}
+
+- (void)showFailureDetail:(NSString *)detail {
+    self.titleLabel.text = @"这次没抓成";
+    self.detailLabel.text = detail;
+    self.progressView.hidden = YES;
+    self.percentLabel.hidden = YES;
+    self.askRow.hidden = YES;
+    self.doneButton.hidden = NO;
+    [self.doneButton setTitle:@"知道了" forState:UIControlStateNormal];
+}
+
+@end
+
+static LDDCaptureCard *LDDCardEnsure(void) {
+    if (gLDDCardView) return (LDDCaptureCard *)gLDDCardView;
+    UIWindow *sceneWin = nil;
+    for (UIWindow *w in LDDAppWindows()) {
+        if (w.windowScene) { sceneWin = w; break; }
+    }
+    if (!sceneWin) return nil;
+
+    LDDOverlayWindow *win = [[LDDOverlayWindow alloc] initWithFrame:sceneWin.bounds];
+    win.windowScene = sceneWin.windowScene;
+    win.windowLevel = UIWindowLevelAlert + 10;   // 在 App 之上；键盘窗口级别更高，互不影响
+    win.backgroundColor = [UIColor clearColor];
+    UIViewController *root = [[UIViewController alloc] init];
+    root.view.backgroundColor = [UIColor clearColor];
+    win.rootViewController = root;
+    win.hidden = YES;                             // 不 makeKey，键盘才不会收
+    gLDDCardWindow = win;
+
+    CGFloat width = MIN(330.0, win.bounds.size.width - 40.0);
+    LDDCaptureCard *card = [[LDDCaptureCard alloc] initWithWidth:width];
+    card.translatesAutoresizingMaskIntoConstraints = NO;
+    [root.view addSubview:card];
+    [NSLayoutConstraint activateConstraints:@[
+        [card.centerXAnchor constraintEqualToAnchor:root.view.centerXAnchor],
+        [card.topAnchor constraintEqualToAnchor:root.view.safeAreaLayoutGuide.topAnchor constant:24],
+        [card.widthAnchor constraintEqualToConstant:width],
+    ]];
+    gLDDCardView = card;
+    return card;
+}
+
+static void LDDCardAppear(void) {
+    if (!gLDDCardWindow) return;
+    gLDDCardWindow.hidden = NO;
+    gLDDCardView.alpha = 0.0;
+    gLDDCardView.transform = CGAffineTransformMakeTranslation(0, -8);
+    [UIView animateWithDuration:0.18 animations:^{
+        gLDDCardView.alpha = 1.0;
+        gLDDCardView.transform = CGAffineTransformIdentity;
+    }];
+}
+
+static void LDDCardHide(void) {
+    [gLDDCardTimer invalidate];
+    gLDDCardTimer = nil;
+    gLDDCardTick = 0;
+    gLDDCaptureDoneBlock = nil;
+    if (!gLDDCardWindow) return;
+    UIWindow *win = gLDDCardWindow;
+    [UIView animateWithDuration:0.16 animations:^{
+        gLDDCardView.alpha = 0.0;
+    } completion:^(BOOL finished) {
+        win.hidden = YES;
+        gLDDCardView.alpha = 1.0;
+    }];
+}
+
+/// 假进度条：真正裁图 / 编码是同步跑在主线程的，中途没法刷新 UI；
+/// 这里在开始前和重试间隙把进度往前推，抓完立刻跳到 100%。
+static void LDDCardStartTimer(void) {
+    [gLDDCardTimer invalidate];
+    gLDDCardTick = 0;
+    __block CGFloat p = 0.04;
+    gLDDCardTimer = [NSTimer scheduledTimerWithTimeInterval:0.08 repeats:YES block:^(NSTimer *t) {
+        gLDDCardTick += 1;
+        if (gLDDCardTick > 150) {                  // 12 秒还没结果：给个明确的失败
+            [t invalidate];
+            gLDDCardTimer = nil;
+            LDDCaptureDoneBlock b = gLDDCaptureDoneBlock;
+            gLDDCaptureDoneBlock = nil;
+            if (b) b(NO, 0);
+            return;
+        }
+        p += (0.92 - p) * 0.10;
+        if (p > 0.92) p = 0.92;
+        [(LDDCaptureCard *)gLDDCardView updateProgress:p detail:nil];
+    }];
+}
+
+static void LDDCardShowAsk(NSString *detail, void (^yes)(void), void (^no)(void)) {
+    LDDCaptureCard *card = LDDCardEnsure();
+    if (!card) return;
+    card.onYes = yes;
+    card.onNo = no;
+    card.onDone = ^{ LDDCardHide(); };
+    [card showAskDetail:detail];
+    LDDCardAppear();
+}
+
+static void LDDCardShowProgress(NSString *detail) {
+    LDDCaptureCard *card = LDDCardEnsure();
+    if (!card) return;
+    [card showProgressDetail:detail];
+    LDDCardAppear();
+    LDDCardStartTimer();
+}
+
+static void LDDCardShowSuccess(NSString *detail, void (^done)(void)) {
+    [gLDDCardTimer invalidate];
+    gLDDCardTimer = nil;
+    gLDDCardTick = 0;
+    LDDCaptureCard *card = LDDCardEnsure();
+    if (!card) return;
+    card.onDone = ^{ if (done) done(); LDDCardHide(); };
+    [card showSuccessDetail:detail];
+    LDDCardAppear();
+}
+
+static void LDDCardShowFailure(NSString *detail) {
+    [gLDDCardTimer invalidate];
+    gLDDCardTimer = nil;
+    gLDDCardTick = 0;
+    LDDCaptureCard *card = LDDCardEnsure();
+    if (!card) return;
+    card.onDone = ^{ LDDCardHide(); };
+    [card showFailureDetail:detail];
+    LDDCardAppear();
 }
 
 /// 键盘弹出 / 切换深浅色 / 换输入法时有一段两三百毫秒的滑入或高度动画。
@@ -1835,7 +2175,8 @@ static BOOL LDDCaptureSystemKeysNow(UIView *hintLayout, BOOL automatic) {
     // 自动抓取去重：同一块键盘（同平面 + 同深浅）弹出期间只抓一次。
     // 键盘一弹出 layoutSubviews 会连调很多次，不去重会瞬间刷十几条；
     // 键盘收起后去重表会被清掉，下次弹出重新抓。
-    if (automatic && ![manager shouldAutoCapturePlane:planeName appearance:appearance]) {
+    if (automatic && !gLDDForceCaptureOnce &&
+        ![manager shouldAutoCapturePlane:planeName appearance:appearance]) {
         LDDDiagLog(@"[capture] auto skip, plane=%@ appearance=%@ captured in this keyboard session",
                    planeName.length ? planeName : keyboardKind, appearance);
         return YES;
@@ -2105,6 +2446,9 @@ static BOOL LDDCaptureSystemKeysNow(UIView *hintLayout, BOOL automatic) {
                             : [keyboardKind isEqualToString:@"numbers"] ? @"数字键盘"
                             : [keyboardKind isEqualToString:@"symbols"] ? @"符号键盘"
                             : [keyboardKind isEqualToString:@"emoji"] ? @"表情键盘" : @"全键盘";
+    // 卡片模式：把进度推到 100%，并让这次「是」的等待方收到成功回调
+    LDDNotifyCaptureDone(YES, (NSInteger)entries.count);
+    gLDDForceCaptureOnce = NO;
     LDDShowCaptureSuccessAlert((NSInteger)entries.count, doneKindLabel, appearance);
     LDDDiagLog(@"[capture] done, %lu keys, zip=%@", (unsigned long)entries.count, zip);
     return YES;
@@ -2223,6 +2567,7 @@ static void LDDAutoCapturePerform(UIView *layout, NSInteger attempt) {
                            dispatch_get_main_queue(), ^{ LDDAutoCapturePerform(layout, attempt + 1); });
         } else {
             LDDDiagLog(@"[capture] give up: keyboard disappeared (12 tries)");
+            LDDNotifyCaptureDone(NO, 0);
         }
         return;
     }
@@ -2243,32 +2588,20 @@ static void LDDAutoCapturePerform(UIView *layout, NSInteger attempt) {
     if (!ok && attempt < 12) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{ LDDAutoCapturePerform(target, attempt + 1); });
+    } else if (!ok) {
+        LDDDiagLog(@"[capture] give up after %ld tries", (long)attempt);
+        LDDNotifyCaptureDone(NO, 0);
     }
 }
 
 #pragma mark - 抓取前询问（是 / 否）
 
 /// 键盘一出现先问一句：「抓这块吗？」
-/// 由用户点「是」才真正截屏 —— 抓的一定是他眼前正在看的那一块，
-/// 从根上避开「切键盘那一瞬间抓到另一页」。
-///
-/// 1.0.40 的三处修正（日志里暴露出来的）：
-///   1) 同一块键盘弹出后只问一次。以前去重键是「平面 + 深浅」，而深浅色在键盘
-///      刚滑上来时可能读成浅色、半秒后又读成深色，于是同一个键盘连弹两个框
-///      （ask shown 全键盘 light … ask shown 全键盘 dark）。
-///   2) 问之前先确认键盘停稳，并用 UIScreen 的深浅色判断（见 LDDAppearanceForLayout）。
-///   3) 「是」之后不再用点按钮那一刻的旧布局指针：隔 0.22 秒（等提示框收完）
-///      重新取最上层布局，取不到就让抓取自己去重试，不再静默失败。
-static __weak UIAlertController *gLDDAskAlert = nil;
+/// 点「是」才真正截屏 —— 抓的一定是用户眼前正在看的那一块。
+/// 卡片是独立窗口画的，不 present 任何控制器，键盘全程留在屏幕上。
 static __weak UIView *gLDDAskLayout = nil;
 static NSString *gLDDAskSig = nil;
-/// 正在 present 提示框（present 是异步的，presentingViewController 还没赋值，
-/// 这期间再进来一次会叠出第二个框）。
-static BOOL gLDDAskPresenting = NO;
-static NSTimeInterval gLDDAskPresentingAt = 0;
-/// 本次键盘弹出里已经问过的签名，键盘收起时清空。
 static NSMutableSet<NSString *> *gLDDAskAsked = nil;
-/// 等待键盘停稳再问：同一块布局只排一条等待链。
 static __weak UIView *gLDDAskWaitLayout = nil;
 static NSTimeInterval gLDDAskWaitAt = 0;
 static NSInteger gLDDAskWaitTries = 0;
@@ -2277,21 +2610,51 @@ static void LDDResetAskSession(void) {
     gLDDAskAsked = nil;
     gLDDAskSig = nil;
     gLDDAskLayout = nil;
-    gLDDAskPresenting = NO;
     gLDDAskWaitLayout = nil;
     gLDDAskWaitTries = 0;
-    UIAlertController *a = gLDDAskAlert;
-    gLDDAskAlert = nil;
-    if (!a) return;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (a.presentingViewController) [a dismissViewControllerAnimated:NO completion:nil];
-    });
+    gLDDForceCaptureOnce = NO;
+    LDDCardHide();
 }
 
 static BOOL LDDAskAlreadyAsked(NSString *sig) {
     if (!sig.length) return NO;
     if (!gLDDAskAsked) gLDDAskAsked = [NSMutableSet set];
     return [gLDDAskAsked containsObject:sig];
+}
+
+/// 点「是」之后真正开抓。抓取本身有 12 次重试（约 4 秒），这里只负责在
+/// 上一次抓取还没收尾、或键盘正在重建时等一下再进。
+static void LDDConfirmedCaptureRun(UIView *fallback, NSInteger attempt) {
+    if (![LDDThemeManager shared].captureEnabled) {
+        LDDNotifyCaptureDone(NO, 0);
+        return;
+    }
+    if (gLDDCaptureRunning) {
+        if (attempt < 40) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                LDDConfirmedCaptureRun(fallback, attempt + 1);
+            });
+        } else {
+            LDDNotifyCaptureDone(NO, 0);
+        }
+        return;
+    }
+    UIView *target = LDDTopmostLayout();
+    if (!target) target = fallback;
+    if (!target || !target.window || target.hidden) {
+        if (attempt < 20) {
+            if (gLDDCardView) [(LDDCaptureCard *)gLDDCardView updateProgress:0.35 detail:@"等键盘重新出现…"];
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                LDDConfirmedCaptureRun(fallback, attempt + 1);
+            });
+        } else {
+            LDDNotifyCaptureDone(NO, 0);
+        }
+        return;
+    }
+    LDDAutoCapturePerform(target, 0);
 }
 
 static void LDDAutoCaptureAsk(UIView *layout) {
@@ -2306,8 +2669,8 @@ static void LDDAutoCaptureAsk(UIView *layout) {
     }
     if (!target || !target.window || target.hidden || target.alpha <= 0.05) return;
 
-    // 键盘还在滑入 / 换高度动画里：这时读到的深浅色、键数都可能是上一帧的，
-    // 弹出来文案是错的（甚至会因为深浅色不同连弹两个框）。等它停稳再问。
+    // 键盘还在滑入 / 换高度动画里：这时读到的深浅色、键数都可能是上一帧的。
+    // 先等它停稳再问，免得文案写错、甚至因为深浅色不同连问两次。
     if (!LDDLayoutHasSettled(target)) {
         NSTimeInterval t = [NSDate date].timeIntervalSince1970;
         if (gLDDAskWaitLayout == target && t - gLDDAskWaitAt < 0.5) return;   // 已排过一条链
@@ -2336,10 +2699,6 @@ static void LDDAutoCaptureAsk(UIView *layout) {
     // 这个键盘本次弹出已经问过了：静默返回（日志里也不再刷屏）
     if (LDDAskAlreadyAsked(sig)) return;
 
-    // present 是异步的：这 1.5 秒内再进来，直接当成同一块，不叠第二个框
-    NSTimeInterval now = [NSDate date].timeIntervalSince1970;
-    if (gLDDAskPresenting && now - gLDDAskPresentingAt < 1.5) return;
-
     if (![manager shouldAutoCapturePlane:plane appearance:appearance]) {
         LDDDiagLog(@"[capture] ask skip, already captured (%@)", sig);
         [gLDDAskAsked addObject:sig];
@@ -2350,28 +2709,15 @@ static void LDDAutoCaptureAsk(UIView *layout) {
                         : [kind isEqualToString:@"numbers"] ? @"数字键盘"
                         : [kind isEqualToString:@"symbols"] ? @"符号键盘"
                         : [kind isEqualToString:@"emoji"] ? @"表情键盘" : @"全键盘";
-    NSString *title = @"抓取当前键盘？";
-    NSString *message = [NSString stringWithFormat:@"%@ · %@%@\n只生成 ZIP 记录，不会更换当前皮肤。",
-                         kindLabel, [appearance isEqualToString:@"dark"] ? @"深色" : @"浅色",
-                         ps.count >= 6 ? [NSString stringWithFormat:@" · %lu 个键", (unsigned long)ps.count] : @""];
+    NSString *detail = [NSString stringWithFormat:@"%@ · %@%@\n只生成 ZIP 记录，不会更换当前皮肤。",
+                        kindLabel, [appearance isEqualToString:@"dark"] ? @"深色" : @"浅色",
+                        ps.count >= 6 ? [NSString stringWithFormat:@" · %lu 个键", (unsigned long)ps.count] : @""];
 
-    UIAlertController *existing = gLDDAskAlert;
-    if (existing) {
-        // 已经弹着：换成当前这一页的文案，点「是」时抓最新这块
-        gLDDAskLayout = target;
-        gLDDAskSig = sig;
+    // 没有 App 界面（kbd 这类进程）就画不了卡片：退化为直接抓
+    if (!LDDCardEnsure()) {
+        LDDDiagLog(@"[capture] no card window, capture directly");
         [gLDDAskAsked addObject:sig];
-        existing.title = title;
-        existing.message = message;
-        LDDDiagLog(@"[capture] ask refreshed (%@ %@)", kindLabel, appearance);
-        return;
-    }
-
-    UIViewController *host = LDDAlertHostViewController();
-    if (!host) {
-        // 键盘进程里没有可弹的 App 窗口：退化为直接抓，别让用户按了没反应
-        LDDDiagLog(@"[capture] ask skipped, no host window; capture directly");
-        [gLDDAskAsked addObject:sig];
+        gLDDForceCaptureOnce = YES;
         LDDAutoCapturePerform(target, 0);
         return;
     }
@@ -2379,66 +2725,35 @@ static void LDDAutoCaptureAsk(UIView *layout) {
     gLDDAskLayout = target;
     gLDDAskSig = sig;
     [gLDDAskAsked addObject:sig];
-    gLDDAskPresenting = YES;
-    gLDDAskPresentingAt = now;
 
-    UIAlertController *ac = [UIAlertController alertControllerWithTitle:title
-                                                               message:message
-                                                        preferredStyle:UIAlertControllerStyleAlert];
-    __weak UIAlertController *weakAC = ac;
-    [ac addAction:[UIAlertAction actionWithTitle:@"是" style:UIAlertActionStyleDefault
-                                        handler:^(__unused UIAlertAction *action) {
-        UIView *fallback = gLDDAskLayout;
-        gLDDAskAlert = nil;
-        gLDDAskLayout = nil;
-        gLDDAskSig = nil;
-        gLDDAskPresenting = NO;
-        // 提示框收起有 0.3 秒动画，这期间键盘布局可能被重建；等它收干净再找，
-        // 找不到就交给抓取自己重试（以前这里 live 为空就静默 return，日志里
-        // 只剩一句 user confirmed，看起来就是「点了是没反应」）。
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.22 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-            if (![LDDThemeManager shared].captureEnabled) {
-                LDDDiagLog(@"[capture] confirmed but switch turned off, abort");
-                return;
+    __weak UIView *weakTarget = target;
+    LDDCardShowAsk(detail, ^{
+        LDDDiagLog(@"[capture] user confirmed, keyboard stays on screen");
+        LDDCardShowProgress(@"正在截取每一颗按键…");
+        gLDDForceCaptureOnce = YES;
+        gLDDCaptureDoneBlock = ^(BOOL ok, NSInteger count) {
+            if (ok) {
+                NSString *d = [NSString stringWithFormat:@"%@ · %@\n共 %ld 个按键，已保存到「抓取记录」。",
+                               kindLabel, [appearance isEqualToString:@"dark"] ? @"深色" : @"浅色",
+                               (long)count];
+                LDDCardShowSuccess(d, ^{
+                    LDDDiagLog(@"[capture] success card confirmed");
+                });
+            } else {
+                LDDCardShowFailure(@"键盘还没画完，或者已经收起。\n让键盘留在屏幕上，再点一次「抓取当前键盘」。");
             }
-            UIView *live = LDDTopmostLayout();
-            if (!live) live = fallback;
-            LDDDiagLog(@"[capture] user confirmed, capture now (live=%d)", live ? 1 : 0);
-            LDDAutoCapturePerform(live, 0);
+        };
+        UIView *t = weakTarget;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            LDDConfirmedCaptureRun(t, 0);
         });
-    }]];
-    [ac addAction:[UIAlertAction actionWithTitle:@"否" style:UIAlertActionStyleCancel
-                                        handler:^(__unused UIAlertAction *action) {
-        NSString *key = gLDDAskSig;
-        gLDDAskAlert = nil;
-        gLDDAskLayout = nil;
-        gLDDAskSig = nil;
-        gLDDAskPresenting = NO;
-        NSArray<NSString *> *parts = [key componentsSeparatedByString:@"|"];
-        NSString *pl = parts.count ? parts[0] : @"";
-        NSString *ap = parts.count > 1 ? parts[1] : @"light";
-        [[LDDThemeManager shared] noteAutoCapturePlane:pl appearance:ap];
+    }, ^{
+        [[LDDThemeManager shared] noteAutoCapturePlane:(plane ?: @"") appearance:appearance];
         LDDDiagLog(@"[capture] user skipped");
-    }]];
-    [host presentViewController:ac animated:YES completion:^{
-        gLDDAskPresenting = NO;
-    }];
-    gLDDAskAlert = ac;
-    LDDDiagLog(@"[capture] ask shown (%@ %@) keys=%lu", kindLabel, appearance, (unsigned long)ps.count);
-
-    // 10 秒没人理就自己收掉，别让一个悬浮框一直挡着键盘
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(10.0 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        UIAlertController *a = weakAC;
-        if (!a || gLDDAskAlert != a) return;
-        if (a.presentingViewController) [a dismissViewControllerAnimated:YES completion:nil];
-        gLDDAskAlert = nil;
-        gLDDAskLayout = nil;
-        gLDDAskSig = nil;
-        gLDDAskPresenting = NO;
-        LDDDiagLog(@"[capture] ask timed out");
+        LDDCardHide();
     });
+    LDDDiagLog(@"[capture] ask shown (%@ %@) keys=%lu", kindLabel, appearance, (unsigned long)ps.count);
 }
 
 /// 键盘布局每次 layoutSubviews / 键盘出现时调用。
@@ -2720,7 +3035,7 @@ static BOOL gLDDLoggedLayoutDump = NO;
         // 1.0.28：这里不再取 currentTheme（那会触发整轮皮肤扫描 + 图片解码）。
         // 启动阶段只读一个开关值，成本几乎为零；皮肤等键盘真出现时再加载。
         BOOL enabled = [LDDThemeManager shared].enabled;
-        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.40", enabled ? 1 : 0);
+        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.41", enabled ? 1 : 0);
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
                                         NULL, LDDPreferencesChanged,
                                         (__bridge CFStringRef)LDDThemeDidChangeNotification,
