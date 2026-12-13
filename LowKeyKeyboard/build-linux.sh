@@ -129,13 +129,16 @@ killall -9 Preferences >/dev/null 2>&1 || true
 # 用户只需把 /var/mobile/Library/Logs/lowkey_install.log 发回来即可。
 mkdir -p /var/mobile/Library/Logs >/dev/null 2>&1 || true
 {
-  echo "=== lowkey keyboard install: $(date) ==="
-  echo "--- /var/jb/Library/PreferenceLoader/Preferences ---"
-  ls -la /var/jb/Library/PreferenceLoader/Preferences 2>&1
-  echo "--- /Library/PreferenceLoader/Preferences ---"
-  ls -la /Library/PreferenceLoader/Preferences 2>&1
-  echo "--- /var/jb/Library/PreferenceBundles ---"
-  ls -la /var/jb/Library/PreferenceBundles 2>&1
+  echo "======== lowkey keyboard install $(date) ========"
+  echo "[os] $(uname -a)"
+  echo "[pkg version] $(dpkg-query -W -f='${Version}' com.lowkey.keyboard 2>&1)"
+  echo "[jailbreak root] $(ls -d /var/jb 2>/dev/null || echo 'NO /var/jb')"
+  echo "[prefs dir rootless]"; ls -la /var/jb/Library/PreferenceLoader/Preferences 2>&1
+  echo "[prefs dir rootful]"; ls -la /Library/PreferenceLoader/Preferences 2>&1
+  echo "[preferenceloader files]"; ls -la /var/jb/usr/lib/libprefs.dylib /var/jb/Library/PreferenceLoader 2>&1
+  echo "[tweak inject dir]"; ls -la /var/jb/usr/lib/TweakInject 2>&1
+  echo "[Preferences.app]"; ls -ld /Applications/Preferences.app /var/jb/Applications/Preferences.app 2>&1
+  echo "[related packages]"; dpkg -l 2>/dev/null | grep -i -E "preferenceloader|ellekit|substrate|lowkey"
 } >> /var/mobile/Library/Logs/lowkey_install.log 2>&1 || true
 if [ -x /var/jb/usr/bin/sbreload ]; then
     /var/jb/usr/bin/sbreload >/dev/null 2>&1 &

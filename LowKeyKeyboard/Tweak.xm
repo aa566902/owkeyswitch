@@ -856,9 +856,21 @@ static NSString *LDDPrefsDirectory(void) {
         NSMutableArray *list = iv ? object_getIvar(self, iv) : nil;
         if (![list isKindOfClass:[NSMutableArray class]]) return result;
 
-        // 如果 PreferenceLoader 已经按 plist 生成了入口，就不再插第二条。
-        for (id s in list) {
-            if ([[s name] isEqualToString:@"低调键盘"]) return result;
+        // 已经有入口（PreferenceLoader 生成的那条，通常在列表最底部）就把它挪到第一行，
+        // 避免用户滚不到底而以为没装；没有就自己插一条到第一行。
+        NSUInteger existing = NSNotFound;
+        for (NSUInteger i = 0; i < list.count; i++) {
+            PSSpecifier *s = (PSSpecifier *)list[i];
+            if ([[s name] hasPrefix:@"低调键盘"]) { existing = i; break; }
+        }
+        if (existing != NSNotFound) {
+            if (existing > 0) {
+                PSSpecifier *s = (PSSpecifier *)list[existing];
+                [list removeObjectAtIndex:existing];
+                [list insertObject:s atIndex:0];
+                LDDDiagLog(@"[prefs] moved existing entry from %lu to top", (unsigned long)existing);
+            }
+            return result;
         }
 
         NSBundle *bundle = [NSBundle bundleWithPath:LDDPrefsDirectory()];
@@ -868,13 +880,13 @@ static NSString *LDDPrefsDirectory(void) {
         // 通过 pl_bundle + pl_alt_plist_name 告诉它去哪读 items —— 与
         // PreferenceLoader 内部生成入口时用的是同一套私有键。
         NSInteger cell = [psCell cellTypeFromString:@"PSLinkCell"];
-        PSSpecifier *entry = [psSpec preferenceSpecifierNamed:@"低调键盘" target:self set:NULL get:NULL
+        PSSpecifier *entry = [psSpec preferenceSpecifierNamed:@"低调键盘 1.0.11" target:self set:NULL get:NULL
                                                       detail:plc cell:cell edit:NULL];
         [entry setProperty:bundle forKey:@"pl_bundle"];
         [entry setProperty:@"LowKeyKeyboard" forKey:@"pl_alt_plist_name"];
         [entry setProperty:@"icon.png" forKey:@"icon"];
-        [list addObject:entry];
-        LDDDiagLog(@"[prefs] injected fallback entry into root list (%lu items)", (unsigned long)list.count);
+        [list insertObject:entry atIndex:0];
+        LDDDiagLog(@"[prefs] injected entry at top of root list (%lu items)", (unsigned long)list.count);
     } @catch (__unused NSException *e) {}
     return result;
 }
