@@ -49,7 +49,16 @@ fix_architecture() {
   work="$(mktemp -d)"
   dpkg-deb -R "$deb" "$work" >/dev/null 2>&1 || { rm -rf "$work"; return 0; }
   if grep -qE '^Architecture: *$' "$work/DEBIAN/control"; then
-    sed -i "s/^Architecture: *$/Architecture: ${arch}/" "$work/DEBIAN/control"
+    # 用 python3 跨平台改写，避免 BSD/GNU sed -i 语法差异
+    python3 - "$work/DEBIAN/control" "$arch" <<'PY'
+import sys
+path, arch = sys.argv[1], sys.argv[2]
+with open(path, 'r', encoding='utf-8') as f:
+    lines = f.readlines()
+lines = [('Architecture: %s\n' % arch) if l.rstrip('\n').startswith('Architecture:') and not l.split(':', 1)[1].strip() else l for l in lines]
+with open(path, 'w', encoding='utf-8') as f:
+    f.writelines(lines)
+PY
     local tmpdeb="${deb}.fixed"
     dpkg-deb -b "$work" "$tmpdeb" >/dev/null 2>&1 && mv -f "$tmpdeb" "$deb"
     echo "已修正 Architecture = ${arch} ($(basename "$deb"))"
