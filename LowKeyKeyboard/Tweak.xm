@@ -70,6 +70,11 @@ static NSString *LDDKeyplaneName(UIView *layout);
 static BOOL LDDEmojiKeyboardVisible(void);
 static void LDDEmojiCaptureStart(BOOL automatic);
 
+// 系统表情包（1.0.44）：直接从系统 emoji 字体渲染整套，不依赖键盘类型，
+// 微信 / 搜狗这类第三方输入法上也能抓。
+static void LDDAutoCaptureAskEmojiPack(void);
+static void LDDEmojiPackStart(BOOL automatic);
+
 #pragma mark - 基础
 
 static BOOL LDDIsEnabled(void) {
@@ -3194,6 +3199,65 @@ static void LDDEmojiCaptureStart(BOOL automatic) {
                    dispatch_get_main_queue(), ^{ LDDEmojiCaptureStep(); });
 }
 
+#pragma mark - 系统表情包（1.0.44，字体渲染）
+
+/// 卡片式进度。渲染在 LDDThemeManager 的后台队列里跑，这里只负责把
+/// 每一批的进度写到卡片上 —— 和抓键盘的卡片是同一个，用户不用学新界面。
+static void LDDEmojiPackStart(BOOL automatic) {
+    static BOOL running = NO;
+    if (running) {
+        LDDDiagLog(@"[capture] emoji pack already running");
+        return;
+    }
+    running = YES;
+    LDDDiagLog(@"[capture] emoji pack start (automatic=%d)", automatic ? 1 : 0);
+    LDDCardShowProgressLong(@"正在生成系统表情…");
+
+    [[LDDThemeManager shared] generateEmojiPackWithProgress:^(CGFloat progress, NSInteger done, NSInteger total) {
+        LDDCaptureCard *card = (LDDCaptureCard *)gLDDCardView;
+        if (!card) return;
+        [card updateProgress:progress
+                      detail:[NSString stringWithFormat:@"正在生成系统表情… %ld/%ld", (long)done, (long)total]];
+    } completion:^(NSString *zip, NSInteger count, NSString *errorText) {
+        running = NO;
+        if (zip.length) {
+            LDDDiagLog(@"[capture] emoji pack done, %ld, zip=%@", (long)count, zip);
+            LDDCardShowSuccess([NSString stringWithFormat:@"系统表情 · 整套\n共 %ld 个表情，已保存到「抓取记录」。", (long)count], ^{
+                LDDDiagLog(@"[capture] emoji pack success confirmed");
+            });
+        } else {
+            LDDDiagLog(@"[capture] emoji pack failed: %@", errorText ?: @"?");
+            LDDCardShowFailure(errorText.length ? errorText : @"生成失败，请再试一次");
+        }
+    }];
+}
+
+/// 表情包的询问。和抓键盘不同，这一步跟当前是哪种键盘、哪家输入法都无关，
+/// 所以文案里要写清楚「不用切键盘」。
+static void LDDAutoCaptureAskEmojiPack(void) {
+    LDDThemeManager *manager = [LDDThemeManager shared];
+    NSString *detail = @"系统表情 · 整套\n直接从系统字体生成，与当前输入法无关，约 10 秒。\n生成后可在「抓取记录」里查看。";
+
+    // 没有 App 界面（kbd 这类进程）画不了卡片，直接生成
+    if (!LDDCardEnsure()) {
+        LDDDiagLog(@"[capture] emoji pack: no card window, start directly");
+        LDDEmojiPackStart(YES);
+        return;
+    }
+
+    LDDCardShowAsk(detail, ^{
+        LDDDiagLog(@"[capture] emoji pack confirmed");
+        LDDEmojiPackStart(YES);
+    }, ^{
+        // 点「否」顺便把开关关掉：否则以后每次弹键盘都问一遍，很快就烦了。
+        // 想再抓，在面板里把「抓系统表情包」重新打开即可。
+        LDDDiagLog(@"[capture] emoji pack declined, switch off");
+        manager.emojiPackEnabled = NO;
+        LDDCardHide();
+    });
+    LDDDiagLog(@"[capture] emoji pack ask shown");
+}
+
 #pragma mark - 抓取前询问（是 / 否）
 
 /// 键盘一出现先问一句：「抓这块吗？」
@@ -3326,6 +3390,16 @@ static void LDDConfirmedCaptureRun(UIView *fallback, NSInteger attempt) {
 
 static void LDDAutoCaptureAsk(UIView *layout) {
     LDDThemeManager *manager = [LDDThemeManager shared];
+
+    // 系统表情包：不看键盘类型，也不看有没有 keyplane。第三方输入法（微信 /
+    // 搜狗）照样能抓，因为它读的是系统 emoji 字体，不是键盘视图。
+    // 抓过一次（记录里有「全套」）就不再自动问，免得每次弹键盘都弹框。
+    if (manager.emojiPackEnabled && ![manager hasEmojiPackCapture] && !LDDAskAlreadyAsked(@"emojipack")) {
+        [gLDDAskAsked addObject:@"emojipack"];
+        LDDAutoCaptureAskEmojiPack();
+        return;
+    }
+
     if (!manager.captureEnabled) return;
 
     // 表情页没有 keyplane，是一块 CollectionView：走单独的一条链路。
@@ -3366,6 +3440,40 @@ static void LDDAutoCaptureAsk(UIView *layout) {
 
     NSString *plane = LDDKeyplaneName(target);
     NSArray<NSDictionary *> *ps = LDDKeyplaneKeyRects(target);
+
+    // 第三方输入法（微信键盘实测 plane=0、views=2）在系统里只留一个空壳布局，
+    // 等多久都不会长出键来。1.0.43 在这里照样弹「全键盘 · 0 个键」，点「是」
+    // 再空转 12 次才放弃 —— 用户看到的是一堆没用的弹窗和失败卡片。
+    // 先等 0.65 秒复查一次（原生键盘刚弹出时也可能短暂为 0），确认还是空就安静跳过。
+    if (ps.count < 4) {
+        static NSTimeInterval emptyAt = 0;
+        static __weak UIView *emptyLayout = nil;
+        NSTimeInterval emptyNow = [NSDate date].timeIntervalSince1970;
+        if (emptyLayout != target || emptyNow - emptyAt > 3.0) {
+            emptyLayout = target;
+            emptyAt = emptyNow;
+            __weak UIView *weakTarget = target;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.65 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                UIView *t = weakTarget;
+                if (t) LDDAutoCaptureAsk(t);
+            });
+            return;
+        }
+        if (emptyNow - emptyAt >= 0.5) {
+            NSString *appearanceNow = LDDAppearanceForLayout(target) ?: @"light";
+            NSString *emptySig = [NSString stringWithFormat:@"nokeyplane|%@", appearanceNow];
+            if (!LDDAskAlreadyAsked(emptySig)) {
+                [gLDDAskAsked addObject:emptySig];
+                LDDDiagLog(@"[capture] skip: no keyplane (third-party keyboard?), views=%lu plane=%@",
+                           (unsigned long)ps.count, plane.length ? plane : @"-");
+            }
+            emptyLayout = nil;
+            return;
+        }
+        return;
+    }
+
     NSString *kind = LDDKeyboardKindForPlane(plane, ps);
     NSString *appearance = LDDAppearanceForLayout(target);
     NSString *sig = [NSString stringWithFormat:@"%@|%@", plane ?: kind ?: @"", appearance];
@@ -3433,7 +3541,11 @@ static void LDDAutoCaptureAsk(UIView *layout) {
 /// 键盘布局每次 layoutSubviews / 键盘出现时调用。
 /// 开关关着时只读一次最新的开关值就返回，开销可以忽略。
 static void LDDAutoCaptureKick(UIView *layout, NSString *reason) {
-    if (![LDDThemeManager shared].captureEnabled) {
+    LDDThemeManager *manager = [LDDThemeManager shared];
+    BOOL captureOn = manager.captureEnabled;
+    // 表情包是独立开关：抓键盘关着也能单独问一次（表情不走键盘视图）
+    BOOL emojiOn = manager.emojiPackEnabled && ![manager hasEmojiPackCapture];
+    if (!captureOn && !emojiOn) {
         // 关着的时候也留一行：下次日志里能直接看出「是开关关着」，
         // 而不是「开了却没反应」。10 秒最多一行，不刷屏。
         static NSTimeInterval lastOffLog = 0;
@@ -3709,7 +3821,7 @@ static BOOL gLDDLoggedLayoutDump = NO;
         // 1.0.28：这里不再取 currentTheme（那会触发整轮皮肤扫描 + 图片解码）。
         // 启动阶段只读一个开关值，成本几乎为零；皮肤等键盘真出现时再加载。
         BOOL enabled = [LDDThemeManager shared].enabled;
-        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.43", enabled ? 1 : 0);
+        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.44", enabled ? 1 : 0);
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
                                         NULL, LDDPreferencesChanged,
                                         (__bridge CFStringRef)LDDThemeDidChangeNotification,
