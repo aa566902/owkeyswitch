@@ -18,7 +18,10 @@
 # 使用 Xcode 自带 SDK；最低系统 16.0
 export TARGET = iphone:clang:latest:16.0
 export ARCHS = arm64 arm64e
-export THEOS_PACKAGE_SCHEME = rootless
+# 使用 ?= 以便 build-macos.sh 通过环境变量切换 rootless / rootful；
+# 若直接 make package 未指定，则默认 rootless（多巴胺 / palera1n rootless）。
+THEOS_PACKAGE_SCHEME ?= rootless
+export THEOS_PACKAGE_SCHEME
 
 # 安装后让「设置」与主界面重新加载，入口即时可见
 INSTALL_TARGET_PROCESSES = Preferences SpringBoard

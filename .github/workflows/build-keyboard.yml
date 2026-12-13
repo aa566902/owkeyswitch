@@ -34,5 +34,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: LowKeyKeyboard-deb
-          path: LowKeyKeyboard/packages/*.deb
+          path: LowKeyKeyboard/packages_final/*.deb
           if-no-files-found: error

@@ -42,13 +42,38 @@ echo "THEOS = $THEOS"
 VERSION="$(sed -n 's/^Version: //p' control)"
 echo "版本 = $VERSION"
 
-echo "====== 构建 rootless (arm64 + arm64e) ======"
+# 产物统一收集到 packages_final/，用明确文件名区分两种越狱环境
+OUT_DIR="packages_final"
+rm -rf "$OUT_DIR"
+mkdir -p "$OUT_DIR"
+
+echo "====== 构建 rootless / 无根 (多巴胺 Dopamine、palera1n rootless) ======"
+echo "       安装路径前缀 /var/jb，Architecture=iphoneos-arm64"
 make clean || true
 THEOS_PACKAGE_SCHEME=rootless make package
+cp packages/*.deb "$OUT_DIR/LowKeyKeyboard-rootless.deb"
+rm -f packages/*.deb
 
-echo "====== 构建 rootful (arm64 + arm64e) ======"
+echo "====== 校验 rootless 安装路径 (/var/jb) ======"
+if dpkg-deb -c "$OUT_DIR/LowKeyKeyboard-rootless.deb" | grep -q "var/jb/"; then
+  echo "rootless 路径正确: /var/jb"
+else
+  echo "警告: rootless deb 未包含 /var/jb 路径!" >&2
+fi
+
+echo "====== 构建 rootful / 有根 (传统越狱、palera1n rootful) ======"
+echo "       安装路径前缀 /，Architecture=iphoneos-arm"
 make clean || true
 THEOS_PACKAGE_SCHEME=rootful make package
+cp packages/*.deb "$OUT_DIR/LowKeyKeyboard-rootful.deb"
+rm -f packages/*.deb
+
+echo "====== 校验 rootful 安装路径 (根目录) ======"
+if dpkg-deb -c "$OUT_DIR/LowKeyKeyboard-rootful.deb" | grep -qE "[[:space:]]/\." && ! dpkg-deb -c "$OUT_DIR/LowKeyKeyboard-rootful.deb" | grep -q "var/jb/"; then
+  echo "rootful 路径正确: 根目录"
+else
+  echo "提示: 请人工复核 rootful deb 的安装路径。" >&2
+fi
 
 echo "====== 校验 arm64e 带 PAC 签名 (versioned ABI) ======"
 # 从打包前的 .dylib / bundle 中取 arm64e 切片，检查 cpusubtype
@@ -72,5 +97,12 @@ else
   done
 fi
 
+echo "====== 入口 plist 与架构自检 ======"
+for deb in packages_final/*.deb; do
+  echo "--- $(basename "$deb") ---"
+  dpkg-deb -c "$deb" | grep -E "PreferenceLoader/Preferences/LowKeyKeyboard.plist" \
+    && echo "  ✓ 含设置入口 plist" || echo "  ✗ 缺少设置入口 plist!" >&2
+done
+
 echo "====== 完成 ======"
-ls -lh packages/*.deb
+ls -lh packages_final/*.deb
