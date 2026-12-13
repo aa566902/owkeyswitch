@@ -19,8 +19,8 @@
 	<key>NSPrincipalClass</key>
 	<string>LDDRootListController</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0.36</string>
+	<string>1.0.37</string>
 	<key>CFBundleVersion</key>
-	<string>1.0.36</string>
+	<string>1.0.37</string>
 </dict>
 </plist>

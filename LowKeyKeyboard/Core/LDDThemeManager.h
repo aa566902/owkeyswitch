@@ -14,6 +14,9 @@ extern NSString *const LDDSwitchStateDidChangeNotification;
 extern NSString *const LDDSystemKeyCaptureRequestNotification;
 /// 逐键抓取完成时发出（Darwin），设置面板收到后刷新状态
 extern NSString *const LDDSystemKeyCaptureFinishedNotification;
+/// 自动抓取开关被打开时发出（Darwin），键盘进程收到后立刻抓当前这块键盘，
+/// 不用等用户再点一下输入框触发 layoutSubviews。
+extern NSString *const LDDCaptureEnabledDidChangeNotification;
 
 /// 写诊断日志到 /tmp/lowkey_diag.log（沙盒内外均可写），用于定位不生效问题
 /// 用 extern "C" 保证 .xm(ObjC++) 里调用时按 C 符号链接到 .m(ObjC) 的实现
@@ -82,9 +85,14 @@ void LDDInvalidatePrefsCache(void);
 - (BOOL)hasPendingSystemKeyCapture;
 - (void)clearSystemKeyCaptureRequest;
 
-/// 自动抓取去重：同一个平面 + 同一深浅 30 分钟内只抓一次，返回 NO 表示跳过
+/// 自动抓取去重：同一块键盘（同平面 + 同深浅）弹出期间只抓一次。
+/// 键盘收起后由键盘进程调 resetAutoCaptureDedupe，下次弹出重新抓。
 - (BOOL)shouldAutoCapturePlane:(nullable NSString *)plane appearance:(nullable NSString *)appearance;
 - (void)noteAutoCapturePlane:(nullable NSString *)plane appearance:(nullable NSString *)appearance;
+
+/// 清空自动抓取去重表。打开开关、键盘收起、手动抓取后调用，
+/// 保证「再弹一次键盘就再抓一次」，而不是被 30 分钟前的旧记录挡住。
+- (void)resetAutoCaptureDedupe;
 
 /// 请求时间戳（走偏好通道，跨进程可靠）
 - (NSTimeInterval)systemKeyCaptureRequestStamp;

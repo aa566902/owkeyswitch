@@ -792,23 +792,40 @@ static NSString *LDDCaptureFriendlyName(NSString *name, NSString *glyph) {
         [lower rangeOfString:@"go"].location != NSNotFound) return @"换行";
     if ([lower rangeOfString:@"shift"].location != NSNotFound ||
         [lower rangeOfString:@"caps"].location != NSNotFound) return @"大小写";
-    if ([lower rangeOfString:@"number"].location != NSNotFound) return @"123";
-    if ([lower rangeOfString:@"letter"].location != NSNotFound) return @"中英";
+
     if ([lower rangeOfString:@"globe"].location != NSNotFound ||
         [lower rangeOfString:@"international"].location != NSNotFound) return @"中英";
     if ([lower rangeOfString:@"emoji"].location != NSNotFound) return @"表情";
-    // 123 / #+= / 表情 这类键在系统里都叫 More-Key，键面字符比名字准
-    if ([lower rangeOfString:@"more"].location != NSNotFound &&
-        glyph.length >= 1 && glyph.length <= 4) return glyph;
-    if ([lower rangeOfString:@"more"].location != NSNotFound ||
-        [lower rangeOfString:@"symbol"].location != NSNotFound) return @"符号";
     if ([lower rangeOfString:@"dictation"].location != NSNotFound ||
         [lower rangeOfString:@"mic"].location != NSNotFound) return @"语音";
     if ([lower rangeOfString:@"tab"].location != NSNotFound) return @"切换";
     if ([lower rangeOfString:@"escape"].location != NSNotFound) return @"返回";
+
+    // 键面字符本身就是最好的文件名：字母 q…m、PQRS / WXYZ、，。？！ 都走这里。
+    // 必须放在下面的 "letter" 判断之前 —— 26 键的名字是
+    // Latin-Small-Letter-Small-Display-Q，里面带 "letter"，以前 26 张图全被
+    // 命名成「中英」，一个键盘里 26 个同名文件，看起来就是抓乱了。
+    if (glyph.length >= 1 && glyph.length <= 5) {
+        unichar c0 = [glyph characterAtIndex:0];
+        if (c0 >= 0xE000 && c0 <= 0xF8FF) return @"表情";   // 私有区图标（表情键）
+        NSCharacterSet *bad = [NSCharacterSet characterSetWithCharactersInString:@"/\\:*?\"<>|"];
+        NSString *g = [[glyph componentsSeparatedByCharactersInSet:bad]
+                       componentsJoinedByString:@"_"];
+        g = [g stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (g.length) return g;
+    }
+
+    if ([lower rangeOfString:@"number"].location != NSNotFound) return @"123";
+    if ([lower rangeOfString:@"letter"].location != NSNotFound) return @"中英";
+    // 123 / #+= / 表情 这类键在系统里都叫 More-Key，键面字符比名字准
+    if ([lower rangeOfString:@"more"].location != NSNotFound ||
+        [lower rangeOfString:@"symbol"].location != NSNotFound) return @"符号";
     if (glyph.length == 1) return glyph.lowercaseString;
     if (glyph.length > 1 && glyph.length <= 3) return glyph;
     if (n.length && n.length <= 8 && [n rangeOfString:@"-"].location == NSNotFound) return n;
+    // 名字最后一段通常就是键名：TenKey-Chinese-Pinyin-PQRS -> PQRS
+    NSString *tail = [n componentsSeparatedByString:@"-"].lastObject;
+    if (tail.length > 1 && tail.length <= 10) return tail;
     return @"key";
 }
 
@@ -994,27 +1011,56 @@ static NSArray<NSDictionary *> *LDDKeyplaneKeyRects(UIView *layout) {
     CGRect unionRect = CGRectZero;
     for (NSDictionary *d in raw) {
         CGRect r = [(NSValue *)d[@"rect"] CGRectValue];
+        // 个别占位键的 frame 会大得离谱，不能让它把整体范围撑坏
+        if (r.size.width > bounds.size.width * 1.6 || r.size.height > bounds.size.height * 1.6) continue;
         unionRect = (unionRect.size.width <= 0 && unionRect.size.height <= 0)
                     ? r : CGRectUnion(unionRect, r);
     }
+
+    // 键位 frame 是 keyplane 视图内部坐标，而 keyplane 往往按 375pt 参考宽度
+    // 生成、再整体拉伸到 390/393pt（iPhone 12 以后全系）。只做平移校正时，
+    // 左边对上了右边还会差十几点，裁出来就是「半颗键的切片」——26 键字母键
+    // 全是这个问题。这里按 keyplane 视图的实际尺寸把整块键区缩回去。
+    CGRect box = bounds;
+    for (UIView *sub in layout.subviews) {
+        NSString *cn = NSStringFromClass([sub class]) ?: @"";
+        if ([cn rangeOfString:@"keyplane" options:NSCaseInsensitiveSearch].location == NSNotFound) continue;
+        if (sub.bounds.size.width > 16 && sub.bounds.size.height > 16) {
+            box = [sub convertRect:sub.bounds toView:layout];
+            break;
+        }
+    }
+
     CGFloat sx = 1.0, sy = 1.0;
     if (unionRect.size.width <= 1.6 && unionRect.size.height <= 1.6) {
-        sx = bounds.size.width;                 // 归一化坐标
-        sy = bounds.size.height;
-    } else if (unionRect.size.height > 0 &&
-               (unionRect.size.height < bounds.size.height * 0.5 ||
-                unionRect.size.height > bounds.size.height * 1.5)) {
-        sy = bounds.size.height / unionRect.size.height;   // 参考尺寸不同，按高度等比还原
-        sx = sy;
+        sx = box.size.width;                 // 归一化坐标
+        sy = box.size.height;
+    } else if (unionRect.size.width > 1 && unionRect.size.height > 1) {
+        CGFloat rx = box.size.width / unionRect.size.width;
+        CGFloat ry = box.size.height / unionRect.size.height;
+        // 只接受三五个百分点的拉伸（375 -> 390/393 这类）。差得多的多是
+        // union 本身带边距或键盘还没画完，交给后面的锚点校正，别在这里硬拉。
+        if (rx > 0.93 && rx < 1.08) sx = rx;
+        if (ry > 0.93 && ry < 1.08) sy = ry;
+        if (fabs(sx - 1.0) < 0.015) sx = 1.0;   // 一两个像素的抖动不校正
+        if (fabs(sy - 1.0) < 0.015) sy = 1.0;
+    }
+    if (sx != 1.0 || sy != 1.0) {
+        LDDDiagLog(@"[capture] plane geometry mapped: union=%.1fx%.1f box=%.1fx%.1f s=%.3f/%.3f",
+                   unionRect.size.width, unionRect.size.height,
+                   box.size.width, box.size.height, sx, sy);
     }
     for (NSDictionary *d in raw) {
         CGRect r = [(NSValue *)d[@"rect"] CGRectValue];
-        CGRect scaled = CGRectMake(r.origin.x * sx, r.origin.y * sy,
+        CGRect mapped = CGRectMake(box.origin.x + (r.origin.x - unionRect.origin.x) * sx,
+                                   box.origin.y + (r.origin.y - unionRect.origin.y) * sy,
                                    r.size.width * sx, r.size.height * sy);
-        if (!CGRectIntersectsRect(scaled, bounds)) continue;
+        if (mapped.size.width < 4.0 || mapped.size.height < 4.0) continue;
+        // 边界外一点点的键先留着：后面还有锚点校正，校正完再判断
+        if (!CGRectIntersectsRect(CGRectInset(mapped, -2, -2), bounds)) continue;
         [result addObject:@{ @"name": d[@"name"],
                              @"display": d[@"display"],
-                             @"rect": [NSValue valueWithCGRect:scaled] }];
+                             @"rect": [NSValue valueWithCGRect:mapped] }];
     }
     return result;
 }
@@ -1091,51 +1137,134 @@ static CGFloat LDDMedianOf(NSArray<NSNumber *> *values) {
 }
 
 /// 用真实键视图校正 keyplane 的 rect。
-/// iOS 16 的键位数据给的是 keyplane 内部坐标，和键盘布局视图之间常常差一个平移
-/// （keyplane 视图有自己的 origin），26 键全键盘只有七八个特殊键有 UIKBKeyView，
-/// 剩下二十多颗全靠 keyplane 数据，坐标一偏就整片裁到空白。这里拿那几个真实
-/// 视图当锚点，按名字配对求出平移量，再套到所有 rect 上。
+/// iOS 16 的键位数据给的是 keyplane 内部坐标，和键盘布局视图之间除了平移，
+/// 还常差一个整体缩放（键位按 375pt 宽生成、键盘实际 390/393pt）。只修平移
+/// 时左边对上了右边会差半颗键，26 键字母键就全裁成「切片」。
+/// 这里用「视图尺寸 ÷ 平面尺寸」的中位数求 sx/sy（宽高各自算，空格这类
+/// 特殊宽度也不会带偏），再按名字配对求平移；只有残留误差确实变小才采用。
 static NSArray<NSDictionary *> *LDDAlignPlaneItems(NSArray<NSDictionary *> *items,
                                                    NSArray<UIView *> *viewKeys,
                                                    UIView *layout) {
-    if (items.count < 8 || viewKeys.count < 2) return nil;
-    NSMutableArray<NSNumber *> *dxs = [NSMutableArray array];
-    NSMutableArray<NSNumber *> *dys = [NSMutableArray array];
+    if (items.count < 6 || viewKeys.count < 2) return nil;
+
+    NSMutableArray<NSDictionary *> *pairs = [NSMutableArray array];
+    NSMutableArray<NSDictionary *> *fallbackPairs = [NSMutableArray array];
     for (UIView *kv in viewKeys) {
-        if (!kv || kv.hidden) continue;
+        if (!kv || kv.hidden || kv.alpha <= 0.02) continue;
         CGRect vr = [kv convertRect:kv.bounds toView:layout];
         if (vr.size.width < 8 || vr.size.height < 8) continue;
         NSString *kn = LDDKeyName(kv).lowercaseString ?: @"";
-        NSDictionary *best = nil;
-        CGFloat bestDist = CGFLOAT_MAX;
+
+        NSDictionary *named = nil;
+        CGFloat namedDist = CGFLOAT_MAX;
+        NSDictionary *nearest = nil;
+        CGFloat nearDist = CGFLOAT_MAX;
         for (NSDictionary *item in items) {
             CGRect r = [(NSValue *)item[@"rect"] CGRectValue];
-            NSString *in = [(NSString *)item[@"name"] lowercaseString] ?: @"";
-            BOOL nameOK = kn.length >= 2 && in.length >= 2 &&
-                          ([in isEqualToString:kn] || [in containsString:kn] || [kn containsString:in]);
             CGFloat dist = hypot(CGRectGetMidX(r) - CGRectGetMidX(vr),
                                  CGRectGetMidY(r) - CGRectGetMidY(vr));
-            if (nameOK) dist *= 0.25;          // 名字对得上的更可信
-            if (dist < bestDist) { bestDist = dist; best = item; }
+            if (dist < nearDist) { nearDist = dist; nearest = item; }
+            if (kn.length < 2) continue;
+            NSString *in = [(NSString *)item[@"name"] lowercaseString] ?: @"";
+            if (in.length < 2) continue;
+            BOOL nameOK = [in isEqualToString:kn] ||
+                          [in containsString:kn] || [kn containsString:in];
+            if (nameOK && dist < namedDist) { namedDist = dist; named = item; }
         }
-        if (!best || bestDist > layout.bounds.size.width * 0.5) continue;
-        CGRect r = [(NSValue *)best[@"rect"] CGRectValue];
-        [dxs addObject:@(CGRectGetMidX(vr) - CGRectGetMidX(r))];
-        [dys addObject:@(CGRectGetMidY(vr) - CGRectGetMidY(r))];
+        if (named) {
+            [pairs addObject:@{ @"plane": named[@"rect"],
+                                @"view": [NSValue valueWithCGRect:vr] }];
+        } else if (nearest && nearDist < 90.0) {
+            // 键名对不上（有些版本视图名是空的）时用最近的键兜底：
+            // 整体缩放只有几个百分点，最近邻不会配错行。
+            [fallbackPairs addObject:@{ @"plane": nearest[@"rect"],
+                                        @"view": [NSValue valueWithCGRect:vr] }];
+        }
     }
-    if (dxs.count < 2) return nil;
-    CGFloat dx = LDDMedianOf(dxs), dy = LDDMedianOf(dys);
-    if (fabs(dx) < 3.0 && fabs(dy) < 3.0) return nil;
+    if (pairs.count < 2) pairs = fallbackPairs;
+    if (pairs.count < 2) return nil;
+
+    NSMutableArray<NSNumber *> *sxSamples = [NSMutableArray array];
+    NSMutableArray<NSNumber *> *sySamples = [NSMutableArray array];
+    for (NSDictionary *p in pairs) {
+        CGRect pr = [(NSValue *)p[@"plane"] CGRectValue];
+        CGRect vr = [(NSValue *)p[@"view"] CGRectValue];
+        if (pr.size.width < 4 || pr.size.height < 4) continue;
+        [sxSamples addObject:@(vr.size.width / pr.size.width)];
+        [sySamples addObject:@(vr.size.height / pr.size.height)];
+    }
+    if (sxSamples.count < 2) return nil;
+    CGFloat sx = LDDMedianOf(sxSamples);
+    CGFloat sy = LDDMedianOf(sySamples);
+    if (!isfinite(sx) || sx < 0.6 || sx > 1.6) sx = 1.0;
+    if (!isfinite(sy) || sy < 0.6 || sy > 1.6) sy = 1.0;
+    // 缩放要有多个锚点、而且彼此一致才敢用：特殊键（shift / 空格）的高度
+    // 有时和字母键不同，一两个样本算出来的比例会把所有键都带歪。
+    if (sxSamples.count >= 3) {
+        CGFloat lo = 99, hi = 0;
+        for (NSNumber *n in sxSamples) { lo = MIN(lo, n.doubleValue); hi = MAX(hi, n.doubleValue); }
+        if (hi - lo > 0.05) sx = 1.0;
+    } else {
+        sx = 1.0;
+    }
+    if (sySamples.count >= 3) {
+        CGFloat lo = 99, hi = 0;
+        for (NSNumber *n in sySamples) { lo = MIN(lo, n.doubleValue); hi = MAX(hi, n.doubleValue); }
+        if (hi - lo > 0.05) sy = 1.0;
+    } else {
+        sy = 1.0;
+    }
+
+    NSMutableArray<NSNumber *> *dxSamples = [NSMutableArray array];
+    NSMutableArray<NSNumber *> *dySamples = [NSMutableArray array];
+    NSMutableArray<NSNumber *> *distBefore = [NSMutableArray array];
+    NSMutableArray<NSNumber *> *distAfter = [NSMutableArray array];
+    for (NSDictionary *p in pairs) {
+        CGRect pr = [(NSValue *)p[@"plane"] CGRectValue];
+        CGRect vr = [(NSValue *)p[@"view"] CGRectValue];
+        [dxSamples addObject:@(CGRectGetMidX(vr) - CGRectGetMidX(pr) * sx)];
+        [dySamples addObject:@(CGRectGetMidY(vr) - CGRectGetMidY(pr) * sy)];
+        [distBefore addObject:@(hypot(CGRectGetMidX(vr) - CGRectGetMidX(pr),
+                                      CGRectGetMidY(vr) - CGRectGetMidY(pr)))];
+    }
+    CGFloat dx = LDDMedianOf(dxSamples);
+    CGFloat dy = LDDMedianOf(dySamples);
+    for (NSDictionary *p in pairs) {
+        CGRect pr = [(NSValue *)p[@"plane"] CGRectValue];
+        CGRect vr = [(NSValue *)p[@"view"] CGRectValue];
+        [distAfter addObject:@(hypot(CGRectGetMidX(vr) - (CGRectGetMidX(pr) * sx + dx),
+                                     CGRectGetMidY(vr) - (CGRectGetMidY(pr) * sy + dy)))];
+    }
+    CGFloat before = LDDMedianOf(distBefore), after = LDDMedianOf(distAfter);
+
+    BOOL scaleChanged = fabs(sx - 1.0) > 0.012 || fabs(sy - 1.0) > 0.012;
+    BOOL moved = fabs(dx) > 2.0 || fabs(dy) > 2.0;
+    if (!scaleChanged && !moved) return nil;
+    if (!(after < before - 0.5)) return nil;   // 校正后没变准就不动
 
     NSMutableArray<NSDictionary *> *aligned = [NSMutableArray arrayWithCapacity:items.count];
+    CGRect bounds = layout.bounds;
     for (NSDictionary *item in items) {
         CGRect r = [(NSValue *)item[@"rect"] CGRectValue];
+        // 有真实键视图的键：直接用视图自己在布局里的 rect，最准
+        id v = item[@"view"];
+        if ([v isKindOfClass:[UIView class]]) {
+            UIView *kv = v;
+            CGRect vr = [kv convertRect:kv.bounds toView:layout];
+            if (!kv.hidden && vr.size.width >= 8 && vr.size.height >= 8) r = vr;
+        } else {
+            r = CGRectMake(r.origin.x * sx + dx, r.origin.y * sy + dy,
+                           r.size.width * sx, r.size.height * sy);
+        }
+        if (r.size.width < 4 || r.size.height < 4) continue;
+        if (!CGRectIntersectsRect(CGRectInset(r, -4, -4), bounds)) continue;
         NSMutableDictionary *m = [item mutableCopy];
-        m[@"rect"] = [NSValue valueWithCGRect:CGRectOffset(r, dx, dy)];
+        m[@"rect"] = [NSValue valueWithCGRect:r];
         [aligned addObject:m];
     }
-    LDDDiagLog(@"[capture] aligned plane rects dx=%.1f dy=%.1f anchors=%lu",
-               dx, dy, (unsigned long)dxs.count);
+    LDDDiagLog(@"[capture] aligned plane: sx=%.3f sy=%.3f dx=%.1f dy=%.1f anchors=%lu err %.1f->%.1f items=%lu",
+               sx, sy, dx, dy, (unsigned long)pairs.count, before, after,
+               (unsigned long)aligned.count);
     return aligned;
 }
 
@@ -1294,7 +1423,11 @@ static BOOL LDDCaptureSystemKeysNow(UIView *hintLayout, BOOL automatic) {
     for (UIView *cand in layouts) {
         NSArray<UIView *> *ks = LDDCaptureKeysInLayout(cand);
         NSArray<NSDictionary *> *ps = LDDKeyplaneKeyRects(cand);
+        // 触发本次抓取的布局就是用户眼前这一块，优先用它：同一时刻可能还挂着
+        // 候选栏、上一页键盘的布局，键数差不多时选错了，rect 的坐标系就跟着错，
+        // 裁出来每张都是半颗键（26 键看起来「抓乱了」）。
         NSInteger score = MAX((NSInteger)ks.count, (NSInteger)ps.count);
+        if (hintLayout && cand == hintLayout) score += 8;
         if (score > bestScore) {
             bestScore = score;
             layout = cand;
@@ -1330,10 +1463,11 @@ static BOOL LDDCaptureSystemKeysNow(UIView *hintLayout, BOOL automatic) {
         }
     } @catch (__unused NSException *e) {}
 
-    // 自动抓取去重：同一个平面 + 同一深浅 30 分钟内只留一条记录。
-    // 键盘一弹出 layoutSubviews 会连调很多次，不去重会瞬间刷十几条。
+    // 自动抓取去重：同一块键盘（同平面 + 同深浅）弹出期间只抓一次。
+    // 键盘一弹出 layoutSubviews 会连调很多次，不去重会瞬间刷十几条；
+    // 键盘收起后去重表会被清掉，下次弹出重新抓。
     if (automatic && ![manager shouldAutoCapturePlane:planeName appearance:appearance]) {
-        LDDDiagLog(@"[capture] auto skip, plane=%@ appearance=%@ already captured",
+        LDDDiagLog(@"[capture] auto skip, plane=%@ appearance=%@ captured in this keyboard session",
                    planeName.length ? planeName : keyboardKind, appearance);
         return YES;
     }
@@ -1388,6 +1522,25 @@ static BOOL LDDCaptureSystemKeysNow(UIView *hintLayout, BOOL automatic) {
         return ra.origin.x < rb.origin.x ? NSOrderedAscending : NSOrderedDescending;
     }];
 
+    // 抓取不正时靠这几行定位：平面矩形和真实键视图差多少、是不是缩放没还原。
+    if (items.count >= 3) {
+        NSMutableString *gs = [NSMutableString string];
+        for (NSUInteger i = 0; i < MIN(items.count, (NSUInteger)4); i++) {
+            CGRect r = [(NSValue *)items[i][@"rect"] CGRectValue];
+            [gs appendFormat:@"%@(%.1f,%.1f %.1fx%.1f) ", items[i][@"name"] ?: @"?",
+             r.origin.x, r.origin.y, r.size.width, r.size.height];
+        }
+        LDDDiagLog(@"[capture] plane sample: %@", gs);
+        NSMutableString *vs = [NSMutableString string];
+        for (NSUInteger i = 0; i < MIN(viewKeys.count, (NSUInteger)4); i++) {
+            UIView *kv = viewKeys[i];
+            CGRect r = [kv convertRect:kv.bounds toView:layout];
+            [vs appendFormat:@"%@(%.1f,%.1f %.1fx%.1f) ", LDDKeyName(kv) ?: @"?",
+             r.origin.x, r.origin.y, r.size.width, r.size.height];
+        }
+        LDDDiagLog(@"[capture] view sample: %@", vs);
+    }
+
     // 3) 抓的是「系统原生键盘」：临时藏掉插件自己加的覆盖层、逐键贴图层和底板图
     NSMutableArray<UIView *> *hiddenViews = [NSMutableArray array];
     for (NSDictionary *item in items) {
@@ -1426,20 +1579,31 @@ static BOOL LDDCaptureSystemKeysNow(UIView *hintLayout, BOOL automatic) {
     UIImage *snapshot = LDDSnapshotOfView(snapshotRoot, scale);
     if (!snapshot && snapshotRoot != layout) snapshot = LDDSnapshotOfView(layout, scale);
 
+    CGRect layoutInRoot = [layout convertRect:layout.bounds toView:snapshotRoot];
+    LDDDiagLog(@"[capture] layout=%@ root=%@ layoutInRoot=(%.1f,%.1f %.1fx%.1f) bounds=(%.1fx%.1f)",
+               NSStringFromClass([layout class]), NSStringFromClass([snapshotRoot class]),
+               layoutInRoot.origin.x, layoutInRoot.origin.y,
+               layoutInRoot.size.width, layoutInRoot.size.height,
+               layout.bounds.size.width, layout.bounds.size.height);
+
     NSInteger blankCount = 0;
     NSMutableArray<NSDictionary *> *entries = LDDCropItems(items, layout, snapshotRoot, snapshot, scale, &blankCount);
-    // 26 键全键盘只有七八个特殊键有真实视图，其余全靠 keyplane 坐标。
-    // 万一这套坐标和布局视图之间差了平移，按锚点校正后再裁一遍，取命中多的那次。
-    if (entries.count < items.count * 0.6) {
-        NSArray<NSDictionary *> *aligned = LDDAlignPlaneItems(items, viewKeys, layout);
-        if (aligned) {
-            NSInteger blank2 = 0;
-            NSMutableArray<NSDictionary *> *entries2 = LDDCropItems(aligned, layout, snapshotRoot, snapshot, scale, &blank2);
-            if (entries2.count > entries.count) {
-                entries = entries2;
-                items = [aligned mutableCopy];
-                blankCount = blank2;
-            }
+    // 26 键字母键没有真实视图，全靠 keyplane 几何。几何一旦带整体缩放，
+    // 33 颗照样能裁出 33 张图（只是每张都是半颗键的切片），用「裁出几张」
+    // 根本判断不出来。这里无条件试一次锚点校正（缩放 + 平移），校正后
+    // 能裁出的键不比现在少，就用校正结果。
+    NSArray<NSDictionary *> *aligned = LDDAlignPlaneItems(items, viewKeys, layout);
+    if (aligned) {
+        NSInteger blank2 = 0;
+        NSMutableArray<NSDictionary *> *entries2 = LDDCropItems(aligned, layout, snapshotRoot,
+                                                                snapshot, scale, &blank2);
+        // 校正后的边缘键可能被裁掉一两颗（rect 已经贴到键盘边），只要差距在
+        // 3 颗以内就采用：几何对了比多两颗垃圾图重要。
+        if (entries2.count + 3 >= entries.count) {
+            entries = entries2;
+            items = [aligned mutableCopy];
+            blankCount = blank2;
+            LDDDiagLog(@"[capture] using aligned geometry (%lu keys)", (unsigned long)entries.count);
         }
     }
 
@@ -1627,9 +1791,19 @@ static void LDDAutoCapturePerform(UIView *layout, NSInteger attempt) {
 }
 
 /// 键盘布局每次 layoutSubviews / 键盘出现时调用。
-/// 开关关着时只读一次缓存值就返回，开销可以忽略。
+/// 开关关着时只读一次最新的开关值就返回，开销可以忽略。
 static void LDDAutoCaptureKick(UIView *layout, NSString *reason) {
-    if (![LDDThemeManager shared].captureEnabled) return;
+    if (![LDDThemeManager shared].captureEnabled) {
+        // 关着的时候也留一行：下次日志里能直接看出「是开关关着」，
+        // 而不是「开了却没反应」。10 秒最多一行，不刷屏。
+        static NSTimeInterval lastOffLog = 0;
+        NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+        if (now - lastOffLog > 10.0) {
+            lastOffLog = now;
+            LDDDiagLog(@"[capture] auto off (switch disabled), skip %@", reason ?: @"?");
+        }
+        return;
+    }
     static NSTimeInterval lastKick = 0;
     NSTimeInterval now = [NSDate date].timeIntervalSince1970;
     if (now - lastKick < 1.2) return;      // 布局回调很密，限个速
@@ -1645,6 +1819,21 @@ static void LDDPreferencesChanged(CFNotificationCenterRef center, void *observer
     dispatch_async(dispatch_get_main_queue(), ^{
         [[LDDThemeManager shared] reloadThemes];
         LDDRefreshKeyboards(YES);
+    });
+}
+
+/// 用户刚把「抓取系统键盘」开关打开：当前这块键盘可能早就显示着、不会再调
+/// layoutSubviews，这里主动抓一次，做到「打开开关就抓当前这块」。
+static void LDDCaptureEnableChanged(CFNotificationCenterRef center, void *observer,
+                                    CFStringRef name, const void *object, CFDictionaryRef userInfo) {
+    LDDInvalidatePrefsCache();
+    dispatch_async(dispatch_get_main_queue(), ^{
+        LDDThemeManager *m = [LDDThemeManager shared];
+        if (!m.captureEnabled) return;
+        NSArray<UIView *> *vis = LDDVisibleKeyboardLayouts();
+        LDDDiagLog(@"[capture] switch on -> kick, visible layouts=%lu", (unsigned long)vis.count);
+        if (vis.count == 0) return;
+        LDDAutoCaptureKick(vis.firstObject, @"switch-on");
     });
 }
 
@@ -1822,6 +2011,13 @@ static BOOL gLDDLoggedLayoutDump = NO;
     });
 }
 
+- (void)viewDidDisappear:(BOOL)animated {
+    %orig;
+    // 键盘收起 = 这一轮结束：清掉去重表，下次弹出同一块键盘时还会再抓一次。
+    // 不清的话，用户关掉键盘再打开，只会在日志里看到一句 already captured。
+    [[LDDThemeManager shared] resetAutoCaptureDedupe];
+}
+
 %end
 
 #pragma mark - 初始化
@@ -1868,7 +2064,7 @@ static BOOL gLDDLoggedLayoutDump = NO;
         // 1.0.28：这里不再取 currentTheme（那会触发整轮皮肤扫描 + 图片解码）。
         // 启动阶段只读一个开关值，成本几乎为零；皮肤等键盘真出现时再加载。
         BOOL enabled = [LDDThemeManager shared].enabled;
-        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.36", enabled ? 1 : 0);
+        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.37", enabled ? 1 : 0);
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
                                         NULL, LDDPreferencesChanged,
                                         (__bridge CFStringRef)LDDThemeDidChangeNotification,
@@ -1882,6 +2078,12 @@ static BOOL gLDDLoggedLayoutDump = NO;
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
                                         NULL, LDDCaptureRequested,
                                         (__bridge CFStringRef)LDDSystemKeyCaptureRequestNotification,
+                                        NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
+
+        // 自动抓取开关刚被打开 -> 立刻抓当前这块键盘（不用等下一次布局回调）
+        CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
+                                        NULL, LDDCaptureEnableChanged,
+                                        (__bridge CFStringRef)LDDCaptureEnabledDidChangeNotification,
                                         NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
 
     }

@@ -13,6 +13,7 @@ NSString *const LDDThemeDidChangeNotification       = @"lk_theme_changed";
 NSString *const LDDSwitchStateDidChangeNotification = @"lk_switch_changed";
 NSString *const LDDSystemKeyCaptureRequestNotification  = @"lk_capture_keys";
 NSString *const LDDSystemKeyCaptureFinishedNotification = @"lk_capture_done";
+NSString *const LDDCaptureEnabledDidChangeNotification  = @"lk_capture_enabled";
 
 static NSString *const kLDDDomain = @"com.lowkey.keyboard";
 static NSString *const kLDDEnabledKey = @"enabled";
@@ -168,6 +169,7 @@ static NSArray<NSString *> *LDDSharedPrefsPaths(void) {
 }
 
 static id LDDPreferencesCopy(NSString *key);
+static id LDDPreferencesCopyValue(NSString *key, BOOL quiet);
 static void LDDPreferencesSet(NSString *key, id value);
 
 // ---------------------------------------------------------------------
@@ -234,6 +236,12 @@ static NSString *LDDNewestPrefsPath(NSDictionary **outDict) {
 }
 
 static id LDDPreferencesCopy(NSString *key) {
+    return LDDPreferencesCopyValue(key, NO);
+}
+
+/// quiet=YES 时不写「读了哪个文件」的日志。开关值每次键盘布局回调都要确认，
+/// 写日志会把诊断文件刷满。
+static id LDDPreferencesCopyValue(NSString *key, BOOL quiet) {
     // 0) 同进程刚写过的值优先，保证 UI 与用户最后一次操作一致
     id override = gLDDWriteOverrides[key];
     if (override) return override;
@@ -243,7 +251,7 @@ static id LDDPreferencesCopy(NSString *key) {
     NSString *newestPath = LDDNewestPrefsPath(&newest);
     id value = newest[key];
     if (value != nil) {
-        LDDDiagLog(@"[prefs] %@ <- %@ = %@", key, newestPath ?: @"(none)", value);
+        if (!quiet) LDDDiagLog(@"[prefs] %@ <- %@ = %@", key, newestPath ?: @"(none)", value);
         return value;
     }
 
@@ -252,12 +260,12 @@ static id LDDPreferencesCopy(NSString *key) {
         if ([path isEqualToString:newestPath]) continue;
         id alt = [NSDictionary dictionaryWithContentsOfFile:path][key];
         if (alt != nil) {
-            LDDDiagLog(@"[prefs] %@ <- %@ = %@", key, path, alt);
+            if (!quiet) LDDDiagLog(@"[prefs] %@ <- %@ = %@", key, path, alt);
             return alt;
         }
     }
 
-    LDDDiagLog(@"[prefs] %@ <- NOT FOUND (will use default)", key);
+    if (!quiet) LDDDiagLog(@"[prefs] %@ <- NOT FOUND (will use default)", key);
     return nil;
 }
 
@@ -533,20 +541,28 @@ static NSString *LDDMatchImage(NSArray<NSString *> *files, NSArray<NSString *> *
 }
 
 /// 自动抓取开关默认关闭。打开后键盘一出现就自动逐键抓取并按键盘类型命名。
+/// 这里刻意不走进程内缓存：面板刚把开关关掉时，kbd / App 进程里的缓存可能
+/// 还是 1，键盘一弹又抓一次（日志里「captureEnabled=0 却 auto armed」就是这个）。
+/// 只有键盘布局回调会问这个值，而且已限频到 1.2 秒一次，直接读盘可以接受。
 - (BOOL)captureEnabled {
-    id v = LDDPreferencesCopyCached(kLDDCaptureEnabledKey);
+    id v = LDDPreferencesCopyValue(kLDDCaptureEnabledKey, YES);
     if (!v) return NO;
     return [v respondsToSelector:@selector(boolValue)] ? [v boolValue] : NO;
 }
 
 - (void)setCaptureEnabled:(BOOL)on {
     LDDPreferencesSet(kLDDCaptureEnabledKey, @(on));
-    if (!on) {
+    if (on) {
+        // 重新打开开关 = 重新开始一轮：清掉旧的去重表，并把「现在就抓」的通知
+        // 发给键盘进程，当前这块已经显示着的键盘立刻抓一次。
+        [self resetAutoCaptureDedupe];
+    } else {
         // 关掉时把挂着的请求一起撤掉，避免键盘进程还在等
         LDDPreferencesSet(kLDDCaptureRequestKey, @(0));
         LDDPreferencesSet(kLDDCaptureHandledKey, @(0));
     }
     LDDPostDarwinNotification(LDDThemeDidChangeNotification);
+    if (on) LDDPostDarwinNotification(LDDCaptureEnabledDidChangeNotification);
 }
 
 - (void)ensureDirectories {
@@ -1234,12 +1250,16 @@ static NSData *LDDDemoBackgroundPNG(void) {
 
 #pragma mark - 自动抓取（开关打开后键盘一出现就抓）
 
-/// 同一平面 + 同一深浅 30 分钟内只自动抓一次。
+/// 同一平面 + 同一深浅，一次键盘弹出期间只抓一次。
 /// 键盘每次弹出、每次切输入框都会调 layoutSubviews，不去重会瞬间刷出
 /// 十几条一样的记录；但换九宫格 / 切深色属于不同签名，仍会各抓一次。
-/// 旧版本写出来的皮肤是「只有最后一页」的残缺皮肤，去重表里却记着各平面
-/// 已经抓过，用户升级后 30 分钟内不会重抓，面板里就一直是 6 颗键的那套。
-/// 进新格式时清一次去重表，打开开关后各平面自动补抓。
+///
+/// 1.0.37 前这里是 30 分钟：用户关掉开关再打开、或者过一会儿重新弹键盘，
+/// 日志里只会看到 `auto skip ... already captured`，看起来就是「开关开了却
+/// 永远抓不到」。现在改成「一次弹出 = 一次抓取」：窗口缩到 12 秒只用来吞掉
+/// 同一次弹出里的布局风暴，键盘收起时由键盘进程调 resetAutoCaptureDedupe 清零。
+static const NSTimeInterval kLDDAutoCaptureWindow = 12.0;
+
 - (void)migrateCaptureFormatIfNeeded {
     NSInteger value = [LDDPreferencesCopyCached(kLDDCaptureFormatKey) integerValue];
     if (value >= kLDDCaptureFormatValue) return;
@@ -1261,7 +1281,8 @@ static NSData *LDDDemoBackgroundPNG(void) {
     id mapValue = LDDPreferencesCopy(kLDDAutoCaptureMapKey);
     if ([mapValue isKindOfClass:[NSDictionary class]]) {
         id t = ((NSDictionary *)mapValue)[sig];
-        if ([t respondsToSelector:@selector(doubleValue)] && now - [t doubleValue] < 1800.0) {
+        if ([t respondsToSelector:@selector(doubleValue)] &&
+            now - [t doubleValue] < kLDDAutoCaptureWindow) {
             return NO;
         }
     }
@@ -1270,7 +1291,7 @@ static NSData *LDDDemoBackgroundPNG(void) {
     id lastAt = LDDPreferencesCopy(kLDDAutoCaptureAtKey);
     NSTimeInterval at = [lastAt respondsToSelector:@selector(doubleValue)] ? [lastAt doubleValue] : 0;
     if ([lastSig isKindOfClass:[NSString class]] && [lastSig isEqualToString:sig] &&
-        now - at < 1800.0) {
+        now - at < kLDDAutoCaptureWindow) {
         return NO;
     }
     return YES;
@@ -1299,6 +1320,13 @@ static NSData *LDDDemoBackgroundPNG(void) {
     LDDPreferencesSet(kLDDAutoCaptureMapKey, map);
     LDDPreferencesSet(kLDDAutoCaptureSigKey, sig);
     LDDPreferencesSet(kLDDAutoCaptureAtKey, @(now));
+}
+
+- (void)resetAutoCaptureDedupe {
+    LDDPreferencesSet(kLDDAutoCaptureMapKey, @{});
+    LDDPreferencesSet(kLDDAutoCaptureSigKey, @"");
+    LDDPreferencesSet(kLDDAutoCaptureAtKey, @0);
+    LDDDiagLog(@"[capture] dedupe reset");
 }
 
 - (nullable NSDictionary *)lastSystemKeyCaptureInfo {
