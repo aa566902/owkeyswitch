@@ -25,6 +25,7 @@ static NSString *const kLDDCaptureHandledKey = @"captureHandled";
 static NSString *const kLDDCaptureZipKey     = @"captureZip";
 static NSString *const kLDDCaptureCountKey   = @"captureCount";
 static NSString *const kLDDCaptureTimeKey    = @"captureTime";
+static NSString *const kLDDCaptureErrorKey   = @"captureError";
 
 // =====================================================================
 //  跨进程偏好（v1.0.3 重写：多路径 + 诊断）
@@ -845,6 +846,26 @@ static NSData *LDDDemoBackgroundPNG(void) {
     if (![LDDZipWriter writeZipAtPath:zipPath fromDirectory:packageDir error:error]) {
         return nil;
     }
+
+    // 抓取多发生在 App 进程，它只写自己读得到的那套根目录（沙盒下是
+    // /var/jb/var/mobile/...），而设置进程读的是 /var/mobile/...，
+    // 不镜像的话面板里永远看不到刚抓到的这套皮肤。
+    for (NSString *root in [LDDThemeManager rootDirectoryCandidates]) {
+        NSString *skinRoot = [root stringByAppendingPathComponent:@"Skins"];
+        NSString *mirror = [skinRoot stringByAppendingPathComponent:baseName];
+        if (![mirror isEqualToString:packageDir]) {
+            [fm createDirectoryAtPath:skinRoot withIntermediateDirectories:YES attributes:nil error:NULL];
+            [fm removeItemAtPath:mirror error:NULL];
+            [fm copyItemAtPath:packageDir toPath:mirror error:NULL];
+        }
+        NSString *exportRoot = [root stringByAppendingPathComponent:@"Exports"];
+        NSString *mirrorZip = [exportRoot stringByAppendingPathComponent:zipPath.lastPathComponent];
+        if (![mirrorZip isEqualToString:zipPath]) {
+            [fm createDirectoryAtPath:exportRoot withIntermediateDirectories:YES attributes:nil error:NULL];
+            [fm removeItemAtPath:mirrorZip error:NULL];
+            [fm copyItemAtPath:zipPath toPath:mirrorZip error:NULL];
+        }
+    }
     LDDDiagLog(@"[export] skin format template -> %@", zipPath);
     return zipPath;
 }
@@ -964,6 +985,15 @@ static NSData *LDDDemoBackgroundPNG(void) {
 
     // 文件通道读不到时退回偏好通道（抓取的进程写到 /var/jb 前缀时，
     // 设置进程可能看不到那个文件，但偏好是双写的，一定能读到）
+    id errValue = LDDPreferencesCopy(kLDDCaptureErrorKey);
+    if ([errValue isKindOfClass:[NSString class]] && [errValue length] > 0) {
+        id tv = LDDPreferencesCopy(kLDDCaptureTimeKey);
+        return @{
+            @"time": [tv respondsToSelector:@selector(doubleValue)] ? tv : @0,
+            @"count": @0,
+            @"error": errValue,
+        };
+    }
     id timeValue = LDDPreferencesCopy(kLDDCaptureTimeKey);
     if (![timeValue respondsToSelector:@selector(doubleValue)]) return nil;
     NSTimeInterval t = [timeValue doubleValue];
@@ -987,6 +1017,21 @@ static NSString *LDDCaptureSafeName(NSString *name) {
         [s replaceOccurrencesOfString:bad withString:@"_" options:0 range:NSMakeRange(0, s.length)];
     }
     return s.length ? s : @"key";
+}
+
+- (void)noteSystemKeyCaptureFailure:(nullable NSString *)reason {
+    NSString *text = [reason isKindOfClass:[NSString class]] && reason.length ? reason : @"抓取失败，请再试一次";
+    NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+    NSDictionary *info = @{ @"time": @(now), @"count": @0, @"error": text };
+    NSData *data = [NSJSONSerialization dataWithJSONObject:info options:0 error:NULL];
+    for (NSString *root in [LDDThemeManager rootDirectoryCandidates]) {
+        [[NSFileManager defaultManager] createDirectoryAtPath:root
+                                  withIntermediateDirectories:YES attributes:nil error:NULL];
+        [data writeToFile:[root stringByAppendingPathComponent:@"capture_last.json"] atomically:YES];
+    }
+    LDDPreferencesSet(kLDDCaptureErrorKey, text);
+    LDDPreferencesSet(kLDDCaptureTimeKey, @(now));
+    LDDDiagLog(@"[capture] failed: %@", text);
 }
 
 - (nullable NSString *)exportSystemKeyCapture:(NSArray<NSDictionary *> *)keys
@@ -1037,7 +1082,11 @@ static NSString *LDDCaptureSafeName(NSString *name) {
         }
         [usedFiles addObject:unique];
 
-        NSString *imageName = [NSString stringWithFormat:@"%@.png", unique];
+        // 文件名带 @3x：LDDKeyImageInDirectory 靠后缀还原 scale，
+        // 不带后缀时 UIImage 会按 1x 解释，贴图会被放大三倍。
+        NSInteger scaleInt = (NSInteger)llround(scale > 0 ? scale : 3.0);
+        if (scaleInt < 1) scaleInt = 3;
+        NSString *imageName = [NSString stringWithFormat:@"%@@%ldx.png", unique, (long)scaleInt];
         NSData *png = UIImagePNGRepresentation(image);
         if (!png.length) continue;
         NSString *imagePath = [keysDir stringByAppendingPathComponent:imageName];
@@ -1142,6 +1191,26 @@ static NSString *LDDCaptureSafeName(NSString *name) {
         return nil;
     }
 
+    // 抓取多发生在 App 进程，它只写自己读得到的那套根目录（沙盒下是
+    // /var/jb/var/mobile/...），而设置进程读的是 /var/mobile/...，
+    // 不镜像的话面板里永远看不到刚抓到的这套皮肤。
+    for (NSString *root in [LDDThemeManager rootDirectoryCandidates]) {
+        NSString *skinRoot = [root stringByAppendingPathComponent:@"Skins"];
+        NSString *mirror = [skinRoot stringByAppendingPathComponent:baseName];
+        if (![mirror isEqualToString:packageDir]) {
+            [fm createDirectoryAtPath:skinRoot withIntermediateDirectories:YES attributes:nil error:NULL];
+            [fm removeItemAtPath:mirror error:NULL];
+            [fm copyItemAtPath:packageDir toPath:mirror error:NULL];
+        }
+        NSString *exportRoot = [root stringByAppendingPathComponent:@"Exports"];
+        NSString *mirrorZip = [exportRoot stringByAppendingPathComponent:zipPath.lastPathComponent];
+        if (![mirrorZip isEqualToString:zipPath]) {
+            [fm createDirectoryAtPath:exportRoot withIntermediateDirectories:YES attributes:nil error:NULL];
+            [fm removeItemAtPath:mirrorZip error:NULL];
+            [fm copyItemAtPath:zipPath toPath:mirrorZip error:NULL];
+        }
+    }
+
     NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
     NSDictionary *info = @{
         @"time": @(now),
@@ -1158,6 +1227,7 @@ static NSString *LDDCaptureSafeName(NSString *name) {
     LDDPreferencesSet(kLDDCaptureZipKey, zipPath);
     LDDPreferencesSet(kLDDCaptureCountKey, @(manifest.count));
     LDDPreferencesSet(kLDDCaptureTimeKey, @(now));
+    LDDPreferencesSet(kLDDCaptureErrorKey, @"");
 
     // 请求标记为已处理，避免别的进程重复抓
     NSTimeInterval req = [self systemKeyCaptureRequestStamp];

@@ -81,8 +81,11 @@ void LDDInvalidatePrefsCache(void);
                                           scale:(CGFloat)scale
                                           error:(NSError **)error;
 
-/// 最近一次抓取的记录（time / count / zip / directory），没有则返回 nil
+/// 最近一次抓取的记录（time / count / zip / directory / error），没有则返回 nil
 - (nullable NSDictionary *)lastSystemKeyCaptureInfo;
+
+/// 记下抓取失败的原因（写给设置面板显示，避免"点了没反应"）
+- (void)noteSystemKeyCaptureFailure:(nullable NSString *)reason;
 
 @end
 

@@ -713,6 +713,10 @@
     if (!info) {
         return @"点一下，回任意输入框弹出键盘，自动把每颗键抓成独立 PNG";
     }
+    NSString *error = info[@"error"];
+    if ([error isKindOfClass:[NSString class]] && error.length) {
+        return [NSString stringWithFormat:@"上次没抓到：%@", error];
+    }
     NSTimeInterval t = [info[@"time"] doubleValue];
     NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
     fmt.dateFormat = @"MM-dd HH:mm";
@@ -758,7 +762,7 @@
     [feedback impactOccurred];
 
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"已排队，等键盘出现"
-        message:@"现在回到任意 App，点一下输入框让系统键盘弹出来。\n键盘一出现就会自动逐键截图，约 1 秒完成。\n\n完成后回到这里，就能分享「系统键盘_逐键」压缩包。"
+        message:@"现在回到任意 App，点一下输入框让键盘弹出来。\n要用「系统键盘」（英文 / 拼音），微信输入法这类第三方键盘抓不到。\n键盘完全弹出后约 1 秒自动逐键截图，完成后回这里就能看到新皮肤。"
         preferredStyle:UIAlertControllerStyleAlert];
     [ac addAction:[UIAlertAction actionWithTitle:@"知道了" style:UIAlertActionStyleDefault handler:nil]];
     [self presentViewController:ac animated:YES completion:nil];
