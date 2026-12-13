@@ -1058,6 +1058,11 @@ static UIImage *LDDSnapshotOfView(UIView *view, CGFloat scale) {
 
 /// 把当前键盘逐键截成 UIImage 并交给 ThemeManager 打包。
 static BOOL LDDCaptureSystemKeysNow(void) {
+    // 别的进程可能已经抓完并写了 captureHandled，这里再看一眼，避免重复抓
+    if (![[LDDThemeManager shared] hasPendingSystemKeyCapture]) {
+        LDDDiagLog(@"[capture] request already handled, skip");
+        return YES;
+    }
     // 1) 找键盘布局（可能同时存在主键盘 + 候选栏）
     NSArray<UIView *> *layouts = LDDVisibleKeyboardLayouts();
     if (layouts.count == 0) {
@@ -1272,7 +1277,7 @@ static BOOL LDDCaptureSystemKeysNow(void) {
     return YES;
 }
 
-/// 抓取节奏控制：收到请求后开一个 20 秒窗口，窗口内每 0.5 秒试一次，
+/// 抓取节奏控制：收到请求后开一个 8 秒窗口，窗口内每 0.5 秒试一次，
 /// 键盘一出现就立刻抓；成功即停。
 static BOOL gLDDCaptureRunning = NO;
 static NSTimeInterval gLDDCaptureWindowUntil = 0;
@@ -1311,6 +1316,12 @@ static void LDDCaptureAttempt(NSString *reason) {
 }
 
 /// 键盘每次布局 / 弹出 / 收到请求时调用。没有请求时几乎没有开销。
+///
+/// 1.0.29：这条函数会被插件注入到的每一个进程调用（壁纸扩展、healthappd、
+/// 各种 XPC 守护进程…）。1.0.28 及以前只要偏好里挂着请求，它们就会各自
+/// 开一个 20 秒窗口、每 0.5 秒扫一遍窗口找键盘，几十个进程同时空转，
+/// 注销后整机被拖住。现在：本进程没有键盘界面时最多延后探测 3 次
+/// （约 4 秒）就彻底放弃，只有真正有键盘的进程才会进入抓取。
 static void LDDCaptureKick(NSString *reason) {
     NSTimeInterval now = [NSDate date].timeIntervalSince1970;
     if (gLDDCaptureWindowUntil > now) {          // 窗口期内直接试
@@ -1322,7 +1333,22 @@ static void LDDCaptureKick(NSString *reason) {
     if (now - lastProbe < 1.0) return;
     if (![[LDDThemeManager shared] hasPendingSystemKeyCapture]) return;
     lastProbe = now;
-    gLDDCaptureWindowUntil = now + 20.0;
+
+    if (LDDVisibleKeyboardLayouts().count == 0) {
+        // 探测次数按「每次请求」重置：换一个新的请求戳就从 0 开始数，
+        // 否则第一次放弃之后，用户之后再点抓取也永远不会再探测。
+        static NSInteger probes = 0;
+        static NSTimeInterval probeStamp = 0;
+        NSTimeInterval req = [[LDDThemeManager shared] systemKeyCaptureRequestStamp];
+        if (req != probeStamp) { probeStamp = req; probes = 0; }
+        if (probes >= 3) return;                 // 这个进程里没有键盘，别再等了
+        probes += 1;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ LDDCaptureKick(reason); });
+        return;
+    }
+
+    gLDDCaptureWindowUntil = now + 8.0;
     LDDDiagLog(@"[capture] pending request detected (%@), start retry window", reason ?: @"layout");
     LDDCaptureAttempt(reason);
 }
@@ -1556,7 +1582,7 @@ static BOOL gLDDLoggedLayoutDump = NO;
         // 1.0.28：这里不再取 currentTheme（那会触发整轮皮肤扫描 + 图片解码）。
         // 启动阶段只读一个开关值，成本几乎为零；皮肤等键盘真出现时再加载。
         BOOL enabled = [LDDThemeManager shared].enabled;
-        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.28", enabled ? 1 : 0);
+        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.29", enabled ? 1 : 0);
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
                                         NULL, LDDPreferencesChanged,
                                         (__bridge CFStringRef)LDDThemeDidChangeNotification,

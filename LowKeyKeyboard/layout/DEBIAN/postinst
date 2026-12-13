@@ -101,6 +101,26 @@ if [ -z "$_oldver" ] || dpkg --compare-versions "$_oldver" lt 1.0.25 2>/dev/null
     done
 fi
 
+# 1.0.29：清掉旧版在每个进程里自动生成的「模板皮肤」目录（面板里不再显示），
+# 以及 1.0.23~1.0.28 残留的抓取请求文件。后者不会被任何进程清掉，
+# 只要它还在，之后每个新启动的进程都会以为要抓键盘，各自开 20 秒窗口空转。
+for _root in /var/mobile/Library/LowKeyKeyboard /var/jb/var/mobile/Library/LowKeyKeyboard; do
+    [ -d "$_root" ] || continue
+    rm -rf "$_root/Skins/模板皮肤" "$_root/Skins_backup_1.0.25/模板皮肤" >/dev/null 2>&1
+    rm -f "$_root/capture_request.plist" >/dev/null 2>&1
+done
+
+# 诊断日志超过 2MB 就清空：所有注入进程共用这几个文件，长期累积会拖慢写入
+for _log in /var/mobile/Library/Logs/lowkey_diag.log \
+            /var/jb/var/mobile/Library/Logs/lowkey_diag.log \
+            /var/jb/tmp/lowkey_diag.log; do
+    [ -f "$_log" ] || continue
+    _sz=$(wc -c < "$_log" 2>/dev/null | tr -d ' ')
+    if [ -n "$_sz" ] && [ "$_sz" -gt 2097152 ] 2>/dev/null; then
+        : > "$_log" >/dev/null 2>&1
+    fi
+done
+
 # 只让设置 App 重新扫一遍入口：
 #   - 用 SIGTERM（killall 默认），不用 -9，避免把别的插件刚写好、还没落盘的
 #     开关值一起带走（1.0.26 之前 -9 kbd + -9 Preferences 就是冲突来源）

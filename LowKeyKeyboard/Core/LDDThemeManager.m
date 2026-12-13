@@ -43,10 +43,45 @@ static NSString *const kLDDCaptureErrorKey   = @"captureError";
 // 全局可写诊断日志。Tweak.xm 会写同一个文件。
 // 注意：iOS 16 的系统键盘在独立进程 kbd 中渲染，kbd 的沙盒比 App 更严，
 // 因此这里同时尝试多条路径（写成功哪条算哪条），设置页读取时也会全部扫一遍。
+/// 只有真正需要看的进程才写全量日志。被注入的进程有几十个（壁纸扩展、
+/// 各类 XPC 守护进程…），每个都往同一个文件里写 prefs / refresh 明细，
+/// 注销瞬间几十个进程同时 fopen 同一个文件，本身就是一笔可观的开销。
+static BOOL LDDVerboseLogProcess(void) {
+    static BOOL verbose;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        NSString *proc = [NSProcessInfo processInfo].processName ?: @"";
+        verbose = [proc isEqualToString:@"kbd"] ||
+                  [proc isEqualToString:@"Preferences"] ||
+                  [proc isEqualToString:@"Sileo"] ||
+                  [proc isEqualToString:@"Filza"] ||
+                  [proc isEqualToString:@"Zebra"];
+        if (!verbose &&
+            [[NSFileManager defaultManager] fileExistsAtPath:
+                @"/var/mobile/Library/LowKeyKeyboard/diag_verbose"]) {
+            verbose = YES;
+        }
+    });
+    return verbose;
+}
+
 void LDDDiagLog(NSString *fmt, ...) {
     va_list args; va_start(args, fmt);
     NSString *msg = [[NSString alloc] initWithFormat:fmt arguments:args];
     va_end(args);
+    if (!LDDVerboseLogProcess()) {
+        // 非关键进程只留低频、有排查价值的那几类
+        static NSArray<NSString *> *keep;
+        static dispatch_once_t onceToken;
+        dispatch_once(&onceToken, ^{
+            keep = @[@"[ctor]", @"[capture]", @"[export]", @"[skin]", @"[diag]", @"[error]"];
+        });
+        BOOL keepIt = NO;
+        for (NSString *prefix in keep) {
+            if ([msg hasPrefix:prefix]) { keepIt = YES; break; }
+        }
+        if (!keepIt) return;
+    }
     NSString *proc = [NSProcessInfo processInfo].processName ?: @"?";
     NSString *line = [NSString stringWithFormat:@"[%@] %@\n", proc, msg];
 
@@ -137,36 +172,55 @@ static NSMutableDictionary *LDDReadSharedPrefsAtPath(NSString *path) {
     return d ? [d mutableCopy] : nil;
 }
 
+/// 两套镜像路径里，以「最后修改时间最新」的那份为准。
+/// 为什么不用「第一个含 key 的」：旧版本曾把请求文件、开关值分别写进两棵树，
+/// 一棵新一棵旧，遍历顺序固定就会一直读到旧值——「关了开关又自己弹回开」
+/// 「点了皮肤勾不动」「抓完的状态面板看不见」都是这一个原因。
+/// 也不用 CFPreferences：cfprefsd 在内存里缓存了整份 plist，两个进程各自
+/// Set+Synchronize 会互相把对方刚写的 key 覆盖回旧值。
+static NSString *LDDNewestPrefsPath(NSDictionary **outDict) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *bestPath = nil;
+    NSTimeInterval bestTime = -1;
+    NSDictionary *bestDict = nil;
+    for (NSString *path in LDDSharedPrefsPaths()) {
+        NSDictionary *attrs = [fm attributesOfItemAtPath:path error:NULL];
+        if (!attrs) continue;
+        NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:path];
+        if (![d isKindOfClass:[NSDictionary class]]) continue;
+        NSTimeInterval t = [attrs[NSFileModificationDate] timeIntervalSince1970];
+        if (t > bestTime) {
+            bestTime = t;
+            bestPath = path;
+            bestDict = d;
+        }
+    }
+    if (outDict) *outDict = bestDict;
+    return bestPath;
+}
+
 static id LDDPreferencesCopy(NSString *key) {
     // 0) 同进程刚写过的值优先，保证 UI 与用户最后一次操作一致
     id override = gLDDWriteOverrides[key];
     if (override) return override;
 
-    // 1) 遍历所有候选路径，取第一个真正含该 key 的值
-    for (NSString *path in LDDSharedPrefsPaths()) {
-        NSDictionary *d = LDDReadSharedPrefsAtPath(path);
-        id value = d[key];
-        if (value != nil) {
-            LDDDiagLog(@"[prefs] %@ <- %@ = %@", key, path, value);
-            return value;
-        }
-    }
-
-    // 2) CFPreferences AppValue 兜底
-    CFStringRef k = (__bridge CFStringRef)key;
-    CFStringRef app = (__bridge CFStringRef)kLDDDomain;
-    CFPreferencesAppSynchronize(app);
-    id value = CFBridgingRelease(CFPreferencesCopyAppValue(k, app));
+    // 1) 最新的那份文件优先
+    NSDictionary *newest = nil;
+    NSString *newestPath = LDDNewestPrefsPath(&newest);
+    id value = newest[key];
     if (value != nil) {
-        LDDDiagLog(@"[prefs] %@ <- CFPreferencesAppValue = %@", key, value);
+        LDDDiagLog(@"[prefs] %@ <- %@ = %@", key, newestPath ?: @"(none)", value);
         return value;
     }
 
-    // 3) AnyUser/AnyHost 兜底（部分越狱环境需要）
-    id any = CFBridgingRelease(CFPreferencesCopyValue(k, app, kCFPreferencesAnyUser, kCFPreferencesAnyHost));
-    if (any != nil) {
-        LDDDiagLog(@"[prefs] %@ <- CFPreferencesAnyUser = %@", key, any);
-        return any;
+    // 2) 最新文件里没有这个 key，再在另一份里找（新文件可能刚建、字段不全）
+    for (NSString *path in LDDSharedPrefsPaths()) {
+        if ([path isEqualToString:newestPath]) continue;
+        id alt = [NSDictionary dictionaryWithContentsOfFile:path][key];
+        if (alt != nil) {
+            LDDDiagLog(@"[prefs] %@ <- %@ = %@", key, path, alt);
+            return alt;
+        }
     }
 
     LDDDiagLog(@"[prefs] %@ <- NOT FOUND (will use default)", key);
@@ -179,22 +233,29 @@ static void LDDPreferencesSet(NSString *key, id value) {
     if (value != nil) gLDDWriteOverrides[key] = value;
     else [gLDDWriteOverrides removeObjectForKey:key];
 
-    // 1) 写所有候选路径（找一个可写目录）
+    // 1) 以最新文件为底，再合并另一份里独有的 key，避免把别的进程刚写的字段弄丢
+    NSDictionary *newest = nil;
+    LDDNewestPrefsPath(&newest);
+    NSMutableDictionary *prefs = newest ? [newest mutableCopy] : [NSMutableDictionary dictionary];
     for (NSString *path in LDDSharedPrefsPaths()) {
-        NSMutableDictionary *prefs = LDDReadSharedPrefsAtPath(path);
-        if (!prefs) prefs = [NSMutableDictionary dictionary];
-        if (value != nil) prefs[key] = value;
-        else [prefs removeObjectForKey:key];
+        NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:path];
+        if (![d isKindOfClass:[NSDictionary class]]) continue;
+        for (id k in d) {
+            if (!prefs[k]) prefs[k] = d[k];
+        }
+    }
+    if (value != nil) prefs[key] = value;
+    else [prefs removeObjectForKey:key];
+
+    // 2) 两套路径都写一遍：被 libroot 重定向到另一棵树的进程也能读到同一份。
+    //    不再调用 CFPreferences，写入方只有我们自己，谁最后写谁赢。
+    NSFileManager *fm = [NSFileManager defaultManager];
+    for (NSString *path in LDDSharedPrefsPaths()) {
+        NSString *dir = [path stringByDeletingLastPathComponent];
+        [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:NULL];
         BOOL ok = [prefs writeToFile:path atomically:YES];
         LDDDiagLog(@"[prefs] write %@=%@ to %@ -> %@", key, value, path, ok ? @"OK" : @"FAIL");
     }
-
-    // 2) 双写 CFPreferences（AppValue + AnyUser 兼容不同系统语义）
-    CFStringRef k = (__bridge CFStringRef)key;
-    CFStringRef app = (__bridge CFStringRef)kLDDDomain;
-    CFPreferencesSetAppValue(k, (__bridge CFPropertyListRef)value, app);
-    CFPreferencesSetValue(k, (__bridge CFPropertyListRef)value, app, kCFPreferencesAnyUser, kCFPreferencesAnyHost);
-    CFPreferencesAppSynchronize(app);
 
     // 关键：同一进程内写完立刻让缓存失效。
     // 设置面板自己写 selectedSkin 后马上 reloadUI 读 currentTheme，
@@ -458,6 +519,9 @@ static NSString *LDDMatchImage(NSArray<NSString *> *files, NSArray<NSString *> *
             BOOL isDir = NO;
             if (![fm fileExistsAtPath:full isDirectory:&isDir] || !isDir) continue;
             if ([seen containsObject:full]) continue;
+            // 旧版本（<=1.0.24）在每个被注入进程里自动生成「模板皮肤」，现在
+            // 不再生成，但残留目录会在列表里一直挂着一项。直接忽略，不删盘。
+            if ([dir rangeOfString:@"模板皮肤"].location != NSNotFound) continue;
             [seen addObject:full];
             LDDTheme *theme = [LDDTheme themeAtPath:full];
             if (!theme) continue;
@@ -870,15 +934,13 @@ static NSData *LDDDemoBackgroundPNG(void) {
     NSTimeInterval now = [NSDate date].timeIntervalSince1970;
     NSString *stamp = [NSString stringWithFormat:@"%.0f", now];
 
-    // 主通道：偏好（和 enabled / selectedSkin 同一条，实测跨进程即时可见）
+    // 只走偏好通道。1.0.23~1.0.28 还会顺手写一份 capture_request.plist 兜底，
+    // 但那份文件从来没有被清掉过：只要它还在，之后每一个新启动的进程都会
+    // 以为「有抓取请求」，各自开一个 20 秒重试窗口扫窗口找键盘。结果是
+    // 几十个后台进程常年空转，注销后整机被拖住。这里顺手把残留文件删干净。
+    [self clearSystemKeyCaptureRequest];
     LDDPreferencesSet(kLDDCaptureRequestKey, @(now));
-    // 兜底：两套根目录都写一份请求文件，避免个别进程读不到偏好
-    for (NSString *root in [LDDThemeManager rootDirectoryCandidates]) {
-        [[NSFileManager defaultManager] createDirectoryAtPath:root
-                                  withIntermediateDirectories:YES attributes:nil error:NULL];
-        [stamp writeToFile:[root stringByAppendingPathComponent:@"capture_request.plist"]
-                atomically:YES encoding:NSUTF8StringEncoding error:NULL];
-    }
+    LDDPreferencesSet(kLDDCaptureHandledKey, @(0));
     LDDDiagLog(@"[capture] requested at %@", stamp);
 }
 
@@ -899,14 +961,13 @@ static NSData *LDDDemoBackgroundPNG(void) {
 }
 
 - (BOOL)hasPendingSystemKeyCapture {
-    // 1) 偏好通道
     NSTimeInterval req = [self systemKeyCaptureRequestStamp];
-    if (req > 0 && req > [self systemKeyCaptureHandledStamp] + 0.5) return YES;
-    // 2) 文件通道兜底
-    NSFileManager *fm = [NSFileManager defaultManager];
-    for (NSString *p in [self captureFilePathsNamed:@"capture_request.plist"]) {
-        if ([fm fileExistsAtPath:p]) return YES;
-    }
+    if (req <= 0) return NO;
+    // 过期请求自动作废：用户点完「抓取」后如果没弹键盘就退出去了，
+    // 这条请求不该在几小时后再把所有进程叫起来。
+    NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+    if (now - req > 120.0) return NO;
+    if (req > [self systemKeyCaptureHandledStamp] + 0.5) return YES;
     return NO;
 }
 
