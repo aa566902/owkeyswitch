@@ -350,6 +350,52 @@
     [importButton addTarget:self action:@selector(importTapped) forControlEvents:UIControlEventTouchUpInside];
     [stack addArrangedSubview:importButton];
 
+    // ── 抓取皮肤格式：把当前皮肤导出成一份可直接改的标准皮肤包
+    UIButton *exportButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    exportButton.translatesAutoresizingMaskIntoConstraints = NO;
+    exportButton.backgroundColor = [UIColor secondarySystemBackgroundColor];
+    exportButton.layer.cornerRadius = 16;
+    if (@available(iOS 13.0, *)) exportButton.layer.cornerCurve = kCACornerCurveContinuous;
+    exportButton.layer.borderWidth = 1;
+    exportButton.layer.borderColor = [[UIColor systemBlueColor] colorWithAlphaComponent:0.25].CGColor;
+
+    UIImageView *exportIcon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"doc.badge.arrow.up"]];
+    exportIcon.translatesAutoresizingMaskIntoConstraints = NO;
+    exportIcon.tintColor = [UIColor systemBlueColor];
+    exportIcon.contentMode = UIViewContentModeScaleAspectFit;
+    [exportButton addSubview:exportIcon];
+
+    UILabel *exportTitle = [self labelWithText:@"抓取皮肤格式"
+                                          font:[UIFont systemFontOfSize:15.5 weight:UIFontWeightSemibold]
+                                         color:[UIColor labelColor]];
+    exportTitle.translatesAutoresizingMaskIntoConstraints = NO;
+    UILabel *exportDesc = [self labelWithText:@"导出 skin.json + 图片，照着换图就能做皮肤"
+                                         font:[UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular]
+                                        color:[UIColor secondaryLabelColor]];
+    exportDesc.translatesAutoresizingMaskIntoConstraints = NO;
+    exportDesc.adjustsFontSizeToFitWidth = YES;
+    exportDesc.minimumScaleFactor = 0.8;
+    [exportButton addSubview:exportTitle];
+    [exportButton addSubview:exportDesc];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [exportButton.heightAnchor constraintEqualToConstant:66],
+        [exportIcon.leadingAnchor constraintEqualToAnchor:exportButton.leadingAnchor constant:18],
+        [exportIcon.centerYAnchor constraintEqualToAnchor:exportButton.centerYAnchor],
+        [exportIcon.widthAnchor constraintEqualToConstant:22],
+        [exportIcon.heightAnchor constraintEqualToConstant:22],
+
+        [exportTitle.leadingAnchor constraintEqualToAnchor:exportIcon.trailingAnchor constant:12],
+        [exportTitle.topAnchor constraintEqualToAnchor:exportButton.topAnchor constant:15],
+        [exportTitle.trailingAnchor constraintEqualToAnchor:exportButton.trailingAnchor constant:-16],
+
+        [exportDesc.leadingAnchor constraintEqualToAnchor:exportTitle.leadingAnchor],
+        [exportDesc.topAnchor constraintEqualToAnchor:exportTitle.bottomAnchor constant:3],
+        [exportDesc.trailingAnchor constraintEqualToAnchor:exportButton.trailingAnchor constant:-16],
+    ]];
+    [exportButton addTarget:self action:@selector(exportFormatTapped) forControlEvents:UIControlEventTouchUpInside];
+    [stack addArrangedSubview:exportButton];
+
     // ── 皮肤格式说明（内置，自制皮肤时对照用）
     UIView *formatCard = [[UIView alloc] init];
     formatCard.backgroundColor = [UIColor secondarySystemBackgroundColor];
@@ -600,6 +646,54 @@
     alert.popoverPresentationController.sourceView = cell;
     alert.popoverPresentationController.sourceRect = cell.bounds;
     [self presentViewController:alert animated:YES completion:nil];
+}
+
+#pragma mark - 抓取皮肤格式
+
+- (void)exportFormatTapped {
+    NSError *error = nil;
+    NSString *zipPath = [[LDDThemeManager shared] exportFormatTemplateForTheme:nil error:&error];
+    if (zipPath.length == 0) {
+        UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"抓取失败"
+                                                                   message:error.localizedDescription ?: @"无法写入导出目录"
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+        [ac addAction:[UIAlertAction actionWithTitle:@"知道了" style:UIAlertActionStyleDefault handler:nil]];
+        [self presentViewController:ac animated:YES completion:nil];
+        return;
+    }
+
+    UIImpactFeedbackGenerator *feedback = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
+    [feedback impactOccurred];
+
+    // 直接调系统分享面板：可以「存储到文件」、AirDrop、发微信，也能用 Filza 打开所在位置
+    NSURL *url = [NSURL fileURLWithPath:zipPath];
+    UIActivityViewController *share = [[UIActivityViewController alloc] initWithActivityItems:@[url]
+                                                                       applicationActivities:nil];
+    __weak typeof(self) weakSelf = self;
+    share.completionWithItemsHandler = ^(UIActivityType type, BOOL completed, NSArray *items, NSError *err) {
+        if (!completed) return;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [weakSelf presentExportPathAlert:zipPath];
+        });
+    };
+    if (share.popoverPresentationController) {
+        share.popoverPresentationController.sourceView = self.view;
+        share.popoverPresentationController.sourceRect = CGRectMake(self.view.bounds.size.width * 0.5,
+                                                                   self.view.bounds.size.height - 60, 1, 1);
+    }
+    [self presentViewController:share animated:YES completion:nil];
+}
+
+- (void)presentExportPathAlert:(NSString *)zipPath {
+    NSString *msg = [NSString stringWithFormat:@"已生成：\n%@\n\n解压后改 assets 里的图，再放回 Skins 目录即可。", zipPath];
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"皮肤格式包已导出"
+                                                               message:msg
+                                                        preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"复制路径" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        [UIPasteboard generalPasteboard].string = zipPath;
+    }]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:ac animated:YES completion:nil];
 }
 
 - (void)importTapped {

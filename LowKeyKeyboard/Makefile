@@ -30,7 +30,7 @@ INSTALL_TARGET_PROCESSES = kbd
 include $(THEOS)/makefiles/common.mk
 
 TWEAK_NAME = LowKeyKeyboard
-LowKeyKeyboard_FILES = Tweak.xm Core/LDDTheme.m Core/LDDThemeManager.m Core/LDDZipArchive.m
+LowKeyKeyboard_FILES = Tweak.xm Core/LDDTheme.m Core/LDDThemeManager.m Core/LDDZipArchive.m Core/LDDZipWriter.m
 LowKeyKeyboard_CFLAGS = -fobjc-arc -I$(SRCROOT)/Core -Wno-unused-function -Wno-deprecated-declarations -Wno-unused-variable
 # -fixup_chains：强制 Apple ld64 写 LC_DYLD_CHAINED_FIXUPS。
 # arm64e 进程（设置 / Preferences）在 iOS 15+ 只接受这种格式；没有它，
@@ -59,7 +59,7 @@ BUNDLE_NAME = LowKeyKeyboardPrefs
 # 1.0.19 起面板恢复成 1.0.5 那套纯代码卡片式 UI（大标题 / 开关卡 / 皮肤缩略图列表 /
 # 导入 ZIP / 皮肤格式说明）。之前用 Root.plist 驱动的原生列表，iOS 16 上 PSGroupCell
 # 的多行 footerText 高度算不对，长文本会叠在一起，所以退回自绘。
-LowKeyKeyboardPrefs_FILES = Prefs/LDDRootListController.m Core/LDDTheme.m Core/LDDThemeManager.m Core/LDDZipArchive.m
+LowKeyKeyboardPrefs_FILES = Prefs/LDDRootListController.m Core/LDDTheme.m Core/LDDThemeManager.m Core/LDDZipArchive.m Core/LDDZipWriter.m
 LowKeyKeyboardPrefs_CFLAGS = -fobjc-arc -I$(SRCROOT)/Core -Wno-unused-function -Wno-deprecated-declarations -Wno-unused-variable
 LowKeyKeyboardPrefs_LIBRARIES = z
 # Preferences 是私有框架，SDK 里没有它的 .tbd，直接 -framework Preferences 会报

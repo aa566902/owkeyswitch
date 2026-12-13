@@ -5,6 +5,7 @@
 
 #import "LDDThemeManager.h"
 #import "LDDZipArchive.h"
+#import "LDDZipWriter.h"
 
 // Darwin notification 名称务必 <= 31 字符，否则 notify_register 会静默失败，
 // 导致换肤/切换的跨进程通知发不出去（表现为"必须注销才生效"）。
@@ -630,6 +631,208 @@ static NSString *LDDMatchImage(NSArray<NSString *> *files, NSArray<NSString *> *
         LDDPostDarwinNotification(LDDThemeDidChangeNotification);
     }
     return ok;
+}
+
+#pragma mark - 抓取皮肤格式
+
+/// UIColor → #RRGGBB / #RRGGBBAA
+static NSString *LDDHexStringFromColor(UIColor *color) {
+    if (!color) return nil;
+    CGFloat r = 0, g = 0, b = 0, a = 1;
+    if (![color getRed:&r green:&g blue:&b alpha:&a]) {
+        CGFloat w = 0;
+        if ([color getWhite:&w alpha:&a]) {
+            r = g = b = w;
+        } else {
+            return nil;
+        }
+    }
+    int R = (int)lround(r * 255.0), G = (int)lround(g * 255.0), B = (int)lround(b * 255.0);
+    int A = (int)lround(a * 255.0);
+    if (A >= 255) return [NSString stringWithFormat:@"#%02X%02X%02X", R, G, B];
+    return [NSString stringWithFormat:@"#%02X%02X%02X%02X", R, G, B, A];
+}
+
+static void LDDSetColor(NSMutableDictionary *dict, NSString *key, UIColor *color) {
+    NSString *hex = LDDHexStringFromColor(color);
+    if (hex) dict[key] = hex;
+}
+
+static NSDictionary *LDDKeyStyleDictionary(LDDKeyStyle *style, NSString *imageName) {
+    NSMutableDictionary *d = [NSMutableDictionary dictionary];
+    if (!style) return d;
+    LDDSetColor(d, @"background", style.background);
+    LDDSetColor(d, @"pressed", style.pressed);
+    LDDSetColor(d, @"text", style.text);
+    LDDSetColor(d, @"secondaryText", style.secondaryText);
+    LDDSetColor(d, @"border", style.border);
+    LDDSetColor(d, @"shadow", style.shadow);
+    if (style.cornerRadius > 0) d[@"cornerRadius"] = @(style.cornerRadius);
+    if (style.borderWidth > 0) d[@"borderWidth"] = @(style.borderWidth);
+    if (imageName.length) d[@"backgroundImage"] = imageName;
+    return d;
+}
+
+/// 生成一张示例键盘底图，保证导出的模板「直接能用」，也方便用户覆盖它
+static NSData *LDDDemoBackgroundPNG(void) {
+    CGSize size = CGSizeMake(1080, 620);
+    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
+    fmt.opaque = YES;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:size format:fmt];
+    UIImage *image = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        CGContextRef c = ctx.CGContext;
+        CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+        NSArray *colors = @[(__bridge id)[UIColor colorWithRed:0.95 green:0.95 blue:0.97 alpha:1].CGColor,
+                            (__bridge id)[UIColor colorWithRed:0.88 green:0.89 blue:0.93 alpha:1].CGColor];
+        CGGradientRef gradient = CGGradientCreateWithColors(space, (__bridge CFArrayRef)colors, NULL);
+        CGContextDrawLinearGradient(c, gradient, CGPointMake(0, 0), CGPointMake(0, size.height), 0);
+        CGGradientRelease(gradient);
+        CGColorSpaceRelease(space);
+    }];
+    return UIImagePNGRepresentation(image);
+}
+
+/// 抓取一套皮肤的完整命名格式，导出成可直接改图的标准皮肤包（zip）。
+/// theme 传 nil 时抓当前正在用的皮肤；返回 zip 的绝对路径。
+- (nullable NSString *)exportFormatTemplateForTheme:(nullable LDDTheme *)theme error:(NSError **)error {
+    [self ensureDirectories];
+    NSFileManager *fm = [NSFileManager defaultManager];
+
+    LDDTheme *source = theme ?: [self currentTheme];
+    NSString *displayName = source.name.length ? source.name : @"我的皮肤";
+    NSString *baseName = [NSString stringWithFormat:@"%@_格式包", displayName];
+    // 文件名里去掉 / : 等非法字符
+    for (NSString *bad in @[@"/", @":", @"\\", @"\n"]) {
+        baseName = [baseName stringByReplacingOccurrencesOfString:bad withString:@"_"];
+    }
+
+    NSString *exports = [self.rootDirectory stringByAppendingPathComponent:@"Exports"];
+    [fm createDirectoryAtPath:exports withIntermediateDirectories:YES attributes:nil error:NULL];
+
+    NSString *packageDir = [exports stringByAppendingPathComponent:baseName];
+    [fm removeItemAtPath:packageDir error:NULL];
+    if (![fm createDirectoryAtPath:packageDir withIntermediateDirectories:YES attributes:nil error:error]) {
+        return nil;
+    }
+    NSString *assetsDir = [packageDir stringByAppendingPathComponent:@"assets"];
+    [fm createDirectoryAtPath:assetsDir withIntermediateDirectories:YES attributes:nil error:NULL];
+
+    // ---- 1) 复制源皮肤里的图片素材，保留原文件名（这就是「抓取」的部分）
+    NSMutableArray<NSString *> *copiedImages = [NSMutableArray array];
+    NSString *bgImageName = nil;
+    if (source.path.length && [fm fileExistsAtPath:source.path]) {
+        NSArray *items = [fm contentsOfDirectoryAtPath:source.path error:NULL] ?: @[];
+        for (NSString *item in items) {
+            NSString *lower = item.lowercaseString;
+            if (!([lower hasSuffix:@".png"] || [lower hasSuffix:@".jpg"] || [lower hasSuffix:@".jpeg"])) continue;
+            NSString *src = [source.path stringByAppendingPathComponent:item];
+            NSString *dst = [assetsDir stringByAppendingPathComponent:item];
+            if ([fm copyItemAtPath:src toPath:dst error:NULL]) {
+                [copiedImages addObject:item];
+                if (!bgImageName) bgImageName = item;
+            }
+        }
+        // assets 子目录里的图片也一并带上
+        NSString *srcAssets = [source.path stringByAppendingPathComponent:@"assets"];
+        NSArray *subItems = [fm contentsOfDirectoryAtPath:srcAssets error:NULL] ?: @[];
+        for (NSString *item in subItems) {
+            NSString *lower = item.lowercaseString;
+            if (!([lower hasSuffix:@".png"] || [lower hasSuffix:@".jpg"] || [lower hasSuffix:@".jpeg"])) continue;
+            NSString *src = [srcAssets stringByAppendingPathComponent:item];
+            NSString *dst = [assetsDir stringByAppendingPathComponent:item];
+            if ([fm copyItemAtPath:src toPath:dst error:NULL]) {
+                [copiedImages addObject:[@"assets/" stringByAppendingString:item]];
+                if (!bgImageName) bgImageName = [@"assets/" stringByAppendingString:item];
+            }
+        }
+    }
+    if (!bgImageName) {
+        // 内置皮肤没有图片：给一张示例图，用户直接覆盖即可
+        NSData *png = LDDDemoBackgroundPNG();
+        if (png) {
+            [png writeToFile:[assetsDir stringByAppendingPathComponent:@"keyboard_bg.png"] atomically:YES];
+            bgImageName = @"assets/keyboard_bg.png";
+        }
+    }
+
+    // ---- 2) skin.json：字段全部展开，值用当前皮肤的真实值
+    NSMutableDictionary *root = [NSMutableDictionary dictionary];
+    root[@"id"] = [NSString stringWithFormat:@"%@-copy", source.identifier ?: @"my-skin"];
+    root[@"name"] = displayName;
+    root[@"author"] = source.author.length ? source.author : @"你的名字";
+    root[@"version"] = source.version.length ? source.version : @"1.0";
+    root[@"appearance"] = source.appearance.length ? source.appearance : @"light";
+
+    NSMutableDictionary *keyboard = [NSMutableDictionary dictionary];
+    LDDSetColor(keyboard, @"background", source.keyboardBackground);
+    if (bgImageName) keyboard[@"backgroundImage"] = bgImageName;
+    keyboard[@"blur"] = @(source.keyboardBlur);
+    root[@"keyboard"] = keyboard;
+
+    root[@"key"] = LDDKeyStyleDictionary(source.keyStyle, nil);
+    root[@"specialKey"] = LDDKeyStyleDictionary(source.specialKeyStyle, nil);
+    root[@"returnKey"] = LDDKeyStyleDictionary(source.returnKeyStyle, nil);
+
+    root[@"font"] = @{ @"name": source.fontName.length ? source.fontName : @"PingFangSC-Regular",
+                       @"size": @(source.fontSize) };
+    root[@"metrics"] = @{ @"keyGap": @(source.keyGap),
+                          @"rowGap": @(source.rowGap),
+                          @"inset": @(source.edgeInset) };
+
+    NSData *json = [NSJSONSerialization dataWithJSONObject:root
+                                                   options:(NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys)
+                                                     error:NULL];
+    [json writeToFile:[packageDir stringByAppendingPathComponent:@"skin.json"] atomically:YES];
+
+    // ---- 3) 说明.txt
+    NSMutableString *readme = [NSMutableString string];
+    [readme appendFormat:@"低调键盘 · 皮肤格式（从「%@」抓取）\n", displayName];
+    [readme appendString:@"========================================\n\n"];
+    [readme appendString:@"这个压缩包就是一套完整皮肤，解压后可直接改：\n"];
+    [readme appendString:@"  · skin.json  改颜色、字号、间距\n"];
+    [readme appendString:@"  · assets/    换图片（保持文件名不变最省事）\n\n"];
+    [readme appendString:@"安装位置：\n"];
+    [readme appendString:@"  /var/mobile/Library/LowKeyKeyboard/Skins/<文件夹名>/\n\n"];
+    [readme appendString:@"命名规则：\n"];
+    [readme appendString:@"  1. 清单文件必须叫 skin.json（同时兼容 theme.json / manifest.json / config.json）。\n"];
+    [readme appendString:@"  2. 图片名任意，但必须和 skin.json 里 backgroundImage 的值完全一致，区分大小写。\n"];
+    [readme appendString:@"  3. 相对路径按皮肤文件夹解析；也可以写绝对路径。\n"];
+    [readme appendString:@"  4. 支持 png / jpg / jpeg，推荐 3x 图，按键图 120x120 左右。\n"];
+    [readme appendString:@"  5. 文件夹名建议用英文，避免解压工具乱码。\n\n"];
+    [readme appendString:@"字段（都可省略，省略即用默认值）：\n"];
+    [readme appendString:@"  id / name / author / version   标识与显示名\n"];
+    [readme appendString:@"  appearance                     light 或 dark\n"];
+    [readme appendString:@"  keyboard.background            键盘底色 #RRGGBB / #RRGGBBAA\n"];
+    [readme appendString:@"  keyboard.backgroundImage       键盘背景图\n"];
+    [readme appendString:@"  keyboard.blur                  背景模糊半径，0 为不模糊\n"];
+    [readme appendString:@"  key / specialKey / returnKey   普通键 / 功能键 / 回车键\n"];
+    [readme appendString:@"    background / pressed         常态 / 按下底色\n"];
+    [readme appendString:@"    text / secondaryText         主文字 / 次要文字颜色\n"];
+    [readme appendString:@"    border / shadow              描边 / 阴影颜色\n"];
+    [readme appendString:@"    cornerRadius / borderWidth   圆角 / 描边宽度\n"];
+    [readme appendString:@"    backgroundImage              按键背景图\n"];
+    [readme appendString:@"  font.name / font.size          字体名 / 字号（0 跟随系统）\n"];
+    [readme appendString:@"  metrics.keyGap / rowGap / inset 键距 / 行距 / 两侧留白\n\n"];
+    if (copiedImages.count) {
+        [readme appendString:@"本包已抓取的图片：\n"];
+        for (NSString *n in copiedImages) [readme appendFormat:@"  assets/%@\n", n];
+        [readme appendString:@"\n"];
+    }
+    [readme appendString:@"改完把整个文件夹放到 Skins 下，回设置里选它即可。\n"];
+    [readme writeToFile:[packageDir stringByAppendingPathComponent:@"说明.txt"]
+             atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+
+    [@"把图片放进这个目录，文件名与 skin.json 里 backgroundImage 的值保持一致。\n"
+      writeToFile:[assetsDir stringByAppendingPathComponent:@"README.txt"]
+      atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+
+    // ---- 4) 打包
+    NSString *zipPath = [exports stringByAppendingPathComponent:[baseName stringByAppendingString:@".zip"]];
+    if (![LDDZipWriter writeZipAtPath:zipPath fromDirectory:packageDir error:error]) {
+        return nil;
+    }
+    LDDDiagLog(@"[export] skin format template -> %@", zipPath);
+    return zipPath;
 }
 
 @end

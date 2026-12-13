@@ -48,6 +48,10 @@ void LDDInvalidatePrefsCache(void);
 /// 删除导入的皮肤
 - (BOOL)deleteTheme:(LDDTheme *)theme error:(NSError **)error;
 
+/// 抓取一套皮肤的完整命名格式，导出成可直接改图的标准皮肤包（zip）。
+/// theme 传 nil 时抓当前正在用的皮肤。返回 zip 的绝对路径。
+- (nullable NSString *)exportFormatTemplateForTheme:(nullable LDDTheme *)theme error:(NSError **)error;
+
 @end
 
 NS_ASSUME_NONNULL_END
