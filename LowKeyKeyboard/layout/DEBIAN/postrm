@@ -1,22 +1,24 @@
 #!/bin/sh
 # 低调键盘卸载脚本
-# 按用户要求：不自动注销、不重启 SpringBoard / kbd，只删文件。
+# 按用户要求：不自动注销、不重启 SpringBoard / kbd，只删自己的文件。
 set +e
+
+ldd_finish_restart() {
+    printf 'finish:restart\n' >&6 2>/dev/null
+    printf 'finish:restart\n' > /dev/fd/6 2>/dev/null
+}
+ldd_finish_restart
 
 for d in /var/jb/Library/PreferenceLoader/Preferences /Library/PreferenceLoader/Preferences; do
     [ -d "$d" ] || continue
-    rm -f "$d/LowKeyKeyboard.plist" "$d/icon.png" >/dev/null 2>&1
+    # 只删自己的入口。icon.png 在共享目录里可能是别的插件的，不能碰。
+    rm -f "$d/LowKeyKeyboard.plist" >/dev/null 2>&1
 done
 
 rm -rf /var/jb/Library/PreferenceBundles/LowKeyKeyboardPrefs.bundle >/dev/null 2>&1
 rm -rf /Library/PreferenceBundles/LowKeyKeyboardPrefs.bundle >/dev/null 2>&1
 
-echo "低调键盘已卸载。需要彻底清除内存中的旧代码时，请手动注销一次。"
+echo "低调键盘已卸载。点「注销生效」或手动注销一次即可彻底卸载。"
 
-# 告诉 Sileo / Cydia 这一单需要注销：它们会读 fd 6 上的 finish: 指令，
-# 然后在完成页显示「注销生效 / 稍后注销」两个按钮（我们本身仍然不注销）。
-if [ -e /dev/fd/6 ] || [ -e /proc/self/fd/6 ]; then
-    printf 'finish:restart\n' >&6 2>/dev/null || true
-fi
-
+ldd_finish_restart
 exit 0

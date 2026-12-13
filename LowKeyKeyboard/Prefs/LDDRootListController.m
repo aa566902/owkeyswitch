@@ -657,7 +657,41 @@
     if (lastRender.length) [s appendFormat:@"\n%@", lastRender];
     if (inputMode.length) [s appendFormat:@"\n当前输入法：%@", inputMode];
     if (lastRefresh.length) [s appendFormat:@"\n%@", lastRefresh];
+
+    // 冲突排查：同目录里还有哪些 dylib 也引用键盘类。
+    // 两个 tweak 同时改键帽背景时，谁最后写谁生效，表现出来就是
+    // 「这个开关明明关了/开了却没变化」。直接点名，用户才知道该关哪个。
+    NSArray<NSString *> *others = [self lddOtherKeyboardTweaks];
+    if (others.count) {
+        [s appendFormat:@"\n⚠️ 检测到同时改键盘的插件：%@", [others componentsJoinedByString:@", "]];
+        [s appendString:@"\n   两个都改键帽会互相覆盖，建议只留一个"];
+    } else {
+        [s appendString:@"\n✅ 没有检测到其它改键盘的插件"];
+    }
     return s;
+}
+
+/// 扫 TweakInject 目录，找出除自己以外仍然引用键盘类的 dylib。
+/// 用 mmap 读取，只在前 24MB 里找字符串，几乎不耗时间。
+- (NSArray<NSString *> *)lddOtherKeyboardTweaks {
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSArray<NSString *> *dirs = @[ @"/var/jb/usr/lib/TweakInject", @"/usr/lib/TweakInject" ];
+    NSData *needle = [@"UIKBKeyView" dataUsingEncoding:NSUTF8StringEncoding];
+    for (NSString *dir in dirs) {
+        for (NSString *file in ([fm contentsOfDirectoryAtPath:dir error:NULL] ?: @[])) {
+            if (![file.pathExtension isEqualToString:@"dylib"]) continue;
+            if ([file rangeOfString:@"LowKeyKeyboard"].location != NSNotFound) continue;
+            NSData *data = [NSData dataWithContentsOfFile:[dir stringByAppendingPathComponent:file]
+                                                  options:NSDataReadingMappedIfSafe error:NULL];
+            if (data.length < needle.length) continue;
+            NSRange limit = NSMakeRange(0, MIN(data.length, (NSUInteger)24 * 1024 * 1024));
+            if ([data rangeOfData:needle options:0 range:limit].location == NSNotFound) continue;
+            NSString *name = [file stringByDeletingPathExtension];
+            if (![names containsObject:name]) [names addObject:name];
+        }
+    }
+    return names;
 }
 
 - (void)copyDiagTapped {

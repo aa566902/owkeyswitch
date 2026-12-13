@@ -1,7 +1,7 @@
 Package: com.lowkey.keyboard
 Name: 低调键盘
-Version: 1.0.26
-Description: iOS 16.0-17.x 原生键盘皮肤替换。内置皮肤只有「原生」，支持导入自制皮肤。仅重绘外观，不读取输入内容。1.0.26：(1) 安装/卸载后由 Sileo 显示「注销生效 / 稍后注销」两个按钮——postinst 与 postrm 向包管理器的 fd 6 写 finish:restart，脚本本身仍然不注销。(2) 逐键抓取支持多平面合并：全键盘、九宫格、数字页、符号页各点一次，自动合进同一套「系统键盘（原生）」，图按 planes/<平面>/ 分开存，keys.json 记录每个平面每颗键的内部名/键面字符/坐标；九宫格识别放宽到 8 颗键，不再被当成「键盘没画完」。(3) 修好关闭开关又自己弹回：偏好写入后除失效缓存外，再加进程内写入覆盖表，写盘失败也不会读回旧值。安装与卸载都不自动注销。
+Version: 1.0.27
+Description: iOS 16.0-17.x 原生键盘皮肤替换。内置皮肤只有「原生」，支持导入自制皮肤。仅重绘外观，不读取输入内容。1.0.27：(1) 安装/卸载页「注销生效 / 稍后注销」修复：postinst 不再判断 /dev/fd/6 是否存在（iOS 上枚举不到会直接跳过，1.0.26 就是漏在这里），改为开头和结尾各发一次 finish:restart；包内新增 apt 配置保留 fd 6，避免 apt 调用 dpkg 时把它关掉。脚本本身仍然不注销。(2) 插件冲突修复：删掉 hook PSListController 往设置里插入口/挪行的兜底代码（这会和别的插件抢 _specifiers），入口继续由 PreferenceLoader 提供；安装脚本不再 killall -9 kbd / Preferences，也不再无条件删除共享目录里的 Root.plist 和 icon.png，避免把别的插件的设置入口和开关值一起弄丢。(3) 诊断卡新增「同时改键盘的插件」检测：扫 TweakInject 里还引用 UIKBKeyView 的 dylib 并点名，方便判断开关被谁覆盖。
 Depiction: iOS 16.0–17.x 原生键盘皮肤，卡片式设置面板，实时预览，支持 ZIP 皮肤导入。
 Maintainer: 低调
 Author: 低调

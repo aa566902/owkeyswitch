@@ -1,16 +1,33 @@
 #!/bin/sh
 # 低调键盘安装后脚本
 # 目标：
-#   1) 清掉 1.0.8 及更早版本的 PreferenceBundle 残留（会导致设置里出现打不开的旧入口）
-#   2) 清掉 1.0.9 的「低调键盘.plist + Root.plist」旧布局（面板会读到空 plist）
-#   3) 把入口 plist 同时放到 /var/jb/Library 与 /Library 两个 Preferences 目录，
-#      哪边被 PreferenceLoader 扫到都能显示
-#   4) 只重启 kbd 与 Preferences，不注销、不碰 SpringBoard（按用户要求）
+#   1) 清掉自己旧版本留下的入口文件（1.0.8 的「低调键盘.plist」、1.0.9 的 Root.plist）
+#   2) 重写入口 plist，保证 bundle + detail + isController 三要素齐全
+#   3) 向包管理器的 fd 6 发 finish:restart，让 Sileo 显示「注销生效 / 稍后注销」
+#   4) 不注销、不重启 SpringBoard；只让设置 App 重新读一次入口
 set +e
 
+# ---------------------------------------------------------------------------
+# Sileo / Cydia 兼容：完成页读 fd 6 上的 finish: 指令，读到 restart 才会把
+# 按钮换成「注销生效 / 稍后注销」。这里在脚本开头和结尾各写一次：
+#   - 不判断 /dev/fd/6 是否存在（iOS 上 /dev/fd 有时枚举不到，判断反而会
+#     把本来可用的 fd 挡掉，1.0.26 就是这么漏掉的）
+#   - 写失败不影响安装，脚本继续走
+# ---------------------------------------------------------------------------
+ldd_finish_restart() {
+    printf 'finish:restart\n' >&6 2>/dev/null
+    printf 'finish:restart\n' > /dev/fd/6 2>/dev/null
+}
+ldd_finish_restart
+
+# 只删属于自己的旧文件。
+# Root.plist / icon.png 在共享目录里可能属于别的插件，绝不无条件删。
 for d in /var/jb/Library/PreferenceLoader/Preferences /Library/PreferenceLoader/Preferences; do
     [ -d "$d" ] || continue
-    rm -f "$d/低调键盘.plist" "$d/Root.plist" >/dev/null 2>&1
+    rm -f "$d/低调键盘.plist" >/dev/null 2>&1
+    if [ -f "$d/Root.plist" ] && grep -q "LowKeyKeyboard\|低调键盘" "$d/Root.plist" 2>/dev/null; then
+        rm -f "$d/Root.plist" >/dev/null 2>&1
+    fi
 done
 
 # 注意：这里绝对不能删 LowKeyKeyboardPrefs.bundle —— 本版开始它就是设置面板本体，
@@ -52,8 +69,6 @@ LKPLIST
 for d in /var/jb/Library/PreferenceLoader/Preferences /Library/PreferenceLoader/Preferences; do
     [ -d "$d" ] || continue
     write_entry "$d/LowKeyKeyboard.plist"
-    # 同目录的 icon.png 由 dpkg 装好；万一缺了就补一份
-    [ -f "$d/icon.png" ] || cp -f /var/jb/Library/PreferenceLoader/Preferences/icon.png "$d/" >/dev/null 2>&1
 done
 
 # 双保险：bundle 必须能按名字被找到。rootless 下缺失时从 rootful 路径补
@@ -79,10 +94,12 @@ if [ -z "$_oldver" ] || dpkg --compare-versions "$_oldver" lt 1.0.25 2>/dev/null
     done
 fi
 
-# 只重启相关进程：kbd 让新注入立即生效，Preferences 让设置重新扫描入口。
-# killall Preferences 不是注销，只是重启设置 App。
-killall -9 kbd >/dev/null 2>&1
-killall -9 Preferences >/dev/null 2>&1
+# 只让设置 App 重新扫一遍入口：
+#   - 用 SIGTERM（killall 默认），不用 -9，避免把别的插件刚写好、还没落盘的
+#     开关值一起带走（1.0.26 之前 -9 kbd + -9 Preferences 就是冲突来源）
+#   - 完全不碰 kbd：键盘进程由「注销生效」自然重启，SIGKILL 会让同进程里的
+#     其他键盘插件状态错乱
+killall Preferences >/dev/null 2>&1
 
 # 留一份现场，排查「设置里看不到」时直接看这个文件
 mkdir -p /var/mobile/Library/Logs >/dev/null 2>&1
@@ -105,15 +122,9 @@ mkdir -p /var/mobile/Library/Logs >/dev/null 2>&1
 } >> /var/mobile/Library/Logs/lowkey_install.log 2>&1
 
 echo ""
-echo "低调键盘已安装。请手动注销（Respring）一次，"
-echo "然后打开「设置」，入口在「越狱插件」分组里：低调键盘。"
+echo "低调键盘已安装。点「注销生效」或手动注销一次后生效，"
+echo "然后打开「设置」→「越狱插件」→ 低调键盘。"
 echo ""
 
-# Sileo / Cydia 的完成页读 fd 6 上的 finish: 指令。写 restart 后，
-# 包管理器会显示「注销生效 / 稍后注销」两个按钮，由用户自己点——
-# 脚本本身仍然不碰 SpringBoard、不自动注销。
-if [ -e /dev/fd/6 ] || [ -e /proc/self/fd/6 ]; then
-    printf 'finish:restart\n' >&6 2>/dev/null || true
-fi
-
+ldd_finish_restart
 exit 0
