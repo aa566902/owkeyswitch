@@ -2,6 +2,26 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<!--
+	  入口 + 内容页写在同一个文件里（1.0.10 关键修复）。
+
+	  PreferenceLoader 的行为（见 specifiersFromEntry:sourcePreferenceLoaderBundlePath:title:）：
+	  当 entry 不带 bundle 键时，它把「本文件名（不含扩展名）」当作内容页 plist 名，
+	  点进去时执行 loadSpecifiersFromPlistName:<文件名>，去同目录找 <文件名>.plist 读 items。
+
+	  所以内容必须放在与本文件同名的 plist 里 —— 也就是本文件自己的 items 键。
+	  1.0.9 把内容放在 Root.plist，加载到的是入口文件本身（没有 items），
+	  面板为空，部分系统版本会直接把入口整条丢弃 → 设置里看不到「低调键盘」。
+	-->
+	<key>entry</key>
+	<dict>
+		<key>cell</key>
+		<string>PSLinkCell</string>
+		<key>label</key>
+		<string>低调键盘</string>
+		<key>icon</key>
+		<string>icon.png</string>
+	</dict>
 	<key>items</key>
 	<array>
 		<dict>
@@ -10,7 +30,7 @@
 			<key>label</key>
 			<string>键盘皮肤</string>
 			<key>footerText</key>
-			<string>仅替换 iOS 原生键盘外观，不读取、不记录任何输入内容。第三方输入法（微信、百度、搜狗）的键盘不受影响，请长按地球图标切回「简体拼音」后再查看效果。开启或更换皮肤后立即生效，无需注销。</string>
+			<string>只替换 iOS 原生键盘的外观，不读取、不记录任何输入内容。第三方输入法（微信、百度、搜狗）的键盘不受影响，请长按地球图标切回「简体拼音」后再看效果。切换后立即生效，无需注销。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -23,8 +43,6 @@
 			<string>enabled</string>
 			<key>default</key>
 			<false/>
-			<key>Notification</key>
-			<string>lk_switch_changed</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -53,8 +71,6 @@
 				<string>赛博</string>
 				<string>最近导入的皮肤</string>
 			</array>
-			<key>Notification</key>
-			<string>lk_theme_changed</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -62,7 +78,7 @@
 			<key>label</key>
 			<string>关于</string>
 			<key>footerText</key>
-			<string>内置皮肤可直接选用。导入的皮肤包请放在 /var/mobile/Library/LowKeyKeyboard/Skins/ 下（每个皮肤一个文件夹，内含 theme.json 与图片），然后在上面选择「最近导入的皮肤」即可套用。选择「最近导入的皮肤」后，插件会自动使用该目录中最后更新的那一个。</string>
+			<string>内置 4 套皮肤可直接选用。导入的皮肤包放在 /var/mobile/Library/LowKeyKeyboard/Skins/ 下（每个皮肤一个文件夹，内含 theme.json 与图片），再在上面选择「最近导入的皮肤」即可套用。</string>
 		</dict>
 	</array>
 </dict>

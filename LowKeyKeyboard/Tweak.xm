@@ -27,6 +27,31 @@
 - (void)viewDidAppear:(BOOL)animated;
 @end
 
+// 设置面板用到的 Preferences.framework 私有类。这里只做编译期声明，
+// 不产生任何实现；运行时它们在 Preferences 进程里由系统提供。
+@interface PSListController : UIViewController
+- (NSArray *)specifiers;
+- (id)specifier;
+- (id)parentController;
+@end
+
+@interface PSSpecifier : NSObject
++ (instancetype)preferenceSpecifierNamed:(NSString *)name
+                                 target:(id)target
+                                    set:(SEL)set
+                                    get:(SEL)get
+                                 detail:(Class)detail
+                                   cell:(NSInteger)cell
+                                   edit:(Class)edit;
+- (NSString *)name;
+- (id)propertyForKey:(NSString *)key;
+- (void)setProperty:(id)value forKey:(NSString *)key;
+@end
+
+@interface PSTableCell : NSObject
++ (NSInteger)cellTypeFromString:(NSString *)string;
+@end
+
 static char kLDDAppliedVersionKey;
 static char kLDDBackgroundImageViewKey;   // 覆盖层（键帽背景）
 static char kLDDGlyphLabelKey;            // 自绘字符标签
@@ -793,9 +818,100 @@ static BOOL gLDDLoggedLayoutDump = NO;
 
 %end
 
+#pragma mark - 设置入口兜底（不依赖 PreferenceLoader 扫描目录）
+
+// rootless 的 plist 在 /var/jb/Library/PreferenceLoader/Preferences；
+// rootful 的装在 /Library/PreferenceLoader/Preferences。两个都试。
+static NSString *LDDPrefsDirectory(void) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *jb = @"/var/jb/Library/PreferenceLoader/Preferences";
+    if ([fm fileExistsAtPath:[jb stringByAppendingPathComponent:@"LowKeyKeyboard.plist"]]) {
+        return jb;
+    }
+    return @"/Library/PreferenceLoader/Preferences";
+}
+
+%group LDDPreferencesEntry
+
+%hook PSListController
+
+- (NSArray *)specifiers {
+    NSArray *result = %orig;
+    @try {
+        // 只处理设置 App 的最外层列表：子页面都有 parentController 或 specifier。
+        id parent = [self respondsToSelector:@selector(parentController)] ? [self parentController] : nil;
+        id spec = [self respondsToSelector:@selector(specifier)] ? [self specifier] : nil;
+        if (spec) return result;   // 只有最外层列表没有 specifier
+        // 根列表在部分 iOS 版本上 parentController 不为 nil，用类名再兜一层。
+        BOOL rootLike = (parent == nil) ||
+                        [NSStringFromClass([self class]) rangeOfString:@"Root"].location != NSNotFound;
+        if (!rootLike) return result;
+
+        Class plc = NSClassFromString(@"PLCustomListController");   // PreferenceLoader 自带
+        Class psSpec = NSClassFromString(@"PSSpecifier");
+        Class psCell = NSClassFromString(@"PSTableCell");
+        if (!plc || !psSpec || !psCell) return result;
+
+        Ivar iv = class_getInstanceVariable([self class], "_specifiers");
+        NSMutableArray *list = iv ? object_getIvar(self, iv) : nil;
+        if (![list isKindOfClass:[NSMutableArray class]]) return result;
+
+        // 如果 PreferenceLoader 已经按 plist 生成了入口，就不再插第二条。
+        for (id s in list) {
+            if ([[s name] isEqualToString:@"低调键盘"]) return result;
+        }
+
+        NSBundle *bundle = [NSBundle bundleWithPath:LDDPrefsDirectory()];
+        if (!bundle) return result;
+
+        // 这里用 PreferenceLoader 自己的 PLCustomListController 当详情页，
+        // 通过 pl_bundle + pl_alt_plist_name 告诉它去哪读 items —— 与
+        // PreferenceLoader 内部生成入口时用的是同一套私有键。
+        NSInteger cell = [psCell cellTypeFromString:@"PSLinkCell"];
+        PSSpecifier *entry = [psSpec preferenceSpecifierNamed:@"低调键盘" target:self set:NULL get:NULL
+                                                      detail:plc cell:cell edit:NULL];
+        [entry setProperty:bundle forKey:@"pl_bundle"];
+        [entry setProperty:@"LowKeyKeyboard" forKey:@"pl_alt_plist_name"];
+        [entry setProperty:@"icon.png" forKey:@"icon"];
+        [list addObject:entry];
+        LDDDiagLog(@"[prefs] injected fallback entry into root list (%lu items)", (unsigned long)list.count);
+    } @catch (__unused NSException *e) {}
+    return result;
+}
+
+
+// 改完开关/皮肤后立刻通知键盘进程。
+// PSSwitchCell / PSLinkListCell 只把值写进 com.lowkey.keyboard 域，并在
+// Preferences 进程内发 NSNotification；kbd 是另一个进程，收不到这个通知。
+// 所以这里显式落盘 + 发 Darwin 通知，否则要等用户重启键盘才生效。
+- (void)setPreferenceValue:(id)value specifier:(id)specifier {
+    %orig;
+    @try {
+        NSString *key = nil;
+        if ([specifier respondsToSelector:@selector(propertyForKey:)]) {
+            key = [specifier propertyForKey:@"key"];
+        }
+        if (![key isEqualToString:@"enabled"] && ![key isEqualToString:@"selectedSkin"]) return;
+
+        // 先 flush，保证 kbd 收到通知后读到的已经是新值
+        CFPreferencesAppSynchronize(CFSTR("com.lowkey.keyboard"));
+        CFStringRef name = [key isEqualToString:@"enabled"]
+                               ? (__bridge CFStringRef)LDDSwitchStateDidChangeNotification
+                               : (__bridge CFStringRef)LDDThemeDidChangeNotification;
+        CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                             name, NULL, NULL, true);
+        LDDDiagLog(@"[prefs] %@ changed -> %@", key, value);
+    } @catch (__unused NSException *e) {}
+}
+
+%end
+
+%end
+
 #pragma mark - 初始化
 
 %ctor {
+    %init;   // 默认分组（键盘渲染相关 hook）
     @autoreleasepool {
         char exePath[1024] = {0};
         uint32_t exeSize = sizeof(exePath);
@@ -818,5 +934,12 @@ static BOOL gLDDLoggedLayoutDump = NO;
                                         NULL, LDDPreferencesChanged,
                                         (__bridge CFStringRef)LDDSwitchStateDidChangeNotification,
                                         NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
+
+        // 设置入口兜底：Preferences 进程里 PSListController 一定存在。
+        // 即使 PreferenceLoader 没扫描到 /var/jb 的 plist，我们也能自己插一条。
+        if (NSClassFromString(@"PSListController")) {
+            %init(LDDPreferencesEntry);
+            LDDDiagLog(@"[ctor] preferences process -> fallback entry group installed");
+        }
     }
 }

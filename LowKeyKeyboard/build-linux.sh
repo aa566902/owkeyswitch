@@ -102,25 +102,41 @@ build_pkg () {
     cp LowKeyKeyboard.plist "$root$td/"
     chmod 0644 "$root$td/LowKeyKeyboard.dylib" "$root$td/LowKeyKeyboard.plist"
   done
-  # 设置页：入口 plist + 同级 Root.plist，全部由系统 PSListController 渲染，
-  # 不含任何 Mach-O 二进制 → 不存在 arm64/arm64e 架构与 dyld 绑定问题。
-  # 入口文件名必须与 label 完全一致，否则 PreferenceLoader 会改写 plist 名。
-  cp "layout/Library/PreferenceLoader/Preferences/低调键盘.plist" "$root$prefix/Library/PreferenceLoader/Preferences/"
-  cp layout/Library/PreferenceLoader/Preferences/Root.plist "$root$prefix/Library/PreferenceLoader/Preferences/"
+  # 设置页：单个 plist 同时承载 entry（设置列表里的一行）与 items（点进去的面板）。
+  # PreferenceLoader 在没有 bundle 时，会把「入口文件名」当作内容页 plist 名，
+  # 去同目录加载 <入口文件名>.plist 的 items —— 因此两者必须同一个文件。
+  # 全程无 Mach-O 二进制 → 不会出现 arm64/arm64e 架构或 dyld 绑定问题。
+  cp layout/Library/PreferenceLoader/Preferences/LowKeyKeyboard.plist "$root$prefix/Library/PreferenceLoader/Preferences/"
   cp layout/Library/PreferenceLoader/Preferences/icon.png "$root$prefix/Library/PreferenceLoader/Preferences/"
+  chmod 0644 "$root$prefix/Library/PreferenceLoader/Preferences/LowKeyKeyboard.plist" \
+             "$root$prefix/Library/PreferenceLoader/Preferences/icon.png"
   # 关键：iOS 16 的键盘进程 kbd 是常驻的，安装后必须重启它，新注入才会生效。
   # 同时重启 Preferences 让新的设置面板 plist 立即被读取，再注销一次让注入全部落地。
   cat > "$root/DEBIAN/postinst" <<'SH'
 #!/bin/sh
-# 1.0.8 及更早版本装过 PreferenceBundle，残留会导致旧入口与新入口同时出现
+# 1.0.8 及更早装过 PreferenceBundle；1.0.9 装过「低调键盘.plist + Root.plist」。
+# 残留会让设置里出现第二条入口，或让面板去加载一个空的 Root.plist，必须清掉。
+# 注意：绝不能删 LowKeyKeyboard.plist —— 那是本版新装的入口，postinst 在解包之后执行。
 rm -rf /var/jb/Library/PreferenceBundles/LowKeyKeyboardPrefs.bundle >/dev/null 2>&1 || true
 rm -rf /Library/PreferenceBundles/LowKeyKeyboardPrefs.bundle >/dev/null 2>&1 || true
-# 旧版入口叫 LowKeyKeyboard.plist（带 bundle），新版是「低调键盘.plist」，
-# 不清掉会出现两个同名入口，其中一个点了报错。
-rm -f /var/jb/Library/PreferenceLoader/Preferences/LowKeyKeyboard.plist >/dev/null 2>&1 || true
-rm -f /Library/PreferenceLoader/Preferences/LowKeyKeyboard.plist >/dev/null 2>&1 || true
+rm -f "/var/jb/Library/PreferenceLoader/Preferences/低调键盘.plist" >/dev/null 2>&1 || true
+rm -f "/Library/PreferenceLoader/Preferences/低调键盘.plist" >/dev/null 2>&1 || true
+rm -f /var/jb/Library/PreferenceLoader/Preferences/Root.plist >/dev/null 2>&1 || true
+rm -f /Library/PreferenceLoader/Preferences/Root.plist >/dev/null 2>&1 || true
 killall -9 kbd >/dev/null 2>&1 || true
 killall -9 Preferences >/dev/null 2>&1 || true
+# 装完把设置入口的实际落盘情况记一份，方便排查「设置里看不到」。
+# 用户只需把 /var/mobile/Library/Logs/lowkey_install.log 发回来即可。
+mkdir -p /var/mobile/Library/Logs >/dev/null 2>&1 || true
+{
+  echo "=== lowkey keyboard install: $(date) ==="
+  echo "--- /var/jb/Library/PreferenceLoader/Preferences ---"
+  ls -la /var/jb/Library/PreferenceLoader/Preferences 2>&1
+  echo "--- /Library/PreferenceLoader/Preferences ---"
+  ls -la /Library/PreferenceLoader/Preferences 2>&1
+  echo "--- /var/jb/Library/PreferenceBundles ---"
+  ls -la /var/jb/Library/PreferenceBundles 2>&1
+} >> /var/mobile/Library/Logs/lowkey_install.log 2>&1 || true
 if [ -x /var/jb/usr/bin/sbreload ]; then
     /var/jb/usr/bin/sbreload >/dev/null 2>&1 &
 elif [ -x /usr/bin/sbreload ]; then
@@ -132,13 +148,12 @@ exit 0
 SH
   cat > "$root/DEBIAN/postrm" <<'SH'
 #!/bin/sh
-# 1.0.8 及更早版本装过 PreferenceBundle，残留会导致旧入口与新入口同时出现
 rm -rf /var/jb/Library/PreferenceBundles/LowKeyKeyboardPrefs.bundle >/dev/null 2>&1 || true
 rm -rf /Library/PreferenceBundles/LowKeyKeyboardPrefs.bundle >/dev/null 2>&1 || true
-# 旧版入口叫 LowKeyKeyboard.plist（带 bundle），新版是「低调键盘.plist」，
-# 不清掉会出现两个同名入口，其中一个点了报错。
-rm -f /var/jb/Library/PreferenceLoader/Preferences/LowKeyKeyboard.plist >/dev/null 2>&1 || true
-rm -f /Library/PreferenceLoader/Preferences/LowKeyKeyboard.plist >/dev/null 2>&1 || true
+rm -f "/var/jb/Library/PreferenceLoader/Preferences/低调键盘.plist" >/dev/null 2>&1 || true
+rm -f "/Library/PreferenceLoader/Preferences/低调键盘.plist" >/dev/null 2>&1 || true
+rm -f /var/jb/Library/PreferenceLoader/Preferences/Root.plist >/dev/null 2>&1 || true
+rm -f /Library/PreferenceLoader/Preferences/Root.plist >/dev/null 2>&1 || true
 killall -9 kbd >/dev/null 2>&1 || true
 exit 0
 SH
