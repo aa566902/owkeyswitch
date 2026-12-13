@@ -1458,7 +1458,10 @@ static NSArray<NSDictionary *> *LDDNormalizeKeyGrid(NSArray<NSDictionary *> *ite
         NSMutableArray<NSMutableDictionary *> *row = rows.lastObject;
         if (row.count) {
             CGRect rr = [(NSValue *)row.firstObject[@"rect"] CGRectValue];
-            if (fabs(r.origin.y - rr.origin.y) <= 10.0) { [row addObject:it]; continue; }
+            // 高度也要接近：九宫格那个跨两行的回车与同一 y 的数字键不是一类，
+            // 混进同一行会把「高度不一致」判成整行跳过，白丢一次对齐机会。
+            if (fabs(r.origin.y - rr.origin.y) <= 10.0 &&
+                fabs(r.size.height - rr.size.height) <= 12.0) { [row addObject:it]; continue; }
         }
         [rows addObject:[NSMutableArray arrayWithObject:it]];
     }
