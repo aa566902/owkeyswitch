@@ -35,6 +35,10 @@ static NSString *const kLDDAutoCaptureAtKey  = @"autoCaptureAt";
 // 只记「最后一次」签名时，切到数字页再切回字母页，字母页的签名已被覆盖，
 // 于是同一个键盘又抓一遍。改成按签名分别记时间，各平面互不影响。
 static NSString *const kLDDAutoCaptureMapKey = @"autoCaptureMap";
+// 抓取结果格式版本。1.0.34 及以前 skin.json / keys.json 读不回来，皮肤里
+// 只剩最后一次抓的那一页；升级后清一次去重表，让各平面重新抓一遍补齐。
+static NSString *const kLDDCaptureFormatKey   = @"captureFormat";
+static const NSInteger kLDDCaptureFormatValue = 3;
 
 // =====================================================================
 //  跨进程偏好（v1.0.3 重写：多路径 + 诊断）
@@ -1206,8 +1210,22 @@ static NSData *LDDDemoBackgroundPNG(void) {
 /// 同一平面 + 同一深浅 30 分钟内只自动抓一次。
 /// 键盘每次弹出、每次切输入框都会调 layoutSubviews，不去重会瞬间刷出
 /// 十几条一样的记录；但换九宫格 / 切深色属于不同签名，仍会各抓一次。
+/// 旧版本写出来的皮肤是「只有最后一页」的残缺皮肤，去重表里却记着各平面
+/// 已经抓过，用户升级后 30 分钟内不会重抓，面板里就一直是 6 颗键的那套。
+/// 进新格式时清一次去重表，打开开关后各平面自动补抓。
+- (void)migrateCaptureFormatIfNeeded {
+    NSInteger value = [LDDPreferencesCopyCached(kLDDCaptureFormatKey) integerValue];
+    if (value >= kLDDCaptureFormatValue) return;
+    LDDPreferencesSet(kLDDAutoCaptureMapKey, @{});
+    LDDPreferencesSet(kLDDAutoCaptureSigKey, @"");
+    LDDPreferencesSet(kLDDAutoCaptureAtKey, @0);
+    LDDPreferencesSet(kLDDCaptureFormatKey, @(kLDDCaptureFormatValue));
+    LDDDiagLog(@"[capture] capture format migrated to %ld", (long)kLDDCaptureFormatValue);
+}
+
 - (BOOL)shouldAutoCapturePlane:(nullable NSString *)plane appearance:(nullable NSString *)appearance {
     if (!self.captureEnabled) return NO;
+    [self migrateCaptureFormatIfNeeded];
     NSString *sig = [NSString stringWithFormat:@"%@|%@",
                      plane.length ? plane : @"",
                      [appearance isEqualToString:@"dark"] ? @"dark" : @"light"];
@@ -1320,6 +1338,19 @@ static NSString *LDDCaptureSafeName(NSString *name) {    if (![name isKindOfClas
         [s replaceOccurrencesOfString:bad withString:@"_" options:0 range:NSMakeRange(0, s.length)];
     }
     return s.length ? s : @"key";
+}
+
+/// 读 JSON 清单。skin.json / keys.json 都是 JSON，不是 plist：
+/// [NSDictionary dictionaryWithContentsOfFile:] 读它们会返回 nil，
+/// 于是「合并历史平面」每次都从空开始 —— 抓一次就只剩当前平面。
+/// 日志里 total planes 永远是 1、最后抓的那次只有 6 颗键时皮肤里就只剩
+/// 6 颗键，都是这个原因。
+static NSDictionary *LDDJSONDictionaryAtPath(NSString *path) {
+    if (path.length == 0) return nil;
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    if (data.length == 0) return nil;
+    id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+    return [obj isKindOfClass:[NSDictionary class]] ? obj : nil;
 }
 
 - (void)noteSystemKeyCaptureFailure:(nullable NSString *)reason {
@@ -1478,7 +1509,7 @@ static NSString *LDDCaptureSafeName(NSString *name) {    if (![name isKindOfClas
 
     // ---- 2) keys.json：合并历史平面，同一平面覆盖，不同平面共存
     NSString *keysJSONPath = [packageDir stringByAppendingPathComponent:@"keys.json"];
-    NSDictionary *oldJSON = [NSDictionary dictionaryWithContentsOfFile:keysJSONPath];
+    NSDictionary *oldJSON = LDDJSONDictionaryAtPath(keysJSONPath);
     NSMutableArray *planes = [NSMutableArray array];
     if ([oldJSON[@"planes"] isKindOfClass:[NSArray class]]) {
         for (NSDictionary *p in oldJSON[@"planes"]) {
@@ -1510,7 +1541,7 @@ static NSString *LDDCaptureSafeName(NSString *name) {    if (![name isKindOfClas
     // ---- 3) skin.json：keys 映射合并。全键盘优先，避免九宫格的大键图覆盖掉
     //         全键盘同名键（1~9）导致正常打字时贴图错位。
     NSString *skinPath = [packageDir stringByAppendingPathComponent:@"skin.json"];
-    NSDictionary *oldSkin = [NSDictionary dictionaryWithContentsOfFile:skinPath];
+    NSDictionary *oldSkin = LDDJSONDictionaryAtPath(skinPath);
     NSMutableDictionary *mergedKeys = [NSMutableDictionary dictionary];
     if ([oldSkin[@"keys"] isKindOfClass:[NSDictionary class]]) {
         [mergedKeys addEntriesFromDictionary:oldSkin[@"keys"]];

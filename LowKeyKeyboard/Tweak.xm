@@ -63,6 +63,7 @@ static NSInteger gLDDApplyVersion = 1;
 static BOOL gLDDDidDumpHierarchy = NO;
 
 static NSArray<NSDictionary *> *LDDKeyplaneKeyRects(UIView *layout);
+static NSString *LDDKeyplaneName(UIView *layout);
 
 #pragma mark - 基础
 
@@ -547,7 +548,7 @@ static void LDDApplyKeyImageOverlay(id object, LDDTheme *theme) {
     UIView *layout = (UIView *)object;
     if (!layout || !theme) return;
     UIView *overlay = objc_getAssociatedObject(layout, &kLDDKeyOverlayKey);
-    if (theme.keyImagePaths.count == 0) {
+    if (theme.keyImagePaths.count == 0 && theme.planeKeyImagePaths.count == 0) {
         if (overlay) overlay.hidden = YES;
         return;
     }
@@ -557,9 +558,13 @@ static void LDDApplyKeyImageOverlay(id object, LDDTheme *theme) {
         return;
     }
 
+    // 当前是哪一页：同一套皮肤里全键盘和九宫格都有 1~9、空格，尺寸差一倍。
+    // 先按平面取图，取不到才回退全局表。
+    NSString *planeName = LDDKeyplaneName(layout);
     NSString *firstKey = geo.firstObject[@"name"] ?: @"";
-    NSString *sig = [NSString stringWithFormat:@"%@|%.0fx%.0f|%lu|%@",
-                     theme.identifier ?: @"", layout.bounds.size.width,
+    NSString *sig = [NSString stringWithFormat:@"%@|%@|%.0fx%.0f|%lu|%@",
+                     theme.identifier ?: @"", planeName ?: @"",
+                     layout.bounds.size.width,
                      layout.bounds.size.height, (unsigned long)geo.count, firstKey];
     if (!overlay) {
         overlay = [[UIView alloc] initWithFrame:layout.bounds];
@@ -582,7 +587,7 @@ static void LDDApplyKeyImageOverlay(id object, LDDTheme *theme) {
     for (NSDictionary *key in geo) {
         NSString *name = key[@"name"];
         NSString *display = key[@"display"];
-        UIImage *image = [theme keyImageForNames:@[display ?: @"", name ?: @""]];
+        UIImage *image = [theme keyImageForNames:@[display ?: @"", name ?: @""] plane:planeName];
         if (!image) continue;
         CGRect rect = [(NSValue *)key[@"rect"] CGRectValue];
         if (rect.size.width < 4 || rect.size.height < 4) continue;
@@ -1456,6 +1461,24 @@ static BOOL LDDCaptureSystemKeysNow(UIView *hintLayout, BOOL automatic) {
         return NO;
     }
 
+    // 一页真实键数：26 键全键盘 33~34 颗，九宫格 / 数字页 10~18 颗。
+    // 只截出六七颗的，基本都是键帽还没画完、或拿到的是占位布局（手写、
+    // Uncased 键盘常见）。残缺页绝不能写进皮肤 —— 它会把已经抓好的整套图
+    // 覆盖成这一页的几颗键，表现出来就是「皮肤只换了几颗键」。
+    NSInteger minEntries = 10;
+    if ([keyboardKind isEqualToString:@"qwerty"] && planeKeys.count >= 20) minEntries = 20;
+    if (entries.count < minEntries) {
+        LDDDiagLog(@"[capture] reject incomplete page: %lu keys < %ld (plane=%lu kind=%@)",
+                   (unsigned long)entries.count, (long)minEntries,
+                   (unsigned long)planeKeys.count, keyboardKind);
+        if (!automatic) {
+            [manager noteSystemKeyCaptureFailure:
+                [NSString stringWithFormat:@"这一页只认出 %lu 颗键（应不少于 %ld 颗），多为键盘还没画完或当前是手写 / 第三方键盘。等键盘完全弹出后再抓一次，或在其它输入框再试。",
+                 (unsigned long)entries.count, (long)minEntries]];
+        }
+        return NO;
+    }
+
     NSError *error = nil;
     NSString *zip = [[LDDThemeManager shared] exportSystemKeyCapture:entries
                                                        keyboardSize:layout.bounds.size
@@ -1839,7 +1862,7 @@ static BOOL gLDDLoggedLayoutDump = NO;
         // 1.0.28：这里不再取 currentTheme（那会触发整轮皮肤扫描 + 图片解码）。
         // 启动阶段只读一个开关值，成本几乎为零；皮肤等键盘真出现时再加载。
         BOOL enabled = [LDDThemeManager shared].enabled;
-        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.34", enabled ? 1 : 0);
+        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.35", enabled ? 1 : 0);
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
                                         NULL, LDDPreferencesChanged,
                                         (__bridge CFStringRef)LDDThemeDidChangeNotification,

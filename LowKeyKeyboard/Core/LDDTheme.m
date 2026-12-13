@@ -5,6 +5,11 @@
 
 #import "LDDTheme.h"
 
+@interface LDDTheme ()
+- (nullable UIImage *)imageForNames:(NSArray<NSString *> *)names
+                                map:(NSDictionary<NSString *, NSString *> *)map;
+@end
+
 #pragma mark - 颜色工具
 
 static UIColor *LDDColorFromString(NSString *string) {
@@ -52,6 +57,17 @@ static UIImage *LDDImageInDirectory(NSString *name, NSString *basePath) {
     NSString *path = LDDResolveImagePath(name, basePath);
     if (!path) return nil;
     return [UIImage imageWithContentsOfFile:path];
+}
+
+/// 读 JSON 清单。skin.json / keys.json 是 JSON，不是 plist：
+/// dictionaryWithContentsOfFile: 在设备上读它们会返回 nil（iOS 的 plist
+/// 解析器只认 <dict>/= 那种格式），所以必须走 NSJSONSerialization。
+static NSDictionary *LDDJSONDictionaryAtPath(NSString *path) {
+    if (path.length == 0) return nil;
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    if (data.length == 0) return nil;
+    id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+    return [obj isKindOfClass:[NSDictionary class]] ? obj : nil;
 }
 
 /// 逐键贴图：按文件名里的 @2x / @3x 还原正确的 point 尺寸。
@@ -202,6 +218,35 @@ static NSString *LDDString(NSDictionary *dict, NSString *key, NSString *fallback
         }
         theme.keyImagePaths = map.count ? map : nil;
     }
+
+    // keys.json：抓取皮肤会同时收录多个平面（全键盘 / 九宫格 / 数字），
+    // 每个平面各有一份「键名 -> 图片」清单。按平面建表，贴图时先查当前平面，
+    // 避免同名键（1~9、空格）拿错尺寸的图。
+    NSDictionary *keysJSON = LDDJSONDictionaryAtPath([path stringByAppendingPathComponent:@"keys.json"]);
+    NSArray *planeList = keysJSON[@"planes"];
+    if ([planeList isKindOfClass:[NSArray class]]) {
+        NSMutableDictionary<NSString *, NSDictionary<NSString *, NSString *> *> *planeMaps = [NSMutableDictionary dictionary];
+        for (id item in planeList) {
+            if (![item isKindOfClass:[NSDictionary class]]) continue;
+            NSString *dir = LDDString(item, @"dir", nil);
+            NSArray *planeKeys = item[@"keys"];
+            if (dir.length == 0 || ![planeKeys isKindOfClass:[NSArray class]]) continue;
+            NSMutableDictionary<NSString *, NSString *> *map = [NSMutableDictionary dictionary];
+            for (id k in planeKeys) {
+                if (![k isKindOfClass:[NSDictionary class]]) continue;
+                NSString *imagePath = LDDResolveImagePath(LDDString(k, @"file", nil), path);
+                if (!imagePath) continue;
+                for (NSString *field in @[@"name", @"label"]) {
+                    NSString *value = LDDString(k, field, nil);
+                    if (value.length) map[value] = imagePath;
+                }
+                NSString *base = imagePath.lastPathComponent;
+                if (base.length) map[base] = imagePath;
+            }
+            if (map.count) planeMaps[dir] = map;
+        }
+        theme.planeKeyImagePaths = planeMaps.count ? planeMaps : nil;
+    }
     return theme;
 }
 
@@ -220,15 +265,16 @@ static NSString *LDDNormalizedKeyName(NSString *name) {
     return n;
 }
 
-- (nullable UIImage *)keyImageForNames:(NSArray<NSString *> *)names {
-    if (self.keyImagePaths.count == 0 || names.count == 0) return nil;
+- (nullable UIImage *)imageForNames:(NSArray<NSString *> *)names
+                                map:(NSDictionary<NSString *, NSString *> *)map {
+    if (map.count == 0 || names.count == 0) return nil;
     if (!self.keyImages) self.keyImages = [NSMutableDictionary dictionary];
     for (NSString *raw in names) {
         NSString *n = LDDNormalizedKeyName(raw);
         if (n.length == 0) continue;
         NSString *path = nil;
-        for (NSString *key in self.keyImagePaths) {
-            if ([LDDNormalizedKeyName(key) isEqualToString:n]) { path = self.keyImagePaths[key]; break; }
+        for (NSString *key in map) {
+            if ([LDDNormalizedKeyName(key) isEqualToString:n]) { path = map[key]; break; }
         }
         if (!path) continue;
         UIImage *hit = self.keyImages[path];
@@ -237,6 +283,19 @@ static NSString *LDDNormalizedKeyName(NSString *name) {
         if (hit) { self.keyImages[path] = hit; return hit; }
     }
     return nil;
+}
+
+- (nullable UIImage *)keyImageForNames:(NSArray<NSString *> *)names {
+    return [self imageForNames:names map:self.keyImagePaths];
+}
+
+- (nullable UIImage *)keyImageForNames:(NSArray<NSString *> *)names plane:(nullable NSString *)plane {
+    NSDictionary<NSString *, NSString *> *planeMap = plane.length ? self.planeKeyImagePaths[plane] : nil;
+    if (planeMap.count) {
+        UIImage *hit = [self imageForNames:names map:planeMap];
+        if (hit) return hit;
+    }
+    return [self keyImageForNames:names];
 }
 
 + (NSArray<LDDTheme *> *)builtinThemes {

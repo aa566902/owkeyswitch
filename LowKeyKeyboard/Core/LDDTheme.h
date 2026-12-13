@@ -58,8 +58,17 @@ NS_ASSUME_NONNULL_BEGIN
 /// 已按需解码过的贴图缓存
 @property (nonatomic, strong, nullable) NSMutableDictionary<NSString *, UIImage *> *keyImages;
 
+/// 按键盘平面分开的贴图表：keys.json 里 planes/<平面>/ 各自的键名 -> 图片。
+/// 同一套皮肤会同时收录全键盘（33 键）和九宫格（18 键），两边都有 1~9、
+/// 空格这类同名键，尺寸却差一倍。只查全局表会把九宫格的大键图贴到全键盘
+/// 的数字行上，所以贴图时先按当前平面查，查不到才退回全局表。
+@property (nonatomic, strong, nullable) NSDictionary<NSString *, NSDictionary<NSString *, NSString *> *> *planeKeyImagePaths;
+
 /// 按候选名依次查找逐键贴图（忽略大小写、@2x/@3x 后缀与扩展名）
 - (nullable UIImage *)keyImageForNames:(NSArray<NSString *> *)names;
+
+/// 先按平面查、再退回全局表。plane 传 keyplane 名（与 keys.json 的 dir 一致）。
+- (nullable UIImage *)keyImageForNames:(NSArray<NSString *> *)names plane:(nullable NSString *)plane;
 
 @property (nonatomic, strong, nullable) UIColor *keyboardBackground;
 @property (nonatomic, strong, nullable) UIImage *keyboardBackgroundImage;
