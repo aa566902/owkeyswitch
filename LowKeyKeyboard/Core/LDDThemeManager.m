@@ -603,6 +603,18 @@ static NSString *LDDMatchImage(NSArray<NSString *> *files, NSArray<NSString *> *
     return [self.mutableThemes copy];
 }
 
+/// 当前系统的深浅。键盘进程里取 UIScreen 的 traitCollection 最准；
+/// 扩展里 Screen 可能没有，退回进程当前的 traitCollection。
+static NSString *LDDCurrentInterfaceStyle(void) {
+    if (@available(iOS 12.0, *)) {
+        UITraitCollection *tc = nil;
+        @try { tc = [UIScreen mainScreen].traitCollection; } @catch (__unused NSException *e) {}
+        if (!tc) tc = UITraitCollection.currentTraitCollection;
+        if (tc.userInterfaceStyle == UIUserInterfaceStyleDark) return @"dark";
+    }
+    return @"light";
+}
+
 - (nullable LDDTheme *)currentTheme {
     NSString *selected = LDDPreferencesCopyCached(kLDDSelectedKey);
     if (![selected isKindOfClass:[NSString class]] || selected.length == 0) {
@@ -625,10 +637,22 @@ static NSString *LDDMatchImage(NSArray<NSString *> *files, NSArray<NSString *> *
         return latest ?: self.themes.firstObject;
     }
 
+    LDDTheme *hit = nil;
     for (LDDTheme *theme in self.themes) {
-        if ([theme.identifier isEqualToString:selected]) return theme;
+        if ([theme.identifier isEqualToString:selected]) { hit = theme; break; }
     }
-    return self.themes.firstObject;
+    if (!hit) return self.themes.firstObject;
+
+    // 抓取出来的皮肤按「浅色 / 深色」分成两套。系统切深浅时自动挑对应的那套，
+    // 否则浅色截图贴到深色键盘上会一片白块。
+    if ([hit.identifier hasPrefix:@"system-keys-native"]) {
+        NSString *want = [LDDCurrentInterfaceStyle() isEqualToString:@"dark"]
+                       ? @"system-keys-native-dark" : @"system-keys-native-light";
+        for (LDDTheme *theme in self.themes) {
+            if ([theme.identifier isEqualToString:want]) return theme;
+        }
+    }
+    return hit;
 }
 
 - (BOOL)selectThemeWithIdentifier:(NSString *)identifier {
@@ -1019,8 +1043,9 @@ static NSData *LDDDemoBackgroundPNG(void) {
         @"title": info[@"title"] ?: @"",
     } atIndex:0];
 
-    // 最多留 12 条，超出的连 zip 一起删掉，避免占满用户空间
-    while (list.count > 12) {
+    // 现在浅色 / 深色分开存，一次切换深浅就会各留一条，12 条很容易撑满。
+    // 留 30 条（约两周的正常使用），超出的连 zip 一起删掉。
+    while (list.count > 30) {
         NSDictionary *oldest = list.lastObject;
         [list removeLastObject];
         NSString *oldZip = oldest[@"zip"];
@@ -1330,9 +1355,23 @@ static NSString *LDDCaptureSafeName(NSString *name) {    if (![name isKindOfClas
     [self ensureDirectories];
     NSFileManager *fm = [NSFileManager defaultManager];
 
-    // 固定一套皮肤，反复抓取只是往里加「平面」（全键盘 / 数字 / 符号 / 九宫格）。
-    // 1.0.25 及更早是每抓一次就新建一套「系统按键 时间」，列表里会堆一长串。
-    NSString *baseName = @"系统键盘_逐键";
+    // 浅色和深色分成两套皮肤。混在同一套里，系统切深浅时必然有一半是白块
+    // （浅色截图贴到深色键盘上）；分开后每套只含自己的图，也各有独立 id，
+    // 两个 zip 导入时不会互相覆盖。
+    NSString *appearanceValue = appearance.length ? appearance : @"light";
+    BOOL isDark = [appearanceValue isEqualToString:@"dark"];
+    NSString *appearanceLabel = isDark ? @"深色" : @"浅色";
+    NSString *baseName = [NSString stringWithFormat:@"系统键盘_逐键_%@", appearanceLabel];
+    NSString *skinID = [NSString stringWithFormat:@"system-keys-native-%@", isDark ? @"dark" : @"light"];
+
+    // 1.0.32 及以前把深浅混在「系统键盘_逐键」一套里，这套已经废了；
+    // 留着只会在皮肤列表里多出一项对不上号的旧皮肤。
+    for (NSString *root in [LDDThemeManager rootDirectoryCandidates]) {
+        NSString *legacy = [[root stringByAppendingPathComponent:@"Skins"]
+                            stringByAppendingPathComponent:@"系统键盘_逐键"];
+        [fm removeItemAtPath:legacy error:NULL];
+    }
+
     NSString *packageDir = [self.skinsDirectory stringByAppendingPathComponent:baseName];
     [fm createDirectoryAtPath:packageDir withIntermediateDirectories:YES attributes:nil error:error];
 
@@ -1413,7 +1452,6 @@ static NSString *LDDCaptureSafeName(NSString *name) {    if (![name isKindOfClas
         return nil;
     }
 
-    NSString *appearanceValue = appearance.length ? appearance : @"light";
     NSDictionary *keyboardInfo = @{ @"width": @(round(keyboardSize.width * 10) / 10.0),
                                     @"height": @(round(keyboardSize.height * 10) / 10.0) };
 
@@ -1468,8 +1506,8 @@ static NSString *LDDCaptureSafeName(NSString *name) {    if (![name isKindOfClas
     }
 
     NSDictionary *skin = @{
-        @"id": @"system-keys-native",
-        @"name": @"系统键盘（原生）",
+        @"id": skinID,
+        @"name": [NSString stringWithFormat:@"系统键盘（原生）· %@", appearanceLabel],
         @"author": @"低调键盘 · 逐键抓取",
         @"version": @"1.0",
         @"appearance": appearanceValue,
@@ -1508,7 +1546,7 @@ static NSString *LDDCaptureSafeName(NSString *name) {    if (![name isKindOfClas
     [readme appendString:@"  数字页 / 符号页同理：切过去再抓一次即可。\n\n"];
     [readme appendString:@"换皮只要两步：\n"];
     [readme appendString:@"  1. 用同样尺寸的图覆盖 keys/ 下的同名文件（文件名不要改，大小写敏感）；\n"];
-    [readme appendString:@"  2. 回设置面板，选中「系统键盘（原生）」即可。\n\n"];
+    [readme appendFormat:@"  2. 回设置面板，选中「系统键盘（原生）· %@」即可。\n\n", appearanceLabel];
     [readme appendString:@"图片已按 @3x 解释，像素尺寸 = pt 尺寸 x 3；换图时保持同样像素尺寸最稳。\n"];
     [readme appendString:@"抓的是「系统原生键盘」：抓取前会自动隐藏插件自己的覆盖层。\n"];
     [readme writeToFile:[packageDir stringByAppendingPathComponent:@"说明.txt"]
@@ -1527,7 +1565,6 @@ static NSString *LDDCaptureSafeName(NSString *name) {    if (![name isKindOfClas
     stampFmt.dateFormat = @"yyyyMMdd-HHmmss";
     NSString *stampText = [stampFmt stringFromDate:[NSDate date]];
     NSString *kindLabel = LDDCaptureKindLabel(kindSafe);
-    NSString *appearanceLabel = [appearanceValue isEqualToString:@"dark"] ? @"深色" : @"浅色";
     // 名字里直接带键盘类型和深浅：系统键盘_九宫格_深色_20261213-213311.zip
     NSString *zipBase = [NSString stringWithFormat:@"系统键盘_%@_%@_%@",
                          kindLabel, appearanceLabel, stampText];
@@ -1579,6 +1616,8 @@ static NSString *LDDCaptureSafeName(NSString *name) {    if (![name isKindOfClas
         @"zip": zipPath,
         @"directory": packageDir,
         @"appearance": appearanceValue,
+        @"skin": skinID,
+        @"skinName": [NSString stringWithFormat:@"系统键盘（原生）· %@", appearanceLabel],
         @"title": [NSString stringWithFormat:@"%@ · %@", kindLabel, appearanceLabel],
     };
     // 记下这次自动抓的是哪个平面，30 分钟内同一个平面不再重复自动抓
@@ -1599,6 +1638,17 @@ static NSString *LDDCaptureSafeName(NSString *name) {    if (![name isKindOfClas
     NSTimeInterval req = [self systemKeyCaptureRequestStamp];
     [self markSystemKeyCaptureHandled:req > 0 ? req : now];
     [self clearSystemKeyCaptureRequest];
+
+    // 抓完直接生效。只在用户当前选的是「原生」或本系列皮肤时才自动切换，
+    // 不能把用户自己挑的其它皮肤顶掉。
+    id selectedValue = LDDPreferencesCopyCached(kLDDSelectedKey);
+    NSString *selectedID = [selectedValue isKindOfClass:[NSString class]] ? selectedValue : @"";
+    if (selectedID.length == 0 ||
+        [selectedID isEqualToString:@"lowkey.native"] ||
+        [selectedID hasPrefix:@"system-keys-native"]) {
+        LDDPreferencesSet(kLDDSelectedKey, skinID);
+        LDDDiagLog(@"[capture] auto selected skin %@", skinID);
+    }
 
     // 新皮肤立刻进列表，并通知所有进程重新读皮肤目录
     [self reloadThemes];

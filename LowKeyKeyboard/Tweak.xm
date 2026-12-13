@@ -76,7 +76,9 @@ static LDDTheme *LDDCurrentTheme(void) {
 
 /// 诊断：把键盘视图层级的所有类名写进日志，用于确认 iOS 16.2 真实键帽类名
 static void LDDDumpViewHierarchy(UIView *view, NSInteger depth, NSMutableArray<NSString *> *out, NSInteger *keycapCount) {
-    if (!view || depth > 10 || out.count > 250) return;
+    // 只留关键几层：整棵树动辄两三百行，日志里根本读不完，
+    // 真正有用的信息（有没有 UIKBKeyView / 布局类名）前 8 层就能看出来。
+    if (!view || depth > 8 || out.count > 80) return;
     NSString *cls = NSStringFromClass([view class]);
     [out addObject:[NSString stringWithFormat:@"%@%@", [@"" stringByPaddingToLength:depth * 2 withString:@" " startingAtIndex:0], cls]];
     if ([cls rangeOfString:@"KBKey"].location != NSNotFound ||
@@ -1191,6 +1193,8 @@ static NSMutableArray<NSDictionary *> *LDDCropItems(NSArray<NSDictionary *> *ite
 }
 
 /// 抓完在本进程提示一次。面板自己有刷新逻辑，不重复弹。
+static __weak UIAlertController *gLDDCaptureAlert = nil;
+
 static void LDDShowCaptureSuccessAlert(NSInteger count, NSString *kindLabel, NSString *appearance) {
     NSString *bundle = [NSBundle mainBundle].bundleIdentifier ?: @"";
     if ([bundle containsString:@"Preferences"]) return;
@@ -1200,6 +1204,16 @@ static void LDDShowCaptureSuccessAlert(NSInteger count, NSString *kindLabel, NSS
                          [appearance isEqualToString:@"dark"] ? @"深色" : @"浅色",
                          (long)count];
     dispatch_async(dispatch_get_main_queue(), ^{
+        // 上一个提示还没关：iOS 不允许在 alert 上再 present alert，之前
+        // 直接再弹会被系统丢掉（深色那次就没提示）。这里改成把文案换成
+        // 这一次的内容，保证每次抓取都有反馈。
+        UIAlertController *existing = gLDDCaptureAlert;
+        if (existing && existing.presentingViewController) {
+            existing.title = title;
+            existing.message = message;
+            LDDDiagLog(@"[capture] alert refreshed (%ld keys)", (long)count);
+            return;
+        }
         // 键盘进程 / 扩展里没有 UIApplication，这里直接放弃；
         // 有 App 界面时挑一个真正挂着自己的根视图控制器的窗口来弹，
         // 不能直接取 isKeyWindow —— 键盘弹出时 key window 常常是键盘所在的
@@ -1219,8 +1233,12 @@ static void LDDShowCaptureSuccessAlert(NSInteger count, NSString *kindLabel, NSS
         UIAlertController *ac = [UIAlertController alertControllerWithTitle:title
                                                                   message:message
                                                            preferredStyle:UIAlertControllerStyleAlert];
-        [ac addAction:[UIAlertAction actionWithTitle:@"确认" style:UIAlertActionStyleDefault handler:nil]];
+        [ac addAction:[UIAlertAction actionWithTitle:@"确认" style:UIAlertActionStyleDefault
+                                            handler:^(__unused UIAlertAction *action) {
+            gLDDCaptureAlert = nil;
+        }]];
         [host presentViewController:ac animated:YES completion:nil];
+        gLDDCaptureAlert = ac;
         LDDDiagLog(@"[capture] success alert shown (%ld keys)", (long)count);
     });
 }
@@ -1821,7 +1839,7 @@ static BOOL gLDDLoggedLayoutDump = NO;
         // 1.0.28：这里不再取 currentTheme（那会触发整轮皮肤扫描 + 图片解码）。
         // 启动阶段只读一个开关值，成本几乎为零；皮肤等键盘真出现时再加载。
         BOOL enabled = [LDDThemeManager shared].enabled;
-        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.32", enabled ? 1 : 0);
+        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.33", enabled ? 1 : 0);
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
                                         NULL, LDDPreferencesChanged,
                                         (__bridge CFStringRef)LDDThemeDidChangeNotification,
