@@ -230,15 +230,17 @@ static const CGFloat kLDDDeleteWidth = 74.0;
     self.info = info;
     NSTimeInterval t = [info[@"time"] doubleValue];
     NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
-    fmt.dateFormat = @"MM-dd HH:mm:ss";
+    fmt.dateFormat = @"yy-MM-dd HH:mm:ss";
     NSString *when = t > 0 ? [fmt stringFromDate:[NSDate dateWithTimeIntervalSince1970:t]] : (info[@"name"] ?: @"抓取记录");
 
     NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    // 时间是这条记录最要紧的信息，放在副标题最前面；日期也带上，
+    // 免得隔天回来看记录分不清是哪天抓的。
+    if (when.length) [parts addObject:when];
     id count = info[@"count"];
     if ([count respondsToSelector:@selector(integerValue)] && [count integerValue] > 0) {
         [parts addObject:[NSString stringWithFormat:@"%@ 键", count]];
     }
-    if (when.length) [parts addObject:when];
     [parts addObject:@"点按分享"];
 
     // 标题直接用抓取时生成的「全键盘 · 浅色」这类名字；老记录没有 title 就按 kind 兜底

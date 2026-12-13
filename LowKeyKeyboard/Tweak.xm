@@ -1502,7 +1502,7 @@ static void LDDCaptureAttempt(NSString *reason) {
     }
     gLDDCaptureRunning = YES;
     // 等键盘弹出的动画结束再截，避免抓到半透明过渡帧
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.22 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         @try {
             LDDCaptureSystemKeysNow(nil, NO);
@@ -1595,7 +1595,7 @@ static void LDDAutoCapturePerform(UIView *layout, NSInteger attempt) {
     gLDDCaptureRunning = NO;
 
     if (!ok && attempt < 2) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.9 * NSEC_PER_SEC)),
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.55 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{ LDDAutoCapturePerform(target, attempt + 1); });
     }
 }
@@ -1609,7 +1609,7 @@ static void LDDAutoCaptureKick(UIView *layout, NSString *reason) {
     if (now - lastKick < 1.2) return;      // 布局回调很密，限个速
     lastKick = now;
     if (reason) LDDDiagLog(@"[capture] auto armed (%@)", reason);
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)),
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.26 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{ LDDAutoCapturePerform(layout, 0); });
 }
 
@@ -1839,7 +1839,7 @@ static BOOL gLDDLoggedLayoutDump = NO;
         // 1.0.28：这里不再取 currentTheme（那会触发整轮皮肤扫描 + 图片解码）。
         // 启动阶段只读一个开关值，成本几乎为零；皮肤等键盘真出现时再加载。
         BOOL enabled = [LDDThemeManager shared].enabled;
-        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.33", enabled ? 1 : 0);
+        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.34", enabled ? 1 : 0);
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
                                         NULL, LDDPreferencesChanged,
                                         (__bridge CFStringRef)LDDThemeDidChangeNotification,

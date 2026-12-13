@@ -1396,8 +1396,9 @@ static NSString *LDDCaptureSafeName(NSString *name) {    if (![name isKindOfClas
     if (scaleInt < 1) scaleInt = 3;
 
     // ---- 1) 每颗键一张 PNG（抓取时已是原生 3x 像素，文件名带 @3x）
-    NSMutableArray<NSDictionary *> *manifest = [NSMutableArray array];
-    NSMutableDictionary<NSString *, NSString *> *skinKeyMap = [NSMutableDictionary dictionary];
+    // 先串行把文件名（含重名去重）算好，再并行编码写盘：33 张 3x 图的
+    // PNG 编码是整条链路里最慢的一步，串行要三四百毫秒，并行能压到三分之一。
+    NSMutableArray<NSDictionary *> *jobs = [NSMutableArray array];
     NSMutableSet<NSString *> *usedFiles = [NSMutableSet set];
 
     for (NSDictionary *entry in keys) {
@@ -1414,12 +1415,32 @@ static NSString *LDDCaptureSafeName(NSString *name) {    if (![name isKindOfClas
         // 文件名带 @3x：LDDKeyImageInDirectory 靠后缀还原 scale，
         // 不带后缀时 UIImage 会按 1x 解释，贴图会被放大三倍。
         NSString *imageName = [NSString stringWithFormat:@"%@@%ldx.png", unique, (long)scaleInt];
-        NSData *png = UIImagePNGRepresentation(image);
-        if (!png.length) continue;
-        if (![png writeToFile:[planeDir stringByAppendingPathComponent:imageName] atomically:YES]) continue;
-        [png writeToFile:[keysDir stringByAppendingPathComponent:imageName] atomically:YES];
+        [jobs addObject:@{
+            @"entry": entry,
+            @"image": image,
+            @"unique": unique,
+            @"name": imageName,
+            @"relative": [NSString stringWithFormat:@"planes/%@/%@", planeSafe, imageName],
+            @"inPlane": [planeDir stringByAppendingPathComponent:imageName],
+            @"inKeys": [keysDir stringByAppendingPathComponent:imageName],
+        }];
+    }
 
-        NSString *relative = [NSString stringWithFormat:@"planes/%@/%@", planeSafe, imageName];
+    dispatch_apply(jobs.count, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^(size_t i) {
+        NSDictionary *job = jobs[i];
+        UIImage *image = job[@"image"];
+        NSData *png = UIImagePNGRepresentation(image);
+        if (!png.length) return;
+        if (![png writeToFile:job[@"inPlane"] atomically:YES]) return;
+        [png writeToFile:job[@"inKeys"] atomically:YES];
+    });
+
+    NSMutableArray<NSDictionary *> *manifest = [NSMutableArray array];
+    NSMutableDictionary<NSString *, NSString *> *skinKeyMap = [NSMutableDictionary dictionary];
+    for (NSDictionary *job in jobs) {
+        if (![fm fileExistsAtPath:job[@"inPlane"]]) continue;   // 编码失败的跳过
+        NSDictionary *entry = job[@"entry"];
+        NSString *relative = job[@"relative"];
         NSValue *rectValue = entry[@"rect"];
         CGRect rect = [rectValue isKindOfClass:[NSValue class]] ? rectValue.CGRectValue : CGRectZero;
 
@@ -1433,7 +1454,7 @@ static NSString *LDDCaptureSafeName(NSString *name) {    if (![name isKindOfClas
             @"h": @(round(rect.size.height * 10) / 10.0),
         }];
 
-        NSString *shortName = unique;
+        NSString *shortName = job[@"unique"];
         skinKeyMap[shortName] = relative;
         if ([entry[@"name"] isKindOfClass:[NSString class]] && [entry[@"name"] length]) {
             skinKeyMap[entry[@"name"]] = relative;
