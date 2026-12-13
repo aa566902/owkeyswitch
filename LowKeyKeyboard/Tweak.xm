@@ -905,20 +905,39 @@ static NSString *LDDKeyplaneName(UIView *layout) {
 /// 名字里带线索就按名字，没线索就按「1~9 单字键 >= 9 颗」判断九宫格。
 static NSString *LDDKeyboardKindForPlane(NSString *planeName, NSArray<NSDictionary *> *keys) {
     NSString *low = planeName.lowercaseString ?: @"";
-    if ([low containsString:@"nine"] || [low containsString:@"numeric"] ||
-        [low containsString:@"phone"]) return @"nine";
-    if ([low containsString:@"number"]) return @"numbers";
-    if ([low containsString:@"symbol"] || [low containsString:@"punctuation"]) return @"symbols";
-    if ([low containsString:@"emoji"]) return @"emoji";
-    if (keys.count <= 24) {
+    // 先把 "iphone" 抹掉再判断：平面名形如
+    // 3145_PortraitTruffle_iPhone-Alphabetic-Keyboard_...，里面的 "iPhone"
+    // 也含 "phone"，1.0.31 及以前会因此把 26 键全键盘一律判成九宫格，
+    // 抓出来的 zip 名字、记录标题全错。
+    NSString *bare = [low stringByReplacingOccurrencesOfString:@"iphone" withString:@""];
+    if ([bare containsString:@"alphabetic"] || [bare containsString:@"qwerty"] ||
+        [bare containsString:@"letters"] || [bare containsString:@"letter"]) return @"qwerty";
+    if ([bare containsString:@"nine"] || [bare containsString:@"numeric"] ||
+        [bare containsString:@"numpad"] || [bare containsString:@"phone-pad"] ||
+        [bare containsString:@"phone pad"]) return @"nine";
+    if ([bare containsString:@"number"]) return @"numbers";
+    if ([bare containsString:@"symbol"] || [bare containsString:@"punctuation"]) return @"symbols";
+    if ([bare containsString:@"emoji"]) return @"emoji";
+    if (keys.count <= 26) {
         NSInteger digits = 0;
+        CGFloat sumW = 0;
+        NSInteger counted = 0;
         for (NSDictionary *k in keys) {
             NSString *g = k[@"display"];
-            if (![g isKindOfClass:[NSString class]] || g.length != 1) continue;
-            unichar c = [g characterAtIndex:0];
-            if (c >= '1' && c <= '9') digits++;
+            if ([g isKindOfClass:[NSString class]] && g.length == 1) {
+                unichar c = [g characterAtIndex:0];
+                if (c >= '1' && c <= '9') digits++;
+            }
+            NSValue *rv = k[@"rect"];
+            if ([rv isKindOfClass:[NSValue class]]) {
+                CGFloat w = rv.CGRectValue.size.width;
+                if (w > 4) { sumW += w; counted++; }
+            }
         }
         if (digits >= 8) return @"nine";
+        // 名字里看不出（拼音九宫格的平面名就叫 Pinyin-Plane），用几何判：
+        // 九宫格每颗键都很宽（≥ 键盘宽的 1/5），26 键只有三四十 pt。
+        if (counted >= 6 && sumW / counted > 64.0) return @"nine";
     }
     return @"qwerty";
 }
@@ -1054,6 +1073,152 @@ static UIImage *LDDSnapshotOfView(UIView *view, CGFloat scale) {
         }
     }];
     return LDDImageHasContent(image) ? image : nil;
+}
+
+static CGFloat LDDMedianOf(NSArray<NSNumber *> *values) {
+    if (values.count == 0) return 0;
+    NSArray<NSNumber *> *sorted = [values sortedArrayUsingSelector:@selector(compare:)];
+    NSUInteger n = sorted.count;
+    if (n % 2 == 1) return sorted[n / 2].doubleValue;
+    return (sorted[n / 2 - 1].doubleValue + sorted[n / 2].doubleValue) / 2.0;
+}
+
+/// 用真实键视图校正 keyplane 的 rect。
+/// iOS 16 的键位数据给的是 keyplane 内部坐标，和键盘布局视图之间常常差一个平移
+/// （keyplane 视图有自己的 origin），26 键全键盘只有七八个特殊键有 UIKBKeyView，
+/// 剩下二十多颗全靠 keyplane 数据，坐标一偏就整片裁到空白。这里拿那几个真实
+/// 视图当锚点，按名字配对求出平移量，再套到所有 rect 上。
+static NSArray<NSDictionary *> *LDDAlignPlaneItems(NSArray<NSDictionary *> *items,
+                                                   NSArray<UIView *> *viewKeys,
+                                                   UIView *layout) {
+    if (items.count < 8 || viewKeys.count < 2) return nil;
+    NSMutableArray<NSNumber *> *dxs = [NSMutableArray array];
+    NSMutableArray<NSNumber *> *dys = [NSMutableArray array];
+    for (UIView *kv in viewKeys) {
+        if (!kv || kv.hidden) continue;
+        CGRect vr = [kv convertRect:kv.bounds toView:layout];
+        if (vr.size.width < 8 || vr.size.height < 8) continue;
+        NSString *kn = LDDKeyName(kv).lowercaseString ?: @"";
+        NSDictionary *best = nil;
+        CGFloat bestDist = CGFLOAT_MAX;
+        for (NSDictionary *item in items) {
+            CGRect r = [(NSValue *)item[@"rect"] CGRectValue];
+            NSString *in = [(NSString *)item[@"name"] lowercaseString] ?: @"";
+            BOOL nameOK = kn.length >= 2 && in.length >= 2 &&
+                          ([in isEqualToString:kn] || [in containsString:kn] || [kn containsString:in]);
+            CGFloat dist = hypot(CGRectGetMidX(r) - CGRectGetMidX(vr),
+                                 CGRectGetMidY(r) - CGRectGetMidY(vr));
+            if (nameOK) dist *= 0.25;          // 名字对得上的更可信
+            if (dist < bestDist) { bestDist = dist; best = item; }
+        }
+        if (!best || bestDist > layout.bounds.size.width * 0.5) continue;
+        CGRect r = [(NSValue *)best[@"rect"] CGRectValue];
+        [dxs addObject:@(CGRectGetMidX(vr) - CGRectGetMidX(r))];
+        [dys addObject:@(CGRectGetMidY(vr) - CGRectGetMidY(r))];
+    }
+    if (dxs.count < 2) return nil;
+    CGFloat dx = LDDMedianOf(dxs), dy = LDDMedianOf(dys);
+    if (fabs(dx) < 3.0 && fabs(dy) < 3.0) return nil;
+
+    NSMutableArray<NSDictionary *> *aligned = [NSMutableArray arrayWithCapacity:items.count];
+    for (NSDictionary *item in items) {
+        CGRect r = [(NSValue *)item[@"rect"] CGRectValue];
+        NSMutableDictionary *m = [item mutableCopy];
+        m[@"rect"] = [NSValue valueWithCGRect:CGRectOffset(r, dx, dy)];
+        [aligned addObject:m];
+    }
+    LDDDiagLog(@"[capture] aligned plane rects dx=%.1f dy=%.1f anchors=%lu",
+               dx, dy, (unsigned long)dxs.count);
+    return aligned;
+}
+
+/// 按 items 里的 rect 从整屏截图裁出每颗键。裁不出来就退回键视图自绘。
+static NSMutableArray<NSDictionary *> *LDDCropItems(NSArray<NSDictionary *> *items,
+                                                    UIView *layout,
+                                                    UIView *snapshotRoot,
+                                                    UIImage *snapshot,
+                                                    CGFloat scale,
+                                                    NSInteger *blankOut) {
+    NSMutableArray<NSDictionary *> *entries = [NSMutableArray array];
+    NSInteger blank = 0;
+    for (NSDictionary *item in items) {
+        CGRect rectInLayout = [(NSValue *)item[@"rect"] CGRectValue];
+        UIImage *image = nil;
+
+        if (snapshot && snapshot.CGImage) {
+            CGRect rectInRoot = [layout convertRect:rectInLayout toView:snapshotRoot];
+            // CGImage 的宽高是「像素」，snapshot.size 是「点」。1.0.31 及以前
+            // 拿点当裁切边界，键盘在屏幕下半部分，26 键的像素坐标全部越界，
+            // 于是 33 颗键只裁出 7 张（都是特殊键视图兜底）——这就是
+            // 「九宫格能抓、26 键抓不到」的真正原因。
+            CGFloat imgW = (CGFloat)CGImageGetWidth(snapshot.CGImage);
+            CGFloat imgH = (CGFloat)CGImageGetHeight(snapshot.CGImage);
+            CGFloat s = snapshot.size.width > 0 ? imgW / snapshot.size.width : (scale > 0 ? scale : 3.0);
+            CGRect px = CGRectMake(rectInRoot.origin.x * s, rectInRoot.origin.y * s,
+                                   rectInRoot.size.width * s, rectInRoot.size.height * s);
+            px = CGRectIntegral(px);
+            CGRect full = CGRectMake(0, 0, imgW, imgH);
+            px = CGRectIntersection(px, full);
+            if (px.size.width >= 2 && px.size.height >= 2) {
+                CGImageRef cropped = CGImageCreateWithImageInRect(snapshot.CGImage, px);
+                if (cropped) {
+                    UIImage *piece = [UIImage imageWithCGImage:cropped scale:s orientation:UIImageOrientationUp];
+                    CGImageRelease(cropped);
+                    if (LDDImageHasContent(piece)) image = piece;
+                }
+            }
+        }
+        if (!image) {
+            id v = item[@"view"];
+            if ([v isKindOfClass:[UIView class]]) image = LDDSnapshotOfView(v, scale);
+        }
+        if (!image) { blank++; continue; }
+
+        NSString *name = item[@"name"];
+        NSString *glyph = item[@"glyph"];
+        NSString *label = glyph.length ? glyph : (name ?: @"");
+        NSString *file = LDDCaptureFriendlyName(name, glyph);
+        [entries addObject:@{
+            @"image": image,
+            @"name": name ?: @"",
+            @"label": label,
+            @"file": file,
+            @"rect": [NSValue valueWithCGRect:rectInLayout],
+        }];
+    }
+    if (blankOut) *blankOut = blank;
+    return entries;
+}
+
+/// 抓完在本进程提示一次。面板自己有刷新逻辑，不重复弹。
+static void LDDShowCaptureSuccessAlert(NSInteger count, NSString *kindLabel, NSString *appearance) {
+    NSString *bundle = [NSBundle mainBundle].bundleIdentifier ?: @"";
+    if ([bundle containsString:@"Preferences"]) return;
+    NSString *title = @"已抓取成功";
+    NSString *message = [NSString stringWithFormat:@"%@ · %@\n共 %ld 个按键，已保存到「抓取记录」。",
+                         kindLabel ?: @"键盘",
+                         [appearance isEqualToString:@"dark"] ? @"深色" : @"浅色",
+                         (long)count];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIWindow *win = nil;
+        for (UIWindow *w in LDDAppWindows()) {
+            if (!w.hidden && w.alpha > 0.05 && w.isKeyWindow) { win = w; break; }
+        }
+        if (!win) {
+            for (UIWindow *w in LDDAppWindows()) {
+                if (!w.hidden && w.alpha > 0.05) { win = w; break; }
+            }
+        }
+        UIViewController *vc = win.rootViewController;
+        while (vc.presentedViewController) vc = vc.presentedViewController;
+        if (!vc || vc.view.window != win) return;
+        UIAlertController *ac = [UIAlertController alertControllerWithTitle:title
+                                                                  message:message
+                                                           preferredStyle:UIAlertControllerStyleAlert];
+        [ac addAction:[UIAlertAction actionWithTitle:@"确认" style:UIAlertActionStyleDefault handler:nil]];
+        [vc presentViewController:ac animated:YES completion:nil];
+        LDDDiagLog(@"[capture] success alert shown (%ld keys)", (long)count);
+    });
 }
 
 /// 把当前键盘逐键截成 UIImage 并交给 ThemeManager 打包。
@@ -1234,46 +1399,21 @@ static BOOL LDDCaptureSystemKeysNow(UIView *hintLayout, BOOL automatic) {
     UIImage *snapshot = LDDSnapshotOfView(snapshotRoot, scale);
     if (!snapshot && snapshotRoot != layout) snapshot = LDDSnapshotOfView(layout, scale);
 
-    NSMutableArray<NSDictionary *> *entries = [NSMutableArray array];
     NSInteger blankCount = 0;
-    for (NSDictionary *item in items) {
-        CGRect rectInLayout = [(NSValue *)item[@"rect"] CGRectValue];
-        UIImage *image = nil;
-
-        if (snapshot) {
-            CGRect rectInRoot = [layout convertRect:rectInLayout toView:snapshotRoot];
-            CGFloat s = snapshot.scale;
-            CGRect px = CGRectMake(rectInRoot.origin.x * s, rectInRoot.origin.y * s,
-                                   rectInRoot.size.width * s, rectInRoot.size.height * s);
-            px = CGRectIntegral(px);
-            CGRect full = CGRectMake(0, 0, snapshot.size.width, snapshot.size.height);
-            px = CGRectIntersection(px, full);
-            if (px.size.width >= 2 && px.size.height >= 2) {
-                CGImageRef cropped = CGImageCreateWithImageInRect(snapshot.CGImage, px);
-                if (cropped) {
-                    UIImage *piece = [UIImage imageWithCGImage:cropped scale:s orientation:UIImageOrientationUp];
-                    CGImageRelease(cropped);
-                    if (LDDImageHasContent(piece)) image = piece;
-                }
+    NSMutableArray<NSDictionary *> *entries = LDDCropItems(items, layout, snapshotRoot, snapshot, scale, &blankCount);
+    // 26 键全键盘只有七八个特殊键有真实视图，其余全靠 keyplane 坐标。
+    // 万一这套坐标和布局视图之间差了平移，按锚点校正后再裁一遍，取命中多的那次。
+    if (entries.count < items.count * 0.6) {
+        NSArray<NSDictionary *> *aligned = LDDAlignPlaneItems(items, viewKeys, layout);
+        if (aligned) {
+            NSInteger blank2 = 0;
+            NSMutableArray<NSDictionary *> *entries2 = LDDCropItems(aligned, layout, snapshotRoot, snapshot, scale, &blank2);
+            if (entries2.count > entries.count) {
+                entries = entries2;
+                items = [aligned mutableCopy];
+                blankCount = blank2;
             }
         }
-        if (!image) {
-            id v = item[@"view"];
-            if ([v isKindOfClass:[UIView class]]) image = LDDSnapshotOfView(v, scale);
-        }
-        if (!image) { blankCount++; continue; }
-
-        NSString *name = item[@"name"];
-        NSString *glyph = item[@"glyph"];
-        NSString *label = glyph.length ? glyph : (name ?: @"");
-        NSString *file = LDDCaptureFriendlyName(name, glyph);
-        [entries addObject:@{
-            @"image": image,
-            @"name": name ?: @"",
-            @"label": label,
-            @"file": file,
-            @"rect": [NSValue valueWithCGRect:rectInLayout],
-        }];
     }
 
     // 恢复显示
@@ -1309,6 +1449,11 @@ static BOOL LDDCaptureSystemKeysNow(UIView *hintLayout, BOOL automatic) {
         }
         return NO;
     }
+    NSString *doneKindLabel = [keyboardKind isEqualToString:@"nine"] ? @"九宫格"
+                            : [keyboardKind isEqualToString:@"numbers"] ? @"数字键盘"
+                            : [keyboardKind isEqualToString:@"symbols"] ? @"符号键盘"
+                            : [keyboardKind isEqualToString:@"emoji"] ? @"表情键盘" : @"全键盘";
+    LDDShowCaptureSuccessAlert((NSInteger)entries.count, doneKindLabel, appearance);
     LDDDiagLog(@"[capture] done, %lu keys, zip=%@", (unsigned long)entries.count, zip);
     return YES;
 }
@@ -1672,7 +1817,7 @@ static BOOL gLDDLoggedLayoutDump = NO;
         // 1.0.28：这里不再取 currentTheme（那会触发整轮皮肤扫描 + 图片解码）。
         // 启动阶段只读一个开关值，成本几乎为零；皮肤等键盘真出现时再加载。
         BOOL enabled = [LDDThemeManager shared].enabled;
-        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.31", enabled ? 1 : 0);
+        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.32", enabled ? 1 : 0);
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
                                         NULL, LDDPreferencesChanged,
                                         (__bridge CFStringRef)LDDThemeDidChangeNotification,

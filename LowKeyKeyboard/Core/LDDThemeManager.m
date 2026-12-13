@@ -32,6 +32,9 @@ static NSString *const kLDDCaptureEnabledKey = @"captureEnabled";
 // 弹出都会触发布局回调，没有这个签名就会几秒钟生成十几条一模一样的记录。
 static NSString *const kLDDAutoCaptureSigKey = @"autoCaptureSig";
 static NSString *const kLDDAutoCaptureAtKey  = @"autoCaptureAt";
+// 只记「最后一次」签名时，切到数字页再切回字母页，字母页的签名已被覆盖，
+// 于是同一个键盘又抓一遍。改成按签名分别记时间，各平面互不影响。
+static NSString *const kLDDAutoCaptureMapKey = @"autoCaptureMap";
 
 // =====================================================================
 //  跨进程偏好（v1.0.3 重写：多路径 + 诊断）
@@ -1183,21 +1186,49 @@ static NSData *LDDDemoBackgroundPNG(void) {
     NSString *sig = [NSString stringWithFormat:@"%@|%@",
                      plane.length ? plane : @"",
                      [appearance isEqualToString:@"dark"] ? @"dark" : @"light"];
+    NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+
+    id mapValue = LDDPreferencesCopy(kLDDAutoCaptureMapKey);
+    if ([mapValue isKindOfClass:[NSDictionary class]]) {
+        id t = ((NSDictionary *)mapValue)[sig];
+        if ([t respondsToSelector:@selector(doubleValue)] && now - [t doubleValue] < 1800.0) {
+            return NO;
+        }
+    }
+    // 兼容 1.0.31 及以前只存一条的记录
     id lastSig = LDDPreferencesCopy(kLDDAutoCaptureSigKey);
     id lastAt = LDDPreferencesCopy(kLDDAutoCaptureAtKey);
     NSTimeInterval at = [lastAt respondsToSelector:@selector(doubleValue)] ? [lastAt doubleValue] : 0;
     if ([lastSig isKindOfClass:[NSString class]] && [lastSig isEqualToString:sig] &&
-        [NSDate date].timeIntervalSince1970 - at < 1800.0) {
+        now - at < 1800.0) {
         return NO;
     }
     return YES;
 }
 
 - (void)noteAutoCapturePlane:(nullable NSString *)plane appearance:(nullable NSString *)appearance {
-    LDDPreferencesSet(kLDDAutoCaptureSigKey, [NSString stringWithFormat:@"%@|%@",
+    NSString *sig = [NSString stringWithFormat:@"%@|%@",
         plane.length ? plane : @"",
-        [appearance isEqualToString:@"dark"] ? @"dark" : @"light"]);
-    LDDPreferencesSet(kLDDAutoCaptureAtKey, @([[NSDate date] timeIntervalSince1970]));
+        [appearance isEqualToString:@"dark"] ? @"dark" : @"light"];
+    NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+
+    NSMutableDictionary<NSString *, NSNumber *> *map = [NSMutableDictionary dictionary];
+    id old = LDDPreferencesCopy(kLDDAutoCaptureMapKey);
+    if ([old isKindOfClass:[NSDictionary class]]) [map addEntriesFromDictionary:old];
+    map[sig] = @(now);
+    for (NSString *k in map.allKeys) {
+        id v = map[k];
+        if (![v respondsToSelector:@selector(doubleValue)] || now - [v doubleValue] > 86400.0) {
+            [map removeObjectForKey:k];
+        }
+    }
+    if (map.count > 40) {   // 极端情况下兜个底，只留最近的 40 个平面
+        NSArray<NSString *> *keys = [map keysSortedByValueUsingSelector:@selector(compare:)];
+        for (NSUInteger i = 0; i + 40 < keys.count; i++) [map removeObjectForKey:keys[i]];
+    }
+    LDDPreferencesSet(kLDDAutoCaptureMapKey, map);
+    LDDPreferencesSet(kLDDAutoCaptureSigKey, sig);
+    LDDPreferencesSet(kLDDAutoCaptureAtKey, @(now));
 }
 
 - (nullable NSDictionary *)lastSystemKeyCaptureInfo {
