@@ -6,6 +6,7 @@
 #import "LDDThemeManager.h"
 #import "LDDZipArchive.h"
 #import "LDDZipWriter.h"
+#import <CoreText/CoreText.h>
 
 // Darwin notification 名称务必 <= 31 字符，否则 notify_register 会静默失败，
 // 导致换肤/切换的跨进程通知发不出去（表现为"必须注销才生效"）。
@@ -40,6 +41,9 @@ static NSString *const kLDDAutoCaptureMapKey = @"autoCaptureMap";
 // 只剩最后一次抓的那一页；升级后清一次去重表，让各平面重新抓一遍补齐。
 static NSString *const kLDDCaptureFormatKey   = @"captureFormat";
 static const NSInteger kLDDCaptureFormatValue = 3;
+// 系统表情包开关（1.0.44）。与「抓取系统键盘」完全独立：表情是从系统
+// emoji 字体直接渲染的，不依赖 keyplane，也不依赖用的是哪家输入法。
+static NSString *const kLDDEmojiPackEnabledKey = @"emojiPackEnabled";
 
 // =====================================================================
 //  跨进程偏好（v1.0.3 重写：多路径 + 诊断）
@@ -457,6 +461,7 @@ static NSString *LDDMatchImage(NSArray<NSString *> *files, NSArray<NSString *> *
 - (NSString *)keyCaptureLastPath;
 - (NSString *)writableRootDirectory;
 - (NSArray<NSString *> *)captureFilePathsNamed:(NSString *)name;
+- (nullable NSString *)exportEmojiPack:(NSArray<NSDictionary *> *)items error:(NSError **)error;
 @end
 
 @implementation LDDThemeManager
@@ -565,8 +570,32 @@ static NSString *LDDMatchImage(NSArray<NSString *> *files, NSArray<NSString *> *
     if (on) LDDPostDarwinNotification(LDDCaptureEnabledDidChangeNotification);
 }
 
-- (void)ensureDirectories {
-    NSFileManager *fm = [NSFileManager defaultManager];
+/// 系统表情包开关（默认关闭）。和 captureEnabled 一样不吃进程内缓存：
+/// 面板刚关掉时键盘进程里的缓存可能还是 1，键盘一弹又来问一句。
+- (BOOL)emojiPackEnabled {
+    id v = LDDPreferencesCopyValue(kLDDEmojiPackEnabledKey, YES);
+    if (!v) return NO;
+    return [v respondsToSelector:@selector(boolValue)] ? [v boolValue] : NO;
+}
+
+- (void)setEmojiPackEnabled:(BOOL)on {
+    LDDPreferencesSet(kLDDEmojiPackEnabledKey, @(on));
+    LDDPostDarwinNotification(LDDThemeDidChangeNotification);
+}
+
+- (BOOL)hasEmojiPackCapture {
+    for (NSDictionary *e in [self systemKeyCaptures]) {
+        NSString *title = e[@"title"];
+        NSString *plane = e[@"plane"];
+        // 只认「整套」这一种：表情键盘逐格截图的记录标题是「表情键盘 · 浅色」，
+        // 那是另一条链路抓的，不能被当成「整套表情已经抓过了」。
+        if ([title rangeOfString:@"全套"].location != NSNotFound) return YES;
+        if ([plane isEqualToString:@"Apple-Emoji"]) return YES;
+    }
+    return NO;
+}
+
+- (void)ensureDirectories {    NSFileManager *fm = [NSFileManager defaultManager];
     [fm createDirectoryAtPath:self.rootDirectory withIntermediateDirectories:YES attributes:nil error:NULL];
     [fm createDirectoryAtPath:self.skinsDirectory withIntermediateDirectories:YES attributes:nil error:NULL];
     [self writeTemplateSkinIfNeeded];
@@ -1113,7 +1142,8 @@ static NSData *LDDDemoBackgroundPNG(void) {
     for (NSString *root in [LDDThemeManager rootDirectoryCandidates]) {
         NSString *dir = [root stringByAppendingPathComponent:@"Exports"];
         for (NSString *name in ([fm contentsOfDirectoryAtPath:dir error:NULL] ?: @[])) {
-            if (![name hasPrefix:@"系统键盘"] ||
+            // 系统键盘 / 系统表情两套 zip 都要进记录（1.0.44 起有表情包）
+            if (![name hasPrefix:@"系统"] ||
                 ![name.pathExtension.lowercaseString isEqualToString:@"zip"]) continue;
             NSString *full = [dir stringByAppendingPathComponent:name];
             NSDictionary *attrs = [fm attributesOfItemAtPath:full error:NULL];
@@ -1377,6 +1407,139 @@ static const NSTimeInterval kLDDAutoCaptureWindow = 12.0;
     };
 }
 
+// =====================================================================
+//  系统表情包（1.0.44）：直接从系统 emoji 字体渲染
+// ---------------------------------------------------------------------
+//  1.0.43 是从表情键盘的 CollectionView 里一格一格截图。问题是第三方输入法
+//  （微信 / 搜狗）根本没有那块系统网格，用户切到它们的表情页什么也抓不到。
+//  表情本质上是字体里的一颗颗彩色字形，问字体要字符表、再逐颗画出来，
+//  就与输入法、键盘布局、深浅色都无关了：同一套完整表情，哪台机器都一样。
+// =====================================================================
+static CTFontRef LDDEmojiPackProbeFont(void) {
+    static CTFontRef font = NULL;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        // 拿一个表情去问系统「该用哪个字体画」，比自己猜 PostScript 名可靠
+        // （不同 iOS 版本里这个名字并不一定是 AppleColorEmoji）。
+        CTFontRef base = CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, 12.0, NULL);
+        if (base) {
+            font = CTFontCreateForString(base, CFSTR("😀"), CFRangeMake(0, 2));
+            CFRelease(base);
+        }
+        if (!font) font = CTFontCreateWithName(CFSTR("AppleColorEmoji"), 12.0, NULL);
+    });
+    return font;
+}
+
+static BOOL LDDEmojiPackIsEmojiFont(CTFontRef font) {
+    if (!font) return NO;
+    CFStringRef ps = CTFontCopyPostScriptName(font);
+    BOOL ok = NO;
+    if (ps) {
+        ok = CFStringFind(ps, CFSTR("Emoji"), 0).location != kCFNotFound;
+        CFRelease(ps);
+    }
+    return ok;
+}
+
+static NSString *LDDEmojiPackString(uint32_t cp) {
+    if (cp <= 0xFFFF) {
+        unichar c = (unichar)cp;
+        return [NSString stringWithCharacters:&c length:1];
+    }
+    uint32_t v = cp - 0x10000;
+    unichar buf[2] = { (unichar)(0xD800 + (v >> 10)), (unichar)(0xDC00 + (v & 0x3FF)) };
+    return [NSString stringWithCharacters:buf length:2];
+}
+
+/// 扫 Unicode 里的表情区段，用字体自己的字符集判断「这颗字真的存在」。
+/// 不用 CTFontGetGlyphsForCharacters：它对代理对（U+1F600 以上）的返回值
+/// 各版本不一致，容易把整套非 BMP 表情判成「字体没有」。
+static NSArray<NSString *> *LDDEmojiPackCharacters(void) {
+    static NSArray<NSString *> *chars = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        CTFontRef font = LDDEmojiPackProbeFont();
+        if (!LDDEmojiPackIsEmojiFont(font)) { chars = @[]; return; }
+        CFCharacterSetRef set = CTFontCopyCharacterSet(font);
+        if (!set) { chars = @[]; return; }
+
+        // 只扫真正的表情区段。1F1E6~1F1FF 是国旗用的区域指示符，单独一颗只是
+        // 一个字母方块，凑不成国旗，扫进来反而多出 26 张没用的图，故跳过。
+        static const uint32_t ranges[][2] = {
+            {0x00A9, 0x00A9}, {0x00AE, 0x00AE}, {0x203C, 0x203C}, {0x2049, 0x2049},
+            {0x2122, 0x2122}, {0x2139, 0x2139}, {0x2194, 0x2199}, {0x21A9, 0x21AA},
+            {0x231A, 0x231B}, {0x2328, 0x2328}, {0x23CF, 0x23CF}, {0x23E9, 0x23F3},
+            {0x23F8, 0x23FA}, {0x24C2, 0x24C2}, {0x25AA, 0x25AB}, {0x25B6, 0x25B6},
+            {0x25C0, 0x25C0}, {0x25FB, 0x25FE}, {0x2600, 0x27BF}, {0x2934, 0x2935},
+            {0x2B05, 0x2B07}, {0x2B1B, 0x2B1C}, {0x2B50, 0x2B50}, {0x2B55, 0x2B55},
+            {0x3030, 0x3030}, {0x303D, 0x303D}, {0x3297, 0x3297}, {0x3299, 0x3299},
+            {0x1F000, 0x1F0FF}, {0x1F100, 0x1F1E5}, {0x1F200, 0x1F2FF},
+            {0x1F300, 0x1F5FF}, {0x1F600, 0x1F64F}, {0x1F650, 0x1F67F},
+            {0x1F680, 0x1F6FF}, {0x1F700, 0x1F77F}, {0x1F780, 0x1F7FF},
+            {0x1F800, 0x1F8FF}, {0x1F900, 0x1F9FF}, {0x1FA00, 0x1FAFF},
+            {0x1FB00, 0x1FBFF},
+        };
+        NSMutableArray<NSString *> *out = [NSMutableArray array];
+        for (size_t r = 0; r < sizeof(ranges) / sizeof(ranges[0]); r++) {
+            for (uint32_t cp = ranges[r][0]; cp <= ranges[r][1]; cp++) {
+                if (cp >= 0xD800 && cp <= 0xDFFF) continue;
+                BOOL has = cp > 0xFFFF
+                    ? CFCharacterSetIsLongCharacterMember(set, (UTF32Char)cp)
+                    : CFCharacterSetIsCharacterMember(set, (UniChar)cp);
+                if (!has) continue;
+                [out addObject:LDDEmojiPackString(cp)];
+            }
+        }
+        CFRelease(set);
+        chars = out;
+    });
+    return chars;
+}
+
+/// 一颗表情画成 pt x pt @scale 的透明图：白底不要、外围留白对称，
+/// 换图时直接用，不用再裁。
+static UIImage *LDDEmojiPackRender(NSString *emoji, CGFloat pt, CGFloat scale) {
+    if (emoji.length == 0 || pt < 4) return nil;
+    CGSize box = CGSizeMake(pt, pt);
+    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
+    fmt.scale = scale > 0 ? scale : 3.0;
+    fmt.opaque = NO;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:box format:fmt];
+    return [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        // 用系统字体画：UIKit 会自动 fallback 到彩色 emoji 字体，
+        // 不依赖 UIFont fontWithName:@"AppleColorEmoji"（这个经常返回 nil）。
+        UIFont *font = [UIFont systemFontOfSize:pt * 0.80];
+        NSMutableParagraphStyle *ps = [NSMutableParagraphStyle new];
+        ps.alignment = NSTextAlignmentCenter;
+        NSDictionary *attrs = @{ NSFontAttributeName: font, NSParagraphStyleAttributeName: ps };
+        CGSize ts = [emoji sizeWithAttributes:attrs];
+        CGFloat h = MIN(ts.height, box.height);
+        [emoji drawInRect:CGRectMake(0, (box.height - h) / 2.0, box.width, h) withAttributes:attrs];
+    }];
+}
+
+/// 文件名用码点，不用表情本身：ZWJ / 肤色组合会把文件名弄成不可见字符，
+/// 拷到 Windows 或旧文件系统上直接报错。
+static NSString *LDDEmojiPackFileName(NSString *emoji) {
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    for (NSUInteger i = 0; i < emoji.length; i++) {
+        unichar c = [emoji characterAtIndex:i];
+        if (CFStringIsSurrogateHighCharacter(c) && i + 1 < emoji.length) {
+            unichar lo = [emoji characterAtIndex:i + 1];
+            if (CFStringIsSurrogateLowCharacter(lo)) {
+                uint32_t cp = (uint32_t)((c - 0xD800) * 0x400 + (lo - 0xDC00) + 0x10000);
+                [parts addObject:[NSString stringWithFormat:@"%04X", cp]];
+                i++;
+                continue;
+            }
+        }
+        [parts addObject:[NSString stringWithFormat:@"%04X", c]];
+    }
+    if (parts.count == 0) return @"emoji";
+    return [@"emoji-" stringByAppendingString:[parts componentsJoinedByString:@"-"]];
+}
+
 /// 键盘类型 -> 中文名。抓取记录和 zip 文件名都用它，一眼能看出抓的是哪种键盘。
 static NSString *LDDCaptureKindLabel(NSString *kind) {
     if ([kind isEqualToString:@"nine"]) return @"九宫格";
@@ -1421,6 +1584,263 @@ static NSDictionary *LDDJSONDictionaryAtPath(NSString *path) {
     LDDPreferencesSet(kLDDCaptureErrorKey, text);
     LDDPreferencesSet(kLDDCaptureTimeKey, @(now));
     LDDDiagLog(@"[capture] failed: %@", text);
+}
+
+#pragma mark - 系统表情包生成
+
+- (void)generateEmojiPackWithProgress:(void (^)(CGFloat, NSInteger, NSInteger))progress
+                           completion:(void (^)(NSString *, NSInteger, NSString *))completion {
+    if (!completion) return;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSArray<NSString *> *chars = LDDEmojiPackCharacters();
+        if (chars.count == 0) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                completion(nil, 0, @"这台设备上没找到系统表情字体（Apple Color Emoji），无法生成表情包");
+            });
+            return;
+        }
+        NSInteger total = (NSInteger)chars.count;
+        NSMutableArray<NSDictionary *> *items = [NSMutableArray arrayWithCapacity:(NSUInteger)total];
+        for (NSInteger i = 0; i < total; i++) {
+            @autoreleasepool {
+                NSString *e = chars[(NSUInteger)i];
+                UIImage *img = LDDEmojiPackRender(e, 42.0, 3.0);
+                if (img) {
+                    [items addObject:@{
+                        @"image": img,
+                        @"name": e,
+                        @"label": e,
+                        @"file": LDDEmojiPackFileName(e),
+                        // 尺寸就是图的实际尺寸（42pt），方便换图时对齐
+                        @"rect": [NSValue valueWithCGRect:CGRectMake(0, 0, 42, 42)],
+                    }];
+                }
+            }
+            // 每 24 颗回一次主线程：整包一千多个，回得太密反而拖慢渲染
+            if (i % 24 == 0 || i == total - 1) {
+                NSInteger done = i + 1;
+                CGFloat p = total > 0 ? (CGFloat)done / (CGFloat)total : 1.0;
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (progress) progress(p * 0.92, done, total);
+                });
+            }
+        }
+
+        NSError *error = nil;
+        NSString *zip = [self exportEmojiPack:items error:&error];
+        NSString *fail = zip.length ? nil : (error.localizedDescription ?: @"表情包导出失败");
+        NSInteger count = (NSInteger)items.count;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (progress) progress(1.0, count, total);
+            completion(zip, count, fail);
+        });
+    });
+}
+
+/// 把渲染好的表情写成和键盘抓取同一套结构的 zip：planes/Apple-Emoji/ + keys/
+/// + keys.json + skin.json + 说明.txt，再往两套根目录各放一份并记进记录。
+- (nullable NSString *)exportEmojiPack:(NSArray<NSDictionary *> *)items error:(NSError **)error {
+    if (items.count == 0) {
+        if (error) {
+            *error = [NSError errorWithDomain:kLDDDomain code:41 userInfo:@{
+                NSLocalizedDescriptionKey: @"没有渲染出任何表情，请再试一次"
+            }];
+        }
+        return nil;
+    }
+    NSFileManager *fm = [NSFileManager defaultManager];
+    [self ensureDirectories];
+
+    NSString *packageDir = [[[self writableRootDirectory] stringByAppendingPathComponent:@"CaptureWork"]
+                            stringByAppendingPathComponent:@"EmojiPack"];
+    NSString *planeName = @"Apple-Emoji";
+    NSString *planeDir = [[packageDir stringByAppendingPathComponent:@"planes"]
+                          stringByAppendingPathComponent:planeName];
+    NSString *keysDir = [packageDir stringByAppendingPathComponent:@"keys"];
+    [fm createDirectoryAtPath:packageDir withIntermediateDirectories:YES attributes:nil error:NULL];
+    [fm removeItemAtPath:planeDir error:NULL];
+    [fm createDirectoryAtPath:planeDir withIntermediateDirectories:YES attributes:nil error:error];
+
+    // 和键盘抓取一样：keys/ 只留最近这一套，避免上次多出来的旧表情混进去
+    [fm createDirectoryAtPath:keysDir withIntermediateDirectories:YES attributes:nil error:NULL];
+    for (NSString *old in ([fm contentsOfDirectoryAtPath:keysDir error:NULL] ?: @[])) {
+        [fm removeItemAtPath:[keysDir stringByAppendingPathComponent:old] error:NULL];
+    }
+
+    NSInteger scaleInt = 3;
+    NSMutableArray<NSDictionary *> *jobs = [NSMutableArray arrayWithCapacity:items.count];
+    NSMutableSet<NSString *> *used = [NSMutableSet set];
+    for (NSDictionary *entry in items) {
+        UIImage *image = entry[@"image"];
+        if (![image isKindOfClass:[UIImage class]]) continue;
+        NSString *base = LDDCaptureSafeName(entry[@"file"]);
+        NSString *unique = base;
+        NSInteger n = 1;
+        while ([used containsObject:unique]) {
+            unique = [NSString stringWithFormat:@"%@-%ld", base, (long)++n];
+        }
+        [used addObject:unique];
+
+        NSString *imageName = [NSString stringWithFormat:@"%@@%ldx.png", unique, (long)scaleInt];
+        [jobs addObject:@{
+            @"entry": entry,
+            @"image": image,
+            @"relative": [NSString stringWithFormat:@"planes/%@/%@", planeName, imageName],
+            @"inPlane": [planeDir stringByAppendingPathComponent:imageName],
+            @"inKeys": [keysDir stringByAppendingPathComponent:imageName],
+        }];
+    }
+
+    // 一千多张 126x126 的 PNG，串行编码要好几秒，并行能压到一半以内
+    dispatch_apply(jobs.count, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t i) {
+        NSDictionary *job = jobs[i];
+        NSData *png = UIImagePNGRepresentation(job[@"image"]);
+        if (!png.length) return;
+        if (![png writeToFile:job[@"inPlane"] atomically:YES]) return;
+        [png writeToFile:job[@"inKeys"] atomically:YES];
+    });
+
+    NSMutableArray<NSDictionary *> *manifest = [NSMutableArray array];
+    NSMutableDictionary<NSString *, NSString *> *skinKeyMap = [NSMutableDictionary dictionary];
+    for (NSDictionary *job in jobs) {
+        if (![fm fileExistsAtPath:job[@"inPlane"]]) continue;
+        NSDictionary *entry = job[@"entry"];
+        NSString *relative = job[@"relative"];
+        CGRect rect = [entry[@"rect"] isKindOfClass:[NSValue class]]
+                    ? [entry[@"rect"] CGRectValue] : CGRectMake(0, 0, 42, 42);
+        [manifest addObject:@{
+            @"file": relative,
+            @"name": entry[@"name"] ?: @"",
+            @"label": entry[@"label"] ?: @"",
+            @"x": @(round(rect.origin.x * 10) / 10.0),
+            @"y": @(round(rect.origin.y * 10) / 10.0),
+            @"w": @(round(rect.size.width * 10) / 10.0),
+            @"h": @(round(rect.size.height * 10) / 10.0),
+        }];
+        // 换图时按表情本身或按文件名都能找到，和键盘皮肤的映射格式一致
+        NSString *relativePath = job[@"relative"];
+        if ([relativePath isKindOfClass:[NSString class]]) {
+            skinKeyMap[relativePath.lastPathComponent.stringByDeletingPathExtension] = relative;
+        }
+        if ([entry[@"name"] isKindOfClass:[NSString class]] && [entry[@"name"] length]) {
+            skinKeyMap[entry[@"name"]] = relative;
+        }
+    }
+
+    if (manifest.count == 0) {
+        if (error) {
+            *error = [NSError errorWithDomain:kLDDDomain code:42 userInfo:@{
+                NSLocalizedDescriptionKey: @"表情图片全部写入失败，请检查存储空间"
+            }];
+        }
+        return nil;
+    }
+
+    NSDictionary *keyboardInfo = @{ @"width": @42, @"height": @42 };
+    NSDictionary *keysJSON = @{
+        @"version": @2,
+        @"deviceScale": @(scaleInt),
+        @"appearance": @"light",
+        @"keyboard": keyboardInfo,
+        @"planes": @[ @{ @"dir": planeName,
+                         @"name": planeName,
+                         @"kind": @"emoji",
+                         @"keyboard": keyboardInfo,
+                         @"keys": manifest } ],
+        @"keys": manifest,
+    };
+    NSData *keysData = [NSJSONSerialization dataWithJSONObject:keysJSON
+                                                       options:(NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys)
+                                                         error:NULL];
+    [keysData writeToFile:[packageDir stringByAppendingPathComponent:@"keys.json"] atomically:YES];
+
+    NSDictionary *skin = @{
+        @"id": @"system-emoji-apple",
+        @"name": @"系统表情（Apple）",
+        @"author": @"低调键盘 · 系统表情",
+        @"version": @"1.0",
+        @"appearance": @"light",
+        @"keyboard": @{ @"background": @"#00000000" },
+        @"key": @{ @"cornerRadius": @0, @"borderWidth": @0 },
+        @"keys": skinKeyMap,
+        @"planes": @[ @"emoji" ],
+    };
+    NSData *skinData = [NSJSONSerialization dataWithJSONObject:skin
+                                                       options:(NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys)
+                                                         error:NULL];
+    [skinData writeToFile:[packageDir stringByAppendingPathComponent:@"skin.json"] atomically:YES];
+
+    NSString *readmeText =
+        @"低调键盘 · 系统表情包（整套）\n"
+        @"========================================\n\n"
+        @"来源：直接从系统 emoji 字体逐颗渲染，不依赖键盘 / 输入法。\n"
+        @"数量：与这台 iOS 的 Apple Color Emoji 字体一致（iPhone 一般 1400 个左右）。\n\n"
+        @"目录结构：\n"
+        @"  planes/Apple-Emoji/   每个表情一张 PNG，命名 emoji-1F600@3x.png（按 Unicode 码点）\n"
+        @"  keys/                  同一套图，方便只读 keys/ 的工具直接用\n"
+        @"  keys.json              每颗表情的码点、文件名、尺寸\n"
+        @"  skin.json              「文件名 -> 图片」映射（与键盘皮肤同格式）\n\n"
+        @"尺寸：42x42pt @3x（126x126 像素），背景透明，四周留白对称。\n"
+        @"换图时保持同样像素尺寸即可；文件名不要改（码点就是身份）。\n"
+        @"组合表情（家庭 / 肤色 / 国旗）是多个码点拼出来的，这里只导出单个码点的表情。\n";
+    [readmeText writeToFile:[packageDir stringByAppendingPathComponent:@"说明.txt"]
+                 atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+
+    NSString *exports = self.exportsDirectory;
+    [fm createDirectoryAtPath:exports withIntermediateDirectories:YES attributes:nil error:NULL];
+    NSDateFormatter *stampFmt = [[NSDateFormatter alloc] init];
+    stampFmt.dateFormat = @"yyyyMMdd-HHmmss";
+    NSString *stampText = [stampFmt stringFromDate:[NSDate date]];
+    NSString *zipBase = [NSString stringWithFormat:@"系统表情_Apple_全套_%@", stampText];
+    NSString *zipName = [zipBase stringByAppendingString:@".zip"];
+    NSString *zipPath = [exports stringByAppendingPathComponent:zipName];
+    NSInteger dup = 2;
+    while ([fm fileExistsAtPath:zipPath]) {
+        zipName = [NSString stringWithFormat:@"%@-%ld.zip", zipBase, (long)dup++];
+        zipPath = [exports stringByAppendingPathComponent:zipName];
+    }
+    if (![LDDZipWriter writeZipAtPath:zipPath fromDirectory:packageDir error:error]) {
+        return nil;
+    }
+
+    for (NSString *root in [LDDThemeManager rootDirectoryCandidates]) {
+        NSString *exportRoot = [root stringByAppendingPathComponent:@"Exports"];
+        NSString *mirrorZip = [exportRoot stringByAppendingPathComponent:zipPath.lastPathComponent];
+        NSString *realZip = [zipPath stringByResolvingSymlinksInPath];
+        NSString *realMirrorZip = [mirrorZip stringByResolvingSymlinksInPath];
+        if (![mirrorZip isEqualToString:zipPath] && ![realZip isEqualToString:realMirrorZip]) {
+            [fm createDirectoryAtPath:exportRoot withIntermediateDirectories:YES attributes:nil error:NULL];
+            [fm removeItemAtPath:mirrorZip error:NULL];
+            [fm copyItemAtPath:zipPath toPath:mirrorZip error:NULL];
+        }
+    }
+
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    NSDictionary *info = @{
+        @"time": @(now),
+        @"count": @(manifest.count),
+        @"total": @1,
+        @"plane": planeName,
+        @"kind": @"emoji",
+        @"planes": @[ @"emoji" ],
+        @"zip": zipPath,
+        @"appearance": @"light",
+        @"title": @"系统表情 · 全套",
+    };
+    NSData *infoData = [NSJSONSerialization dataWithJSONObject:info options:0 error:NULL];
+    for (NSString *root in [LDDThemeManager rootDirectoryCandidates]) {
+        [infoData writeToFile:[root stringByAppendingPathComponent:@"capture_last.json"] atomically:YES];
+    }
+    [self appendCaptureIndexEntry:info];
+    LDDPreferencesSet(kLDDCaptureZipKey, zipPath);
+    LDDPreferencesSet(kLDDCaptureCountKey, @(manifest.count));
+    LDDPreferencesSet(kLDDCaptureTimeKey, @(now));
+    LDDPreferencesSet(kLDDCaptureErrorKey, @"");
+    LDDPostDarwinNotification(LDDSystemKeyCaptureFinishedNotification);
+
+    LDDDiagLog(@"[capture] emoji pack exported, %lu emoji -> %@",
+               (unsigned long)manifest.count, zipPath);
+    return zipPath;
 }
 
 - (nullable NSString *)exportSystemKeyCapture:(NSArray<NSDictionary *> *)keys

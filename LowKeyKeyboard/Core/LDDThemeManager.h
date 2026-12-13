@@ -111,6 +111,20 @@ void LDDInvalidatePrefsCache(void);
                                    keyboardKind:(nullable NSString *)kind
                                           error:(NSError **)error;
 
+/// 系统表情包开关（默认关闭）。打开后键盘一出现会问一次「抓取整套系统表情？ 」，
+/// 与当前用的是不是原生键盘无关：表情直接从系统 emoji 字体渲染，微信 / 搜狗键盘上也能抓。
+@property (nonatomic, assign) BOOL emojiPackEnabled;
+
+/// 生成整套系统表情：遍历 Unicode 表情区段，把系统 emoji 字体里真实存在的字符
+/// 逐颗渲染成透明背景 PNG（42x42pt @3x，命名 emoji-1F600@3x.png），打包成 zip
+/// 并记进抓取记录。全程在后台队列，progress / completion 都在主线程回调。
+/// progress 的 progress 为 0~1，done/total 为已渲染 / 总数。
+- (void)generateEmojiPackWithProgress:(void (^_Nullable)(CGFloat progress, NSInteger done, NSInteger total))progress
+                           completion:(void (^)(NSString * _Nullable zipPath, NSInteger count, NSString * _Nullable errorText))completion;
+
+/// 记录里是否已经有整套系统表情（抓过就不再自动问）
+- (BOOL)hasEmojiPackCapture;
+
 /// 最近一次抓取的记录（time / count / zip / directory / error），没有则返回 nil
 - (nullable NSDictionary *)lastSystemKeyCaptureInfo;
 
