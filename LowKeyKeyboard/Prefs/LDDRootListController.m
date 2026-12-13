@@ -677,7 +677,7 @@ static const CGFloat kLDDDeleteWidth = 74.0;
     self.captureListStack.axis = UILayoutConstraintAxisVertical;
     self.captureListStack.spacing = 6;
 
-    self.captureEmptyLabel = [self labelWithText:@"还没有记录。点上面「抓取当前键盘」，抓完会出现在这里。"
+    self.captureEmptyLabel = [self labelWithText:@"还没有记录。抓完会出现在这里：点一下分享，左滑删除。"
                                             font:[UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular]
                                            color:[UIColor tertiaryLabelColor]];
     self.captureEmptyLabel.numberOfLines = 2;
