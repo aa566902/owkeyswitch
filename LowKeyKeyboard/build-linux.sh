@@ -1,14 +1,22 @@
 #!/usr/bin/env bash
 # 本地 Linux 构建脚本（无 Xcode / 无 Actions 时使用）
-# 用 Logos + clang + ld64.lld + ldid 直接产出 rootless / rootful deb
+# 用 Logos + clang + ld64.lld + llvm-lipo + ldid 直接产出 rootless / rootful deb
+#
+# 重要：必须同时产出 arm64 与 arm64e 切片。
+# iOS 上 dlopen 一个 bundle（如设置面板 LowKeyKeyboardPrefs）时会校验 cputype，
+# Preferences 进程是 arm64e，只有 arm64 切片会直接报
+#   "mach-o file, but is an incompatible architecture (have 'arm64', need 'arm64e')"
 set -euo pipefail
 
 SRC=/workspace/owkeyswitch/LowKeyKeyboard
 OUT=/tmp/lkbuild
 SDK=/opt/build/sdks/iPhoneOS16.5.sdk
 LD=/usr/lib/llvm-18/bin/ld64.lld
+LIPO=/usr/lib/llvm-18/bin/llvm-lipo
 LDID=/opt/build/ldid/ldid
 LOGOS=/opt/build/theos/vendor/logos/bin/logos.pl
+
+ARCHS="arm64 arm64e"
 
 cd "$SRC"
 rm -rf "$OUT" && mkdir -p "$OUT"
@@ -16,35 +24,77 @@ rm -rf "$OUT" && mkdir -p "$OUT"
 # 1) Logos 预处理
 PERL5LIB=/opt/build/theos/vendor/logos/lib perl "$LOGOS" Tweak.xm > "$OUT/Tweak.mm"
 
-# 2) 编译 dylib
-mkdir -p "$OUT/obj"
-for f in Core/LDDTheme.m Core/LDDThemeManager.m Core/LDDZipArchive.m; do
-  clang -target arm64-apple-ios16.0 -isysroot "$SDK" -fobjc-arc -fblocks \
-        -I. -ICore -I/tmp/lkinc -O2 -c "$f" -o "$OUT/obj/$(basename "$f" .m).o"
-done
-clang -target arm64-apple-ios16.0 -isysroot "$SDK" -fobjc-arc -fblocks \
-      -I. -ICore -I/tmp/lkinc -O2 -c "$OUT/Tweak.mm" -o "$OUT/obj/Tweak.o"
+# ld64.lld 无法输出 arm64e 的 cpusubtype，这里直接改 Mach-O 头的 4 个字节。
+# arm64e 是 arm64 的超集，未使用 ptrauth 指令的代码可以在 arm64e 进程中正常执行。
+patch_cpusubtype () {
+  python3 - "$1" <<'PY'
+import sys, struct
+path = sys.argv[1]
+data = bytearray(open(path, 'rb').read())
+magic, cputype, cpusubtype, filetype = struct.unpack_from('<IiiI', data, 0)
+if magic != 0xfeedfacf:
+    sys.exit('not a thin 64-bit mach-o: %s (%#x)' % (path, magic))
+if cputype != 0x0100000C:
+    sys.exit('unexpected cputype %#x in %s' % (cputype, path))
+struct.pack_into('<i', data, 8, 2)   # CPU_SUBTYPE_ARM64E
+open(path, 'wb').write(data)
+print('patched -> arm64e: %s' % path)
+PY
+}
 
-# 3) 链接 dylib（arm64；arm64 切片可直接加载进 arm64e 进程）
-"$LD" -arch arm64 -platform_version ios 16.0 16.0 -dylib -o "$OUT/LowKeyKeyboard.dylib" \
-      "$OUT"/obj/*.o -syslibroot "$SDK" -F "$SDK/System/Library/Frameworks" -L "$SDK/usr/lib" \
-      -framework UIKit -framework Foundation -framework CoreGraphics -framework QuartzCore -lz \
-      -undefined dynamic_lookup -install_name /usr/lib/TweakInject/LowKeyKeyboard.dylib
+build_arch () {
+  local arch=$1
+  local objdir="$OUT/obj-$arch"
+  mkdir -p "$objdir"
 
-# 4) 设置面板 bundle
-mkdir -p "$OUT/prefs"
-for f in Prefs/LDDRootListController.m Core/LDDTheme.m Core/LDDThemeManager.m Core/LDDZipArchive.m; do
-  clang -target arm64-apple-ios16.0 -isysroot "$SDK" -fobjc-arc -fblocks \
-        -I. -ICore -I/tmp/lkinc -O2 -c "$f" -o "$OUT/prefs/$(basename "$f" .m).o"
+  for f in Core/LDDTheme.m Core/LDDThemeManager.m Core/LDDZipArchive.m; do
+    clang -target "$arch-apple-ios16.0" -isysroot "$SDK" -fobjc-arc -fblocks \
+          -I. -ICore -I/tmp/lkinc -O2 -c "$f" -o "$objdir/$(basename "$f" .m).o"
+  done
+  clang -target "$arch-apple-ios16.0" -isysroot "$SDK" -fobjc-arc -fblocks \
+        -I. -ICore -I/tmp/lkinc -O2 -c "$OUT/Tweak.mm" -o "$objdir/Tweak.o"
+
+  # ld64.lld 的 -arch 只认 arm64，会把输出头的 cpusubtype 统一写成 0。
+  # 所以链接一律按 arm64 做，arm64e 的切片在下面用 patch_cpusubtype 改回来。
+  local linkarch=arm64
+
+  # 2) 链接 dylib
+  "$LD" -arch "$linkarch" -platform_version ios 16.0 16.0 -dylib -o "$OUT/LowKeyKeyboard-$arch.dylib" \
+        "$objdir"/*.o -syslibroot "$SDK" -F "$SDK/System/Library/Frameworks" -L "$SDK/usr/lib" \
+        -framework UIKit -framework Foundation -framework CoreGraphics -framework QuartzCore -lz \
+        -undefined dynamic_lookup -install_name /usr/lib/TweakInject/LowKeyKeyboard.dylib
+
+  # 3) 设置面板 bundle
+  local pobj="$OUT/prefs-$arch"
+  mkdir -p "$pobj"
+  for f in Prefs/LDDRootListController.m Core/LDDTheme.m Core/LDDThemeManager.m Core/LDDZipArchive.m; do
+    clang -target "$arch-apple-ios16.0" -isysroot "$SDK" -fobjc-arc -fblocks \
+          -I. -ICore -I/tmp/lkinc -O2 -c "$f" -o "$pobj/$(basename "$f" .m).o"
+  done
+  "$LD" -arch "$linkarch" -platform_version ios 16.0 16.0 -bundle -o "$OUT/LowKeyKeyboardPrefs-$arch" \
+        "$pobj"/*.o -syslibroot "$SDK" -F "$SDK/System/Library/Frameworks" -L "$SDK/usr/lib" \
+        -framework UIKit -framework Foundation -framework CoreGraphics -framework QuartzCore \
+        -framework UniformTypeIdentifiers -lz -undefined dynamic_lookup
+
+  if [ "$arch" = "arm64e" ]; then
+    patch_cpusubtype "$OUT/LowKeyKeyboard-$arch.dylib"
+    patch_cpusubtype "$OUT/LowKeyKeyboardPrefs-$arch"
+  fi
+}
+
+for arch in $ARCHS; do
+  build_arch "$arch"
 done
-"$LD" -arch arm64 -platform_version ios 16.0 16.0 -bundle -o "$OUT/prefs/LowKeyKeyboardPrefs" \
-      "$OUT"/prefs/*.o -syslibroot "$SDK" -F "$SDK/System/Library/Frameworks" -L "$SDK/usr/lib" \
-      -framework UIKit -framework Foundation -framework CoreGraphics -framework QuartzCore -framework UniformTypeIdentifiers -lz \
-      -undefined dynamic_lookup
+
+# 4) 合并为 fat binary
+"$LIPO" -create -output "$OUT/LowKeyKeyboard.dylib" \
+        "$OUT"/LowKeyKeyboard-arm64.dylib "$OUT"/LowKeyKeyboard-arm64e.dylib
+"$LIPO" -create -output "$OUT/LowKeyKeyboardPrefs" \
+        "$OUT"/LowKeyKeyboardPrefs-arm64 "$OUT"/LowKeyKeyboardPrefs-arm64e
 
 # 5) 签名
 "$LDID" -S "$OUT/LowKeyKeyboard.dylib"
-"$LDID" -S "$OUT/prefs/LowKeyKeyboardPrefs"
+"$LDID" -S "$OUT/LowKeyKeyboardPrefs"
 
 # 6) 打包
 VERSION=$(sed -n 's/^Version: //p' control)
@@ -58,7 +108,7 @@ build_pkg () {
            "$root/DEBIAN"
   cp "$OUT/LowKeyKeyboard.dylib" "$root$prefix/usr/lib/TweakInject/"
   cp LowKeyKeyboard.plist "$root$prefix/usr/lib/TweakInject/"
-  cp "$OUT/prefs/LowKeyKeyboardPrefs" "$root$prefix/Library/PreferenceBundles/LowKeyKeyboardPrefs.bundle/"
+  cp "$OUT/LowKeyKeyboardPrefs" "$root$prefix/Library/PreferenceBundles/LowKeyKeyboardPrefs.bundle/"
   cp Prefs/Resources/Info.plist "$root$prefix/Library/PreferenceBundles/LowKeyKeyboardPrefs.bundle/"
   cp Prefs/Resources/icon.png "$root$prefix/Library/PreferenceBundles/LowKeyKeyboardPrefs.bundle/"
   cp layout/Library/PreferenceLoader/Preferences/LowKeyKeyboard.plist "$root$prefix/Library/PreferenceLoader/Preferences/"
