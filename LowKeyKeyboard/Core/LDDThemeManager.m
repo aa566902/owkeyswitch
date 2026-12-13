@@ -1497,6 +1497,27 @@ static NSArray<NSString *> *LDDEmojiPackCharacters(void) {
     return chars;
 }
 
+/// 画出来是不是真有色块。emoji 字体没被正确 fallback 时，DrawInRect 不会
+/// 报错，只会留一张全透明的图 —— 用户拿到 1400 张空白 PNG 才发现就晚了。
+/// 只在第一张上检查，代价可以忽略。
+static BOOL LDDEmojiPackImageHasInk(UIImage *image) {
+    CGImageRef cg = image.CGImage;
+    if (!cg) return NO;
+    CFDataRef data = CGDataProviderCopyData(CGImageGetDataProvider(cg));
+    if (!data) return NO;
+    const UInt8 *bytes = CFDataGetBytePtr(data);
+    CFIndex length = CFDataGetLength(data);
+    BOOL hasInk = NO;
+    size_t bpp = CGImageGetBitsPerPixel(cg) / 8;
+    if (bpp >= 4 && bytes) {
+        for (CFIndex i = (CFIndex)bpp - 1; i < length; i += (CFIndex)bpp) {
+            if (bytes[i] > 8) { hasInk = YES; break; }
+        }
+    }
+    CFRelease(data);
+    return hasInk;
+}
+
 /// 一颗表情画成 pt x pt @scale 的透明图：白底不要、外围留白对称，
 /// 换图时直接用，不用再裁。
 static UIImage *LDDEmojiPackRender(NSString *emoji, CGFloat pt, CGFloat scale) {
@@ -1601,10 +1622,20 @@ static NSDictionary *LDDJSONDictionaryAtPath(NSString *path) {
         }
         NSInteger total = (NSInteger)chars.count;
         NSMutableArray<NSDictionary *> *items = [NSMutableArray arrayWithCapacity:(NSUInteger)total];
+        BOOL checkedFirst = NO;
         for (NSInteger i = 0; i < total; i++) {
             @autoreleasepool {
                 NSString *e = chars[(NSUInteger)i];
                 UIImage *img = LDDEmojiPackRender(e, 42.0, 3.0);
+                if (img && !checkedFirst) {
+                    checkedFirst = YES;
+                    if (!LDDEmojiPackImageHasInk(img)) {
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            completion(nil, 0, @"系统表情渲染出来是空白：这台 iOS 的 emoji 字体没能被绘制，请把日志发给我");
+                        });
+                        return;
+                    }
+                }
                 if (img) {
                     [items addObject:@{
                         @"image": img,
