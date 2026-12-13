@@ -80,3 +80,5 @@ dpkg-deb: building package 'com.lowkeyswitch.tweak' in 'packages/com.lowkeyswitc
 ====== 完成 ======
 -rw-r--r--  1 runner  staff    55K Dec 13 04:47 packages/com.lowkeyswitch.tweak_2.4.2_iphoneos-arm.deb
 -rw-r--r--  1 runner  staff    55K Dec 13 04:47 packages/com.lowkeyswitch.tweak_2.4.2_iphoneos-arm64.deb
+To https://github.com/aa566902/owkeyswitch
+ + c740cd5...c87c082 HEAD -> ci (forced update)
