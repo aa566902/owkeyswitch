@@ -461,6 +461,7 @@
     BOOL keyHookFired = NO;
     NSString *inputMode = nil;
     NSString *lastRefresh = nil;
+    NSString *lastRender = nil;
     for (NSString *line in [content componentsSeparatedByString:@"\n"]) {
         if (![line hasPrefix:@"["]) continue;
         NSRange rb = [line rangeOfString:@"]"];
@@ -479,6 +480,7 @@
             NSRange r = [line rangeOfString:@"[diag] current inputMode="];
             inputMode = [line substringFromIndex:NSMaxRange(r)];
         }
+        if ([line containsString:@"[render] first key"]) lastRender = line;
         if ([line containsString:@"[refresh]"]) lastRefresh = line;
     }
 
@@ -495,6 +497,7 @@
         [s appendString:@"\n⚠️ 未捕获到键盘进程(kbd)日志"];
     }
     if (keyHookFired) [s appendString:@"\n✅ 已接管键帽 UIKBKeyView"];
+    if (lastRender.length) [s appendFormat:@"\n%@", lastRender];
     if (inputMode.length) [s appendFormat:@"\n当前输入法：%@", inputMode];
     if (lastRefresh.length) [s appendFormat:@"\n%@", lastRefresh];
     return s;

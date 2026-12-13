@@ -32,6 +32,7 @@ static char kLDDBackgroundImageViewKey;   // 覆盖层（键帽背景）
 static char kLDDGlyphLabelKey;            // 自绘字符标签
 static char kLDDBGKey;                    // 底板背景图
 static char kLDDHostOrigColorKey;         // 底板原背景色
+static char kLDDLayoutOrigColorKey;       // 键盘平面原背景色
 
 static NSInteger gLDDApplyVersion = 1;
 static BOOL gLDDDidDumpHierarchy = NO;
@@ -60,18 +61,24 @@ static void LDDDumpViewHierarchy(UIView *view, NSInteger depth, NSMutableArray<N
     }
 }
 
-/// iOS 16 键帽类不止 UIKBKeyView 一个：还有 UIKBKeyView 的父类/子类变体
-/// （如 UIKBKeyViewBase 等）。认死单一类名会漏掉大量键帽。这里做动态识别。
-/// 注意必须排除 UIKBKeyplaneView / UIKeyboard*：它们是整块键盘平面，
-/// 类名同样含 "KBKey" / "Key"，误判会把整个键盘涂成一整块、字符全丢。
+/// 严格识别"真正的一颗键帽"。
+///
+/// 1.0.5 用的是类名子串匹配（含 "KBKey" / "KeyView"），会把键盘里的容器视图、
+/// 内容视图一并当成键帽——给容器加一层覆盖层，就等于把整块键盘刷成一整片纯色，
+/// 于是"键盘消失"。这里改为：必须是 UIKBKeyView 及其子类，且尺寸落在一颗键的
+/// 合理范围内，双条件同时满足才算键帽。宁可漏，不可误伤。
 static BOOL LDDIsKeyCapView(UIView *view) {
-    if (![view isKindOfClass:[UIView class]]) return NO;
+    if (!view) return NO;
     NSString *cls = NSStringFromClass([view class]);
+    // 只接受 UIKBKeyView 及其子类（不同 iOS 版本键帽类名会有后缀差异），
+    // 前缀判断可覆盖 UIKBKeyViewiOS16 一类变体；UIKBKeyplaneView 前缀不同，天然排除。
+    if (![cls hasPrefix:@"UIKBKeyView"]) return NO;
     if ([cls rangeOfString:@"Keyplane" options:NSCaseInsensitiveSearch].location != NSNotFound) return NO;
-    if ([cls rangeOfString:@"Keyboard" options:NSCaseInsensitiveSearch].location != NSNotFound) return NO;
-    if ([cls rangeOfString:@"KBKey" options:NSCaseInsensitiveSearch].location != NSNotFound) return YES;
-    if ([cls rangeOfString:@"KeyView" options:NSCaseInsensitiveSearch].location != NSNotFound) return YES;
-    return NO;
+
+    CGSize size = view.bounds.size;
+    if (size.width < 16.0 || size.width > 280.0) return NO;
+    if (size.height < 22.0 || size.height > 120.0) return NO;
+    return YES;
 }
 
 static void LDDCountKeyCaps(UIView *view, NSInteger *count) {
@@ -255,44 +262,85 @@ static LDDKeyStyle *LDDStyleForKeyName(LDDTheme *theme, NSString *name) {    if 
 
 #pragma mark - 键帽渲染（覆盖层 + 自绘字符）
 
+// 重入锁：覆盖层的 frame / 层级变更会再次触发布局，若不加锁，
+// 布局回调 -> 改子视图 -> 触发布局 -> 布局回调 会形成无限递归，
+// 直接把键盘进程 kbd 卡死（表现为"选了皮肤之后键盘整块不见了"）。
+static BOOL gLDDInKeyStyle = NO;
+
+/// 相对亮度（0 黑 ~ 1 白），用于自动修正"皮肤色和底板色撞色"的问题
+static CGFloat LDDRelativeLuminance(UIColor *color) {
+    if (!color || ![color isKindOfClass:[UIColor class]]) return -1;
+    CGFloat r = 0, g = 0, b = 0, a = 0;
+    if (![color getRed:&r green:&g blue:&b alpha:&a]) {
+        CGFloat w = 0, alpha = 0;
+        if ([color getWhite:&w alpha:&alpha]) { r = g = b = w; }
+        else return -1;
+    }
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
 static void LDDApplyStyleToKeyView(id object, LDDTheme *theme) {
     UIView *view = (UIView *)object;
     if (!view || !theme) return;
+    if (gLDDInKeyStyle) return;
+    if (!LDDIsKeyCapView(view)) return;
+
+    gLDDInKeyStyle = YES;
+
+    NSString *name = LDDKeyName(view);
+    LDDKeyStyle *style = LDDStyleForKeyName(theme, name);
 
     // 先确定要绘制的字符：拿不到就保持系统原生，绝不画"有色无字"的空键帽
     NSString *glyph = LDDKeyGlyph(view);
     if (glyph.length == 0) glyph = LDDGlyphFromSystemSubviews(view, 0);
-    if (glyph.length == 0) {
+
+    // 没有任何背景定义（色和贴图都缺）时不做覆盖，保留系统原生外观。
+    // 否则会得到"透明键帽 + 孤立字符"，视觉上就是键盘消失了。
+    BOOL hasBackground = (style.background != nil || style.backgroundImage != nil);
+    if (glyph.length == 0 || !style || !hasBackground) {
         UIView *oldCover = objc_getAssociatedObject(view, &kLDDBackgroundImageViewKey);
         if (oldCover) oldCover.hidden = YES;
         UILabel *oldLabel = objc_getAssociatedObject(view, &kLDDGlyphLabelKey);
         if (oldLabel) oldLabel.hidden = YES;
+        gLDDInKeyStyle = NO;
         return;
     }
 
-    NSString *name = LDDKeyName(view);
-    LDDKeyStyle *style = LDDStyleForKeyName(theme, name);
-    if (!style) return;
-
-    // ---- 覆盖层：键帽背景（放在最上层，盖住系统位图绘制）----
+    // ---- 覆盖层：键帽背景（盖住系统位图绘制）----
     UIView *cover = objc_getAssociatedObject(view, &kLDDBackgroundImageViewKey);
     if (!cover) {
-        cover = [[UIView alloc] initWithFrame:view.bounds];
+        cover = [[UIView alloc] initWithFrame:(CGRect){CGPointZero, view.bounds.size}];
         cover.userInteractionEnabled = NO;
         cover.tag = 7790;
         cover.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         cover.layer.masksToBounds = YES;
+        // 用 zPosition 抬到同级最前，不调用 bringSubviewToFront：
+        // 后者会改动子视图顺序并触发布局，是卡死键盘的主因之一。
+        cover.layer.zPosition = 900;
         [view addSubview:cover];
         objc_setAssociatedObject(view, &kLDDBackgroundImageViewKey, cover, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    // iOS 16 系统在 layoutSubviews 里会把键帽图层重新置顶，这里强制把覆盖层
-    // 与字符标签提到最前，确保真正盖住系统位图。
-    [view bringSubviewToFront:cover];
-    cover.frame = view.bounds;
+    if (!CGSizeEqualToSize(cover.frame.size, view.bounds.size)) {
+        cover.frame = (CGRect){CGPointZero, view.bounds.size};
+    }
     cover.layer.cornerRadius = style.cornerRadius;
     if (@available(iOS 13.0, *)) cover.layer.cornerCurve = kCACornerCurveContinuous;
-    cover.layer.borderWidth = style.borderWidth;
-    cover.layer.borderColor = style.border ? style.border.CGColor : [UIColor clearColor].CGColor;
+
+    // 键帽色与键盘底板色撞色时自动补一条细描边，否则整块键盘会糊成一片、
+    // 看起来就像"键盘不见了"。
+    UIColor *borderColor = style.border;
+    CGFloat borderWidth = style.borderWidth;
+    if (!borderColor) {
+        CGFloat keyL = LDDRelativeLuminance(style.background);
+        CGFloat kbL  = LDDRelativeLuminance(theme.keyboardBackground);
+        if (keyL >= 0 && kbL >= 0 && fabs(keyL - kbL) < 0.05) {
+            borderColor = (keyL > 0.5) ? [UIColor colorWithWhite:0.0 alpha:0.18]
+                                       : [UIColor colorWithWhite:1.0 alpha:0.22];
+            borderWidth = 0.8;
+        }
+    }
+    cover.layer.borderWidth = borderWidth;
+    cover.layer.borderColor = borderColor ? borderColor.CGColor : [UIColor clearColor].CGColor;
 
     UIImageView *iv = [cover viewWithTag:7788];
     if (style.backgroundImage) {
@@ -304,6 +352,7 @@ static void LDDApplyStyleToKeyView(id object, LDDTheme *theme) {
             iv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
             [cover addSubview:iv];
         }
+        if (!CGRectEqualToRect(iv.frame, cover.bounds)) iv.frame = cover.bounds;
         iv.image = style.backgroundImage;
         iv.hidden = NO;
         cover.backgroundColor = [UIColor clearColor];
@@ -316,24 +365,40 @@ static void LDDApplyStyleToKeyView(id object, LDDTheme *theme) {
     // ---- 自绘字符 ----
     UILabel *label = objc_getAssociatedObject(view, &kLDDGlyphLabelKey);
     if (!label) {
-        label = [[UILabel alloc] initWithFrame:view.bounds];
+        label = [[UILabel alloc] initWithFrame:(CGRect){CGPointZero, view.bounds.size}];
         label.textAlignment = NSTextAlignmentCenter;
         label.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         label.userInteractionEnabled = NO;
         label.adjustsFontSizeToFitWidth = YES;
         label.minimumScaleFactor = 0.6;
         label.tag = 7789;
+        label.layer.zPosition = 901;
         [view addSubview:label];
         objc_setAssociatedObject(view, &kLDDGlyphLabelKey, label, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    [view bringSubviewToFront:label];
-    label.frame = view.bounds;
+    if (!CGSizeEqualToSize(label.frame.size, view.bounds.size)) {
+        label.frame = (CGRect){CGPointZero, view.bounds.size};
+    }
     label.text = glyph;
     label.textColor = style.text ?: [UIColor labelColor];
     CGFloat size = theme.fontSize > 0 ? theme.fontSize : (LDDIsFunctionKey(view) ? 16.0 : 21.0);
     UIFont *font = theme.fontName.length ? [UIFont fontWithName:theme.fontName size:size] : nil;
     label.font = font ?: [UIFont systemFontOfSize:size weight:UIFontWeightMedium];
-    label.hidden = (glyph.length == 0);
+    label.hidden = NO;
+
+    // 首次成功渲染打一条明细，方便下次定位"为什么颜色不对"
+    static BOOL loggedFirst = NO;
+    if (!loggedFirst) {
+        loggedFirst = YES;
+        CGFloat bgL = LDDRelativeLuminance(style.background);
+        CGFloat txL = LDDRelativeLuminance(label.textColor);
+        LDDDiagLog(@"[render] first key cls=%@ size=%.0fx%.0f glyph=%@ bgL=%.2f txtL=%.2f image=%d",
+                   NSStringFromClass([view class]),
+                   view.bounds.size.width, view.bounds.size.height, glyph,
+                   bgL, txL, style.backgroundImage ? 1 : 0);
+    }
+
+    gLDDInKeyStyle = NO;
 }
 
 #pragma mark - 键盘底板
@@ -351,8 +416,19 @@ static void LDDApplyKeyboardBackground(id object, LDDTheme *theme) {
                                      OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         if (theme.keyboardBackground) {
-            host.backgroundColor = theme.keyboardBackground;
-            layout.backgroundColor = [UIColor clearColor];
+            // 值没变就不要重复赋值：每次 layout 都设 backgroundColor 会不断
+            // 触发重绘 -> 再布局，是 kbd 卡死的另一个来源。
+            if (![host.backgroundColor isEqual:theme.keyboardBackground]) {
+                host.backgroundColor = theme.keyboardBackground;
+            }
+            if (!objc_getAssociatedObject(layout, &kLDDLayoutOrigColorKey)) {
+                objc_setAssociatedObject(layout, &kLDDLayoutOrigColorKey,
+                                         layout.backgroundColor ?: [UIColor clearColor],
+                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            if (![layout.backgroundColor isEqual:[UIColor clearColor]]) {
+                layout.backgroundColor = [UIColor clearColor];
+            }
         }
     }
 
@@ -367,7 +443,7 @@ static void LDDApplyKeyboardBackground(id object, LDDTheme *theme) {
             [host insertSubview:bgView atIndex:0];
             objc_setAssociatedObject(host, &kLDDBGKey, bgView, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
-        bgView.image = theme.keyboardBackgroundImage;
+        if (bgView.image != theme.keyboardBackgroundImage) bgView.image = theme.keyboardBackgroundImage;
         bgView.hidden = NO;
     } else if (bgView) {
         bgView.hidden = YES;
@@ -382,6 +458,11 @@ static void LDDRestoreKeyboardBackground(id object) {
     if (orig) {
         host.backgroundColor = orig;
         objc_setAssociatedObject(host, &kLDDHostOrigColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    UIColor *layoutOrig = objc_getAssociatedObject(layout, &kLDDLayoutOrigColorKey);
+    if (layoutOrig) {
+        layout.backgroundColor = layoutOrig;
+        objc_setAssociatedObject(layout, &kLDDLayoutOrigColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     UIImageView *bgView = objc_getAssociatedObject(host, &kLDDBGKey);
     bgView.hidden = YES;
@@ -447,8 +528,13 @@ static void LDDApplyHostViewBackground(UIView *view, UIColor *color, BOOL restor
     NSString *cls = NSStringFromClass([view class]);
     if ([cls rangeOfString:@"UIInputSetHostView"].location != NSNotFound) {
         if (restore) {
+            // 只还原"曾经被我们改过"的宿主视图；没有记录就不要动它，
+            // 否则会把系统键盘宿主刷成透明，出现"键盘消失"。
             UIColor *orig = objc_getAssociatedObject(view, &kLDDHostOrigColorKey);
-            view.backgroundColor = orig ?: [UIColor clearColor];
+            if (orig) {
+                view.backgroundColor = orig;
+                objc_setAssociatedObject(view, &kLDDHostOrigColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
         } else {
             UIColor *orig = objc_getAssociatedObject(view, &kLDDHostOrigColorKey);
             if (!orig) {
@@ -495,7 +581,6 @@ static void LDDRefreshKeyboards(BOOL force) {
         }
         for (UIView *keyView in [LDDKeyViewRegistry() allObjects]) {
             LDDRemoveOverrideForKeyView(keyView);
-            objc_setAssociatedObject(keyView, &kLDDAppliedVersionKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         for (UIView *layout in [LDDLayoutRegistry() allObjects]) {
             LDDRestoreKeyboardBackground(layout);
@@ -508,15 +593,7 @@ static void LDDRefreshKeyboards(BOOL force) {
     NSInteger version = gLDDApplyVersion;
     NSInteger totalKeys = 0;
 
-    // 1) App 进程：常规窗口遍历（按钮、宿主视图等）
-    for (UIWindow *window in windows) {
-        LDDApplyRecursively(window, theme, version, force);
-        LDDApplyLayoutsRecursively(window, NO, theme);
-        NSMutableSet *visited = [NSMutableSet set];
-        LDDApplyHostViewBackground(window, theme.keyboardBackground, NO, visited);
-    }
-
-    // 2) 键盘进程：按登记表直接应用（这里是 iOS 16 键盘真正所在处）
+    // 1) 键盘进程：按登记表直接应用（iOS 16 键盘真正所在处）
     for (UIView *keyView in [LDDKeyViewRegistry() allObjects]) {
         if (![keyView isKindOfClass:[UIView class]]) continue;
         if (!keyView.window) continue;   // 已退场的键帽不再处理
@@ -531,6 +608,12 @@ static void LDDRefreshKeyboards(BOOL force) {
     for (UIView *layout in [LDDLayoutRegistry() allObjects]) {
         if (![layout isKindOfClass:[UIView class]]) continue;
         LDDApplyKeyboardBackground(layout, theme);
+    }
+
+    // 2) App 进程：常规窗口遍历（设置面板里的小键盘预览等）
+    for (UIWindow *window in windows) {
+        LDDApplyLayoutsRecursively(window, NO, theme);
+        LDDApplyRecursively(window, theme, version, force);
     }
 
     LDDDiagLog(@"[refresh] keycaps matched=%ld (registry=%lu)",
@@ -560,15 +643,13 @@ static BOOL gLDDLoggedLayoutDump = NO;
 - (void)layoutSubviews {
     %orig;
     @try {
+        // 只做登记，绝不在这里递归刷整棵子树：keyplane 是整块键盘，
+        // 从这里往下刷一旦命中容器视图就会把整个键盘涂成一色。
         LDDRegisterKeyViewsIn((UIView *)self);
         if (!gLDDLoggedKeyHook) {
             gLDDLoggedKeyHook = YES;
             LDDDiagLog(@"[hook] UIKBKeyplaneView layoutSubviews first fired");
         }
-        if (!LDDIsEnabled()) return;
-        LDDTheme *theme = LDDCurrentTheme();
-        if (!theme) return;
-        LDDApplyRecursively((UIView *)self, theme, gLDDApplyVersion, NO);
     } @catch (__unused NSException *e) {}
 }
 
@@ -592,6 +673,11 @@ static BOOL gLDDLoggedLayoutDump = NO;
         if (!LDDIsEnabled()) return;
         LDDTheme *theme = LDDCurrentTheme();
         if (!theme) return;
+        // 已按当前版本渲染过、且尺寸没变 -> 直接跳过，避免每帧重复布局
+        NSNumber *applied = objc_getAssociatedObject(self, &kLDDAppliedVersionKey);
+        UIView *cover = objc_getAssociatedObject(self, &kLDDBackgroundImageViewKey);
+        if (applied.integerValue == gLDDApplyVersion && cover &&
+            CGSizeEqualToSize(cover.frame.size, ((UIView *)self).bounds.size)) return;
         LDDApplyStyleToKeyView(self, theme);
         objc_setAssociatedObject(self, &kLDDAppliedVersionKey, @(gLDDApplyVersion), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     } @catch (__unused NSException *e) {}
@@ -627,8 +713,9 @@ static BOOL gLDDLoggedLayoutDump = NO;
     }
     @try {
         if (!LDDIsEnabled()) return;
+        // 只负责整块键盘的底色/底图；键帽交给 UIKBKeyView 自己处理，
+        // 避免从布局根节点整树重刷误伤容器视图。
         LDDApplyKeyboardBackground(self, LDDCurrentTheme());
-        LDDApplyRecursively(self, LDDCurrentTheme(), gLDDApplyVersion, NO);
     } @catch (__unused NSException *e) {}
 }
 
