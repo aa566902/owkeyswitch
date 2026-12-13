@@ -74,7 +74,7 @@ mkdir -p "$OUT_DIR"
 echo "====== 构建 rootless / 无根 (多巴胺 Dopamine、palera1n rootless) ======"
 echo "       安装路径前缀 /var/jb，Architecture=iphoneos-arm64"
 make clean || true
-THEOS_PACKAGE_SCHEME=rootless make package
+THEOS_PACKAGE_SCHEME=rootless make package FINALPACKAGE=1
 cp packages/*.deb "$OUT_DIR/LowKeyKeyboard-rootless.deb"
 fix_architecture "$OUT_DIR/LowKeyKeyboard-rootless.deb" "iphoneos-arm64"
 rm -f packages/*.deb
@@ -90,7 +90,7 @@ fi
 echo "====== 构建 rootful / 有根 (传统越狱、palera1n rootful) ======"
 echo "       THEOS_PACKAGE_SCHEME 置空 = 默认传统路径，Architecture=iphoneos-arm"
 make clean || true
-THEOS_PACKAGE_SCHEME= make package
+THEOS_PACKAGE_SCHEME= make package FINALPACKAGE=1
 cp packages/*.deb "$OUT_DIR/LowKeyKeyboard-rootful.deb"
 fix_architecture "$OUT_DIR/LowKeyKeyboard-rootful.deb" "iphoneos-arm"
 rm -f packages/*.deb
@@ -105,10 +105,11 @@ fi
 
 echo "====== 校验 arm64e: chained fixups + PTR_ARM64E ======"
 # 核心指标：arm64e 进程（设置 / Preferences）在 iOS 15+ 只接受
-# LC_DYLD_CHAINED_FIXUPS，且每个段的 pointer_format 必须是 6/7（PTR_ARM64E）。
+# LC_DYLD_CHAINED_FIXUPS，且每个段的 pointer_format 必须是 PTR_ARM64E 系列
+# （1=PTR_ARM64E、9=PTR_ARM64E_USERLAND、12=PTR_ARM64E_USERLAND24）。
 # LLVM 的 ld64.lld 只会写 PTR_64(2)，所以必须用 Xcode 的 Apple ld64 构建。
 shopt -s nullglob
-binaries=(.theos/obj*/LowKeyKeyboard.dylib)
+binaries=(.theos/obj*/LowKeyKeyboard.dylib .theos/obj*/*/LowKeyKeyboard.dylib .theos/obj*/*/*/LowKeyKeyboard.dylib)
 if [[ ${#binaries[@]} -eq 0 ]]; then
   echo "提示：未找到 .theos/obj* 中间产物，跳过校验（打包已成功）。"
 else
@@ -129,7 +130,7 @@ ncmds = struct.unpack_from('<I', d, 16)[0]
 off, lc = 32, None
 for _ in range(ncmds):
     cmd, sz = struct.unpack_from('<II', d, off)
-    if cmd == 0x80000033:
+    if cmd == 0x80000034:
         lc = off
     off += sz
 if lc is None:
@@ -145,8 +146,8 @@ for i in range(count):
         continue
     fmts.add(struct.unpack_from('<H', d, sii + o + 6)[0])
 print('  arm64e pointer_format =', sorted(fmts))
-if not fmts or not fmts <= {6, 7}:
-    sys.exit('错误：pointer_format 必须是 6/7（PTR_ARM64E），实际 %s' % sorted(fmts))
+if not fmts or not fmts <= {1, 9, 12}:
+    sys.exit('错误：pointer_format 必须是 1/9/12（PTR_ARM64E 系列），实际 %s' % sorted(fmts))
 PYCHECK
       rm -f "$thin"
     fi
