@@ -207,7 +207,7 @@ static NSString *LDDMatchImage(NSArray<NSString *> *files, NSArray<NSString *> *
 - (BOOL)enabled {
     id v = LDDPreferencesCopy(kLDDEnabledKey);
     if ([v respondsToSelector:@selector(boolValue)]) return [v boolValue];
-    return YES; // 默认开启
+    return NO; // 默认关闭，需用户手动开启
 }
 
 - (void)setEnabled:(BOOL)enabled {

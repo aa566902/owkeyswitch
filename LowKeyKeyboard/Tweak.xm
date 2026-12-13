@@ -6,8 +6,11 @@
 //  适配：iOS 16.0 – 17.x（arm64 / arm64e，rootless & rootful）
 //
 //  说明：
-//  原生键盘的按键由 UIKBKeyView 绘制，键盘底板由 UIKeyboardLayout(Star) 承载。
-//  这里不替换键盘逻辑，只重绘“外观”，因此不会影响输入、联想、候选栏。
+//  iOS 16 起，原生键盘的键帽背景与字符由 UIKBKeyView 通过 layer.contents
+//  位图绘制（见 _keyLayers / displayLayer:），单纯改 backgroundColor 或垫
+//  底层 UIView 会被系统位图盖住。因此这里采用"覆盖层 + 自绘字符"方案：
+//  在每个按键视图最上层叠加一个圆角背景层与字符标签，完全接管按键外观，
+//  不触碰输入逻辑，点击仍由系统按键视图处理。
 //
 
 #import <UIKit/UIKit.h>
@@ -15,14 +18,15 @@
 #import "Core/LDDThemeManager.h"
 #import "Core/LDDTheme.h"
 
-static NSInteger const LDDApplyVersionKey = 0;
 static char kLDDAppliedVersionKey;
-static char kLDDBackgroundImageViewKey;
-static char kLDDOriginalBackgroundColorKey;
+static char kLDDBackgroundImageViewKey;   // 覆盖层（键帽背景）
+static char kLDDGlyphLabelKey;            // 自绘字符标签
+static char kLDDBGKey;                    // 底板背景图
+static char kLDDHostOrigColorKey;         // 底板原背景色
 
 static NSInteger gLDDApplyVersion = 1;
 
-#pragma mark - 工具
+#pragma mark - 基础
 
 static BOOL LDDIsEnabled(void) {
     return [LDDThemeManager shared].enabled;
@@ -32,16 +36,15 @@ static LDDTheme *LDDCurrentTheme(void) {
     return [LDDThemeManager shared].currentTheme;
 }
 
-/// 读取按键名（UIKBTree.name）：Return-Key / Shift-Key / Delete-Key / Space-Key ...
+#pragma mark - 按键名 / 字符
+
+/// 读取按键的 UIKBTree.name（Return-Key / Shift-Key / a / 1 ...）
 static NSString *LDDKeyName(id object) {
-    UIView *view = (UIView *)object;
     @try {
-        id key = [view valueForKey:@"key"];
+        id key = [object valueForKey:@"key"];
         if (!key) return nil;
         id name = [key valueForKey:@"name"];
         if ([name isKindOfClass:[NSString class]]) return name;
-        id displayName = [key valueForKey:@"displayName"];
-        if ([displayName isKindOfClass:[NSString class]]) return displayName;
     } @catch (__unused NSException *e) {}
     return nil;
 }
@@ -52,6 +55,65 @@ static BOOL LDDNameContains(NSString *name, NSArray<NSString *> *keys) {
         if ([name rangeOfString:k options:NSCaseInsensitiveSearch].location != NSNotFound) return YES;
     }
     return NO;
+}
+
+/// 功能键名 -> 显示的符号
+static NSString *LDDGlyphForName(NSString *name) {
+    if (!name) return nil;
+    NSString *n = [name stringByReplacingOccurrencesOfString:@"-Key" withString:@""];
+    NSDictionary *map = @{
+        @"Return": @"↵", @"Enter": @"↵", @"Send": @"↵", @"Go": @"↵",
+        @"Search": @"↵", @"Done": @"↵",
+        @"Shift": @"⇧", @"Delete": @"⌫", @"Backspace": @"⌫",
+        @"Globe": @"🌐", @"International": @"🌐", @"Dictation": @"🎤",
+        @"Space": @"", @"Caps": @"⇪", @"Caps-Lock": @"⇪", @"Tab": @"⇥"
+    };
+    NSString *m = map[n];
+    if (m) return m;
+    if ([n rangeOfString:@"Numbers"].location != NSNotFound) return @"123";
+    if ([n rangeOfString:@"Letters"].location != NSNotFound) return @"ABC";
+    return n;
+}
+
+/// 是否功能键（用于选择样式与字号）
+static BOOL LDDIsFunctionKey(id keyView) {
+    @try {
+        id key = [keyView valueForKey:@"key"];
+        id name = [key valueForKey:@"name"];
+        if (![name isKindOfClass:[NSString class]]) return NO;
+        NSString *n = (NSString *)name;
+        if ([n rangeOfString:@"-Key"].location != NSNotFound) return YES;
+        if (LDDNameContains(n, @[@"Return", @"Shift", @"Delete", @"Space", @"Globe",
+                                 @"Numbers", @"Letters", @"International", @"Dictation",
+                                 @"More", @"Caps", @"Tab"])) return YES;
+        return n.length > 1; // 多字符的一般是功能键名，单字符才是字母/数字
+    } @catch (__unused NSException *e) {}
+    return NO;
+}
+
+/// 取得按键最终显示的字符
+static NSString *LDDKeyGlyph(id keyView) {
+    @try {
+        id key = [keyView valueForKey:@"key"];
+        if (!key) return nil;
+        // 功能键：优先用 name 映射成符号，保证统一
+        if (LDDIsFunctionKey(keyView)) {
+            id name = [key valueForKey:@"name"];
+            if ([name isKindOfClass:[NSString class]]) {
+                return LDDGlyphForName((NSString *)name);
+            }
+        }
+        // 字符键：representedString / displayString 是用户实际看到的字符
+        for (NSString *k in @[@"representedString", @"displayString", @"overrideDisplayString"]) {
+            id s = [key valueForKey:k];
+            if ([s isKindOfClass:[NSString class]] && ((NSString *)s).length > 0) {
+                return (NSString *)s;
+            }
+        }
+        id name = [key valueForKey:@"name"];
+        if ([name isKindOfClass:[NSString class]]) return LDDGlyphForName((NSString *)name);
+    } @catch (__unused NSException *e) {}
+    return nil;
 }
 
 static LDDKeyStyle *LDDStyleForKeyName(LDDTheme *theme, NSString *name) {
@@ -67,26 +129,7 @@ static LDDKeyStyle *LDDStyleForKeyName(LDDTheme *theme, NSString *name) {
     return theme.keyStyle;
 }
 
-static void LDDApplyTextColorToView(UIView *view, UIColor *color, UIFont *font) {
-    if (!color && !font) return;
-    if ([view isKindOfClass:[UILabel class]]) {
-        UILabel *label = (UILabel *)view;
-        if (color) {
-            if (label.attributedText.length > 0) {
-                NSMutableAttributedString *attr = [label.attributedText mutableCopy];
-                [attr addAttribute:NSForegroundColorAttributeName value:color
-                             range:NSMakeRange(0, attr.length)];
-                label.attributedText = attr;
-            }
-            label.textColor = color;
-        }
-        if (font) label.font = font;
-        return;
-    }
-    for (UIView *sub in view.subviews) {
-        LDDApplyTextColorToView(sub, color, font);
-    }
-}
+#pragma mark - 键帽渲染（覆盖层 + 自绘字符）
 
 static void LDDApplyStyleToKeyView(id object, LDDTheme *theme) {
     UIView *view = (UIView *)object;
@@ -96,79 +139,83 @@ static void LDDApplyStyleToKeyView(id object, LDDTheme *theme) {
     LDDKeyStyle *style = LDDStyleForKeyName(theme, name);
     if (!style) return;
 
-    view.backgroundColor = [UIColor clearColor];
-    view.opaque = NO;
-
-    CALayer *layer = view.layer;
-    layer.cornerRadius = style.cornerRadius;
-    if (@available(iOS 13.0, *)) {
-        layer.cornerCurve = kCACornerCurveContinuous;
+    // ---- 覆盖层：键帽背景（放在最上层，盖住系统位图绘制）----
+    UIView *cover = objc_getAssociatedObject(view, &kLDDBackgroundImageViewKey);
+    if (!cover) {
+        cover = [[UIView alloc] initWithFrame:view.bounds];
+        cover.userInteractionEnabled = NO;
+        cover.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        cover.layer.masksToBounds = YES;
+        [view addSubview:cover];
+        objc_setAssociatedObject(view, &kLDDBackgroundImageViewKey, cover, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    layer.borderWidth = style.borderWidth;
-    layer.borderColor = style.border ? style.border.CGColor : [UIColor clearColor].CGColor;
-    layer.masksToBounds = NO;
+    cover.frame = view.bounds;
+    cover.layer.cornerRadius = style.cornerRadius;
+    if (@available(iOS 13.0, *)) cover.layer.cornerCurve = kCACornerCurveContinuous;
+    cover.layer.borderWidth = style.borderWidth;
+    cover.layer.borderColor = style.border ? style.border.CGColor : [UIColor clearColor].CGColor;
 
-    // 背景图
-    UIImageView *imageView = objc_getAssociatedObject(view, &kLDDBackgroundImageViewKey);
+    UIImageView *iv = [cover viewWithTag:7788];
     if (style.backgroundImage) {
-        if (!imageView) {
-            imageView = [[UIImageView alloc] initWithFrame:view.bounds];
-            imageView.contentMode = UIViewContentModeScaleAspectFill;
-            imageView.clipsToBounds = YES;
-            imageView.userInteractionEnabled = NO;
-            imageView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-            imageView.layer.cornerRadius = style.cornerRadius;
-            imageView.layer.masksToBounds = YES;
-            [view insertSubview:imageView atIndex:0];
-            objc_setAssociatedObject(view, &kLDDBackgroundImageViewKey, imageView, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (!iv) {
+            iv = [[UIImageView alloc] initWithFrame:cover.bounds];
+            iv.tag = 7788;
+            iv.contentMode = UIViewContentModeScaleAspectFill;
+            iv.clipsToBounds = YES;
+            iv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+            [cover addSubview:iv];
         }
-        imageView.image = style.backgroundImage;
-        imageView.layer.cornerRadius = style.cornerRadius;
-        imageView.hidden = NO;
-    } else if (imageView) {
-        imageView.hidden = YES;
+        iv.image = style.backgroundImage;
+        iv.hidden = NO;
+        cover.backgroundColor = [UIColor clearColor];
+    } else {
+        if (iv) iv.hidden = YES;
+        cover.backgroundColor = style.background ?: [UIColor clearColor];
     }
+    cover.hidden = NO;
 
-    // 无背景图时用纯色（垫一层子视图，避免覆盖键盘自身的绘制）
-    if (!style.backgroundImage) {
-        if (!view.backgroundColor || CGColorGetAlpha(view.backgroundColor.CGColor) < 0.01) {
-            static char kLDDFillKey;
-            UIView *fill = objc_getAssociatedObject(view, &kLDDFillKey);
-            if (!fill) {
-                fill = [[UIView alloc] initWithFrame:view.bounds];
-                fill.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-                fill.userInteractionEnabled = NO;
-                [view insertSubview:fill atIndex:0];
-                objc_setAssociatedObject(view, &kLDDFillKey, fill, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            }
-            fill.backgroundColor = style.background;
-            fill.layer.cornerRadius = style.cornerRadius;
-            if (@available(iOS 13.0, *)) fill.layer.cornerCurve = kCACornerCurveContinuous;
-            fill.layer.masksToBounds = YES;
-        }
+    // ---- 自绘字符 ----
+    NSString *glyph = LDDKeyGlyph(view);
+    UILabel *label = objc_getAssociatedObject(view, &kLDDGlyphLabelKey);
+    if (!label) {
+        label = [[UILabel alloc] initWithFrame:view.bounds];
+        label.textAlignment = NSTextAlignmentCenter;
+        label.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        label.userInteractionEnabled = NO;
+        label.adjustsFontSizeToFitWidth = YES;
+        label.minimumScaleFactor = 0.6;
+        [view addSubview:label];
+        objc_setAssociatedObject(view, &kLDDGlyphLabelKey, label, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-
-    UIFont *font = nil;
-    if (theme.fontSize > 0) {
-        font = [UIFont fontWithName:theme.fontName ?: @".SFUI-Regular" size:theme.fontSize] ?:
-               [UIFont systemFontOfSize:theme.fontSize];
-    }
-    LDDApplyTextColorToView(view, style.text, font);
-    view.tintColor = style.text ?: view.tintColor;
+    label.frame = view.bounds;
+    label.text = glyph;
+    label.textColor = style.text ?: [UIColor labelColor];
+    CGFloat size = theme.fontSize > 0 ? theme.fontSize : (LDDIsFunctionKey(view) ? 16.0 : 21.0);
+    UIFont *font = theme.fontName.length ? [UIFont fontWithName:theme.fontName size:size] : nil;
+    label.font = font ?: [UIFont systemFontOfSize:size weight:UIFontWeightMedium];
+    label.hidden = (glyph.length == 0);
 }
 
-/// 键盘底板
+#pragma mark - 键盘底板
+
 static void LDDApplyKeyboardBackground(id object, LDDTheme *theme) {
     UIView *layout = (UIView *)object;
     if (!layout || !theme) return;
 
     UIView *host = layout.superview ?: layout;
-    if (theme.keyboardBackground) {
-        host.backgroundColor = theme.keyboardBackground;
-        layout.backgroundColor = [UIColor clearColor];
+    if (theme.keyboardBackground || theme.keyboardBackgroundImage) {
+        UIColor *orig = objc_getAssociatedObject(host, &kLDDHostOrigColorKey);
+        if (!orig) {
+            objc_setAssociatedObject(host, &kLDDHostOrigColorKey,
+                                     host.backgroundColor ?: [UIColor clearColor],
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (theme.keyboardBackground) {
+            host.backgroundColor = theme.keyboardBackground;
+            layout.backgroundColor = [UIColor clearColor];
+        }
     }
 
-    static char kLDDBGKey;
     UIImageView *bgView = objc_getAssociatedObject(host, &kLDDBGKey);
     if (theme.keyboardBackgroundImage) {
         if (!bgView) {
@@ -187,7 +234,20 @@ static void LDDApplyKeyboardBackground(id object, LDDTheme *theme) {
     }
 }
 
-#pragma mark - 刷新
+static void LDDRestoreKeyboardBackground(id object) {
+    UIView *layout = (UIView *)object;
+    if (!layout) return;
+    UIView *host = layout.superview ?: layout;
+    UIColor *orig = objc_getAssociatedObject(host, &kLDDHostOrigColorKey);
+    if (orig) {
+        host.backgroundColor = orig;
+        objc_setAssociatedObject(host, &kLDDHostOrigColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    UIImageView *bgView = objc_getAssociatedObject(host, &kLDDBGKey);
+    bgView.hidden = YES;
+}
+
+#pragma mark - 刷新 / 清理
 
 static void LDDApplyRecursively(id object, LDDTheme *theme, NSInteger version, BOOL force) {
     UIView *view = (UIView *)object;
@@ -204,13 +264,43 @@ static void LDDApplyRecursively(id object, LDDTheme *theme, NSInteger version, B
     }
 }
 
+static void LDDRemoveOverridesInView(UIView *view) {
+    if ([view isKindOfClass:NSClassFromString(@"UIKBKeyView")]) {
+        UIView *cover = objc_getAssociatedObject(view, &kLDDBackgroundImageViewKey);
+        [cover removeFromSuperview];
+        objc_setAssociatedObject(view, &kLDDBackgroundImageViewKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        UILabel *label = objc_getAssociatedObject(view, &kLDDGlyphLabelKey);
+        [label removeFromSuperview];
+        objc_setAssociatedObject(view, &kLDDGlyphLabelKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(view, &kLDDAppliedVersionKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    for (UIView *sub in [view.subviews copy]) {
+        LDDRemoveOverridesInView(sub);
+    }
+}
+
 static void LDDRefreshKeyboards(BOOL force) {
-    if (!LDDIsEnabled()) return;
+    NSArray<UIWindow *> *windows = [UIApplication sharedApplication].windows;
+
+    if (!LDDIsEnabled()) {
+        // 关闭开关：立即清理覆盖层，恢复系统原生外观
+        for (UIWindow *window in windows) {
+            LDDRemoveOverridesInView(window);
+            for (UIView *sub in window.subviews) {
+                if ([sub isKindOfClass:NSClassFromString(@"UIKeyboardLayoutStar")] ||
+                    [sub isKindOfClass:NSClassFromString(@"UIKeyboardLayout")]) {
+                    LDDRestoreKeyboardBackground(sub);
+                }
+            }
+        }
+        return;
+    }
+
     LDDTheme *theme = LDDCurrentTheme();
     if (!theme) return;
 
     NSInteger version = gLDDApplyVersion;
-    for (UIWindow *window in [UIApplication sharedApplication].windows) {
+    for (UIWindow *window in windows) {
         LDDApplyRecursively(window, theme, version, force);
         for (UIView *sub in window.subviews) {
             if ([sub isKindOfClass:NSClassFromString(@"UIKeyboardLayoutStar")] ||
@@ -245,14 +335,13 @@ static void LDDPreferencesChanged(CFNotificationCenterRef center, void *observer
 - (void)setHighlighted:(BOOL)highlighted {
     %orig;
     if (!LDDIsEnabled()) return;
+    UIView *cover = objc_getAssociatedObject(self, &kLDDBackgroundImageViewKey);
+    if (!cover || [cover viewWithTag:7788]) return; // 贴图时交给系统高亮
     LDDTheme *theme = LDDCurrentTheme();
+    if (!theme) return;
     LDDKeyStyle *style = LDDStyleForKeyName(theme, LDDKeyName(self));
     if (!style) return;
-    UIColor *color = highlighted ? (style.pressed ?: style.background) : style.background;
-    if (style.backgroundImage) return; // 有贴图时交给系统高亮
-    static char kLDDFillKey;
-    UIView *fill = objc_getAssociatedObject(self, &kLDDFillKey);
-    if (fill) fill.backgroundColor = color;
+    cover.backgroundColor = highlighted ? (style.pressed ?: style.background) : style.background;
 }
 
 %end
@@ -282,7 +371,6 @@ static void LDDPreferencesChanged(CFNotificationCenterRef center, void *observer
 
 - (void)setKeyboardState:(id)state {
     %orig;
-    if (!LDDIsEnabled()) return;
     dispatch_async(dispatch_get_main_queue(), ^{
         LDDRefreshKeyboards(YES);
     });
@@ -294,8 +382,8 @@ static void LDDPreferencesChanged(CFNotificationCenterRef center, void *observer
 
 %ctor {
     @autoreleasepool {
-        // 只注入包含键盘类的进程，避免无谓地挂在守护进程上
-        if (!NSClassFromString(@"UIKeyboardImpl") && !NSClassFromString(@"UIKeyboardLayoutStar")) return;
+        // 注意：不能在启动时因"键盘类尚未加载"而早退，否则 Darwin 通知
+        // 无法注册，导致换肤必须注销才生效。通知注册与类是否加载无关。
         [LDDThemeManager shared];
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
                                         NULL, LDDPreferencesChanged,
