@@ -350,6 +350,55 @@
     [importButton addTarget:self action:@selector(importTapped) forControlEvents:UIControlEventTouchUpInside];
     [stack addArrangedSubview:importButton];
 
+    // ── 皮肤格式说明（内置，自制皮肤时对照用）
+    UIView *formatCard = [[UIView alloc] init];
+    formatCard.backgroundColor = [UIColor secondarySystemBackgroundColor];
+    formatCard.layer.cornerRadius = 16;
+    if (@available(iOS 13.0, *)) formatCard.layer.cornerCurve = kCACornerCurveContinuous;
+
+    UILabel *formatTitle = [self labelWithText:@"皮肤格式"
+                                         font:[UIFont systemFontOfSize:14 weight:UIFontWeightSemibold]
+                                        color:[UIColor labelColor]];
+    formatTitle.translatesAutoresizingMaskIntoConstraints = NO;
+
+    NSString *formatText =
+        @"目录：/var/mobile/Library/LowKeyKeyboard/Skins/<皮肤名>/\n"
+        @"清单文件必须叫 skin.json（兼容 theme.json / manifest.json / config.json）。\n"
+        @"图片名任意，但必须与 backgroundImage 的值完全一致，区分大小写；支持 png / jpg，建议 3x 图。\n\n"
+        @"字段：id · name · author · version\n"
+        @"appearance：light / dark\n"
+        @"keyboard：background · backgroundImage · blur\n"
+        @"key / specialKey / returnKey：background · pressed · text · secondaryText · border · shadow · cornerRadius · borderWidth · backgroundImage\n"
+        @"font：name · size（0 表示跟随系统）\n"
+        @"metrics：keyGap · rowGap · inset\n\n"
+        @"颜色写 #RRGGBB 或 #RRGGBBAA，省略的字段自动继承默认值。首次运行会在 Skins 下生成「模板皮肤」文件夹，可直接照着改。";
+
+    NSMutableParagraphStyle *fmtStyle = [[NSMutableParagraphStyle alloc] init];
+    fmtStyle.lineSpacing = 3.5;
+    fmtStyle.paragraphSpacing = 4;
+    UILabel *formatBody = [[UILabel alloc] init];
+    formatBody.translatesAutoresizingMaskIntoConstraints = NO;
+    formatBody.numberOfLines = 0;
+    formatBody.attributedText = [[NSAttributedString alloc] initWithString:formatText attributes:@{
+        NSFontAttributeName: [UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular],
+        NSForegroundColorAttributeName: [UIColor secondaryLabelColor],
+        NSParagraphStyleAttributeName: fmtStyle,
+    }];
+
+    [formatCard addSubview:formatTitle];
+    [formatCard addSubview:formatBody];
+    [NSLayoutConstraint activateConstraints:@[
+        [formatTitle.topAnchor constraintEqualToAnchor:formatCard.topAnchor constant:14],
+        [formatTitle.leadingAnchor constraintEqualToAnchor:formatCard.leadingAnchor constant:16],
+        [formatTitle.trailingAnchor constraintEqualToAnchor:formatCard.trailingAnchor constant:-16],
+
+        [formatBody.topAnchor constraintEqualToAnchor:formatTitle.bottomAnchor constant:8],
+        [formatBody.leadingAnchor constraintEqualToAnchor:formatTitle.leadingAnchor],
+        [formatBody.trailingAnchor constraintEqualToAnchor:formatTitle.trailingAnchor],
+        [formatBody.bottomAnchor constraintEqualToAnchor:formatCard.bottomAnchor constant:-15],
+    ]];
+    [stack addArrangedSubview:formatCard];
+
     // ── 诊断卡片：皮肤不生效时，用来确认 tweak 是否真的注入到了 App 进程
     UIView *diagCard = [[UIView alloc] init];
     diagCard.translatesAutoresizingMaskIntoConstraints = NO;

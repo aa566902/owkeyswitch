@@ -56,14 +56,18 @@ include $(THEOS_MAKE_PATH)/tweak.mk
 #    bundle 二进制是 legacy bindings，点进去报 bad bind opcode）。
 #    现在 arm64e 能用 Apple ld64 正常生成，所以回到 bundle 这条路。
 BUNDLE_NAME = LowKeyKeyboardPrefs
-LowKeyKeyboardPrefs_FILES = Prefs/LDDSimplePrefsController.m
-LowKeyKeyboardPrefs_CFLAGS = -fobjc-arc -Wno-deprecated-declarations
+# 1.0.19 起面板恢复成 1.0.5 那套纯代码卡片式 UI（大标题 / 开关卡 / 皮肤缩略图列表 /
+# 导入 ZIP / 皮肤格式说明）。之前用 Root.plist 驱动的原生列表，iOS 16 上 PSGroupCell
+# 的多行 footerText 高度算不对，长文本会叠在一起，所以退回自绘。
+LowKeyKeyboardPrefs_FILES = Prefs/LDDRootListController.m Core/LDDTheme.m Core/LDDThemeManager.m Core/LDDZipArchive.m
+LowKeyKeyboardPrefs_CFLAGS = -fobjc-arc -I$(SRCROOT)/Core -Wno-unused-function -Wno-deprecated-declarations -Wno-unused-variable
+LowKeyKeyboardPrefs_LIBRARIES = z
 # Preferences 是私有框架，SDK 里没有它的 .tbd，直接 -framework Preferences 会报
 # "framework 'Preferences' not found"。设置面板本来就在 Preferences 进程里加载，
 # PS* 符号由宿主进程提供，所以用 dynamic_lookup 即可（这也是绝大多数
 # PreferenceBundle 的做法）。
 LowKeyKeyboardPrefs_LDFLAGS = -Wl,-fixup_chains -Wl,-undefined,dynamic_lookup
-LowKeyKeyboardPrefs_FRAMEWORKS = UIKit Foundation
+LowKeyKeyboardPrefs_FRAMEWORKS = UIKit Foundation CoreGraphics QuartzCore UniformTypeIdentifiers
 LowKeyKeyboardPrefs_INSTALL_PATH = /Library/PreferenceBundles
 
 include $(THEOS_MAKE_PATH)/bundle.mk

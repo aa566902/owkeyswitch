@@ -1,7 +1,7 @@
 Package: com.lowkey.keyboard
 Name: 低调键盘
-Version: 1.0.18
-Description: iOS 16.0-17.x 原生键盘皮肤替换。内置 4 套皮肤，支持自制皮肤。仅重绘外观，不读取输入内容。1.0.18：修好设置入口不显示——1.0.17 的入口 plist 只写了 bundle，漏了 detail 与 isController，PreferenceLoader 会把这种 entry 整条丢弃（对照 1.0.5 与「低调开关」都带这两个键且能显示）。本版补回 detail=LDDSimplePrefsController + isController=1，入口名恢复为「低调键盘」。面板改开关/皮肤时立即落盘并发 Darwin 通知，键盘即时换肤。安装与卸载都不自动注销。1.0.16：改用 macOS 云构建，arm64e 指针表为 PTR_ARM64E_USERLAND24。1.0.14：移除 SpringBoard 注入。
+Version: 1.0.19
+Description: iOS 16.0-17.x 原生键盘皮肤替换。内置 4 套皮肤，支持自制皮肤。仅重绘外观，不读取输入内容。1.0.19：设置面板恢复成卡片式界面（大标题、开关卡、带缩略图的皮肤列表、导入 ZIP、皮肤格式说明），修掉 1.0.18 原生列表里长文本重叠的问题；入口结构保持 bundle + detail + isController。安装与卸载都不自动注销，由安装器弹出「注销生效 / 稍后注销」由你选择。
 Depiction: iOS 16.0–17.x 原生键盘皮肤，卡片式设置面板，实时预览，支持 ZIP 皮肤导入。
 Maintainer: 低调
 Author: 低调

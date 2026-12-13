@@ -37,7 +37,7 @@ write_entry() {
 		<key>bundle</key>
 		<string>LowKeyKeyboardPrefs</string>
 		<key>detail</key>
-		<string>LDDSimplePrefsController</string>
+		<string>LDDRootListController</string>
 		<key>isController</key>
 		<true/>
 		<key>icon</key>
