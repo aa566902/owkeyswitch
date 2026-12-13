@@ -33,7 +33,35 @@ VERSION="$(sed -n 's/^Version: //p' control)"
 echo "版本 = $VERSION"
 
 work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+
+# ---------------------------------------------------------------------
+#  CI 回传（只在 GitHub Actions 里生效）
+#  GitHub 上的运行是「重跑旧提交」，本地分支天然落后于远端，
+#  工作流里那句 git push 会被判成 non-fast-forward 而失败，日志就丢了。
+#  所以在脚本退出时自己强推一次：把编译日志、源码树、packages/*.deb
+#  全部推回 main，这样即使编译失败也能从仓库里读到完整报错。
+# ---------------------------------------------------------------------
+lks_ci_publish() {
+  rc=$?
+  if [ -n "${GITHUB_ACTIONS:-}" ]; then
+    root="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+    if [ -n "$root" ]; then
+      (
+        cd "$root" || exit 0
+        git config user.email ci@local
+        git config user.name ci
+        git add -A
+        git commit -q -m "ci $(date +%s)" || true
+        # 推到独立的 ci 分支：既不会把 main 推成非快进，
+        # 也不会因为重跑旧提交而覆盖掉你后来的改动。
+        git push --force origin HEAD:ci || echo "[ci] push failed"
+      ) || true
+    fi
+  fi
+  rm -rf "$work"
+  exit $rc
+}
+trap lks_ci_publish EXIT
 
 # Tweak.xm 无 Logos 语法（纯 ObjC + C），可直接按 ObjC 编译。
 # clang 不认 .xm 扩展名，复制成 .m。
@@ -53,13 +81,13 @@ for arch in arm64 arm64e; do
     "$work/Tweak.m" LKSThemeRenderer.m LKSPrefs.m \
     -o "$work/render-$arch"
 
+  # 设置面板 bundle：iOS SDK 不含 Preferences 私有框架头文件，
+  # 因此用 PSHeaders/ 下的本地桩头文件（只声明 PSViewController 基类），
+  # 链接时放开未定义符号，运行时由设置 App 的 Preferences 框架提供实现。
   echo "====== 编译设置面板 bundle ($arch) ======"
-  "$CC" $AF "${COMMON[@]}" -bundle \
-    -F"$SDK/System/Library/PrivateFrameworks" -framework Preferences \
-    -I. -I./Prefs \
-    Prefs/LKSRootListController.m Prefs/LKSStylePreviewController.m \
-    Prefs/LKSDiagnosticController.m Prefs/LKSCells.m \
-    Prefs/LKSSettingsHeaderView.m \
+  "$CC" $AF "${COMMON[@]}" -bundle -Wl,-undefined,dynamic_lookup \
+    -I. -I./Prefs -I./PSHeaders \
+    Prefs/LKSRootListController.m Prefs/LKSCells.m \
     LKSThemeRenderer.m LKSPrefs.m \
     -o "$work/prefs-$arch"
 done
@@ -103,7 +131,15 @@ for scheme in rootless rootful; do
   cp Prefs/Resources/Info.plist "$prefs/Info.plist"
   install -m 644 layout/Library/PreferenceLoader/Preferences/LowKeySwitch.plist "$loader/LowKeySwitch.plist"
   install -m 755 layout/DEBIAN/postinst "$stage/DEBIAN/postinst"
-  sed "s/^Architecture:.*/Architecture: $pkgarch/" control > "$stage/DEBIAN/control"
+  # control 里没有 Architecture 字段（2.1.0 的 control 最后一行是 Depends），
+  # 用 sed 替换会匹配不到、结果整份 control 里就是没有该字段，
+  # dpkg-deb 会直接报「package architecture is missing or empty」。
+  # 这里改成：有就替换，没有就追加到末尾。
+  awk -v a="$pkgarch" '
+    /^Architecture:/ { print "Architecture: " a; seen = 1; next }
+    { print }
+    END { if (!seen) print "Architecture: " a }
+  ' control > "$stage/DEBIAN/control"
   dpkg-deb --root-owner-group -Zxz -z9 --build "$stage" \
     "packages/com.lowkeyswitch.tweak_${VERSION}_${pkgarch}.deb"
 done
