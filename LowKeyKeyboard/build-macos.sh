@@ -237,9 +237,27 @@ if not paths:
     sys.exit('找不到入口 plist')
 d = plistlib.load(open(paths[0], 'rb'))
 e = d.get('entry') or {}
-print('    entry label = %r, bundle = %r' % (e.get('label'), e.get('bundle')))
+print('    entry label = %r, bundle = %r, detail = %r, isController = %r'
+      % (e.get('label'), e.get('bundle'), e.get('detail'), e.get('isController')))
+# 1.0.18 起强制校验：PreferenceLoader 只把「bundle + detail + isController」
+# 齐全的 PSLinkCell 当成有效入口，缺一个键整条 entry 会被静默丢弃（1.0.17 的坑）。
 if not e.get('bundle'):
     sys.exit('入口没有 bundle 键，这种纯 plist 入口在本环境不被识别')
+if not e.get('detail'):
+    sys.exit('入口缺少 detail（控制器类名），PreferenceLoader 会丢弃整条 entry')
+if e.get('isController') is not True:
+    sys.exit('入口缺少 isController=true，PreferenceLoader 会丢弃整条 entry')
+# detail 类必须真的在 bundle 二进制里，否则点进去就是空白/闪退
+bd = glob.glob(root + '/**/PreferenceBundles/%(b)s.bundle' % {'b': e['bundle']}, recursive=True)
+if not bd:
+    sys.exit('入口指向的 bundle 不在包内：%s' % e['bundle'])
+binp = glob.glob(bd[0] + '/' + e['bundle'])
+if not binp:
+    sys.exit('bundle 里没有同名可执行文件')
+blob = open(binp[0], 'rb').read()
+if e['detail'].encode() not in blob:
+    sys.exit('bundle 二进制里找不到控制器类 %s' % e['detail'])
+print('    ✓ 入口结构完整，detail 类在二进制中存在')
 PYENTRY
   rm -rf "$tmpf"
 done

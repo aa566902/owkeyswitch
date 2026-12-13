@@ -17,22 +17,50 @@ done
 # dpkg 刚把文件解开，postinst 再删掉会让入口直接消失。只清理「旧的空壳」：
 # 1.0.8 及更早是另一个 bundle 名（同名但无二进制）已由 dpkg 覆盖，无需处理。
 
-ENTRY=""
-for f in /var/jb/Library/PreferenceLoader/Preferences/LowKeyKeyboard.plist \
-         /Library/PreferenceLoader/Preferences/LowKeyKeyboard.plist; do
-    if [ -f "$f" ]; then ENTRY="$f"; break; fi
+# 1.0.18：入口 plist 不再「复制现成文件」，而是由本脚本直接重写。
+# 原因：PreferenceLoader 只认带 detail + isController 的 PSLinkCell 条目，
+# 1.0.17 的 plist 漏了这两个键，整条 entry 被静默丢弃。重写可以保证无论
+# 旧版本残留什么内容，落盘的一定是当前这份正确结构。
+write_entry() {
+    _f="$1"
+    cat > "$_f" <<'LKPLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>entry</key>
+	<dict>
+		<key>cell</key>
+		<string>PSLinkCell</string>
+		<key>label</key>
+		<string>低调键盘</string>
+		<key>bundle</key>
+		<string>LowKeyKeyboardPrefs</string>
+		<key>detail</key>
+		<string>LDDSimplePrefsController</string>
+		<key>isController</key>
+		<true/>
+		<key>icon</key>
+		<string>icon.png</string>
+	</dict>
+</dict>
+</plist>
+LKPLIST
+    chmod 0644 "$_f" >/dev/null 2>&1
+}
+
+for d in /var/jb/Library/PreferenceLoader/Preferences /Library/PreferenceLoader/Preferences; do
+    [ -d "$d" ] || continue
+    write_entry "$d/LowKeyKeyboard.plist"
+    # 同目录的 icon.png 由 dpkg 装好；万一缺了就补一份
+    [ -f "$d/icon.png" ] || cp -f /var/jb/Library/PreferenceLoader/Preferences/icon.png "$d/" >/dev/null 2>&1
 done
 
-if [ -n "$ENTRY" ]; then
-    SRC_DIR=$(dirname "$ENTRY")
-    for d in /var/jb/Library/PreferenceLoader/Preferences /Library/PreferenceLoader/Preferences; do
-        [ -d "$d" ] || continue
-        if [ "$SRC_DIR" != "$d" ]; then
-            cp -f "$ENTRY" "$d/" >/dev/null 2>&1
-            cp -f "$SRC_DIR/icon.png" "$d/" >/dev/null 2>&1
-        fi
-        chmod 0644 "$d/LowKeyKeyboard.plist" >/dev/null 2>&1
-    done
+# 双保险：bundle 必须能按名字被找到。rootless 下缺失时从 rootful 路径补
+if [ ! -d /var/jb/Library/PreferenceBundles/LowKeyKeyboardPrefs.bundle ] \
+   && [ -d /Library/PreferenceBundles/LowKeyKeyboardPrefs.bundle ]; then
+    mkdir -p /var/jb/Library/PreferenceBundles >/dev/null 2>&1
+    cp -a /Library/PreferenceBundles/LowKeyKeyboardPrefs.bundle /var/jb/Library/PreferenceBundles/ >/dev/null 2>&1
 fi
 
 # 只重启相关进程：kbd 让新注入立即生效，Preferences 让设置重新扫描入口。
@@ -62,6 +90,6 @@ mkdir -p /var/mobile/Library/Logs >/dev/null 2>&1
 
 echo ""
 echo "低调键盘已安装。请手动注销（Respring）一次，"
-echo "然后打开「设置」，入口在「通用」下方：0 低调键盘。"
+echo "然后打开「设置」，入口在「越狱插件」分组里：低调键盘。"
 echo ""
 exit 0

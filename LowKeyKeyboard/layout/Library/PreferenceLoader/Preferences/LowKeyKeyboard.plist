@@ -2,16 +2,32 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<!--
+	  1.0.18 关键修正：入口必须同时具备 detail（控制器类名）与 isController=1。
+
+	  PreferenceLoader 扫描本目录时，对 cell=PSLinkCell 的条目会去找 detail 指定的
+	  控制器类；只有 detail + isController 都在，这条 entry 才会被当成「可点进去的
+	  插件」渲染出来。缺这两个键，整条 entry 会被静默丢弃 —— 设置里连图标都不出现。
+
+	  同设备实测对照：
+	    · 1.0.5    entry 带 detail=LDDRootListController + isController → 能显示
+	    · 低调开关  entry 带 detail=LKSRootListController  + isController → 能显示
+	    · 1.0.17   entry 只有 bundle，缺 detail/isController          → 不显示
+	-->
 	<key>entry</key>
 	<dict>
-		<key>bundle</key>
-		<string>LowKeyKeyboardPrefs</string>
 		<key>cell</key>
 		<string>PSLinkCell</string>
+		<key>label</key>
+		<string>低调键盘</string>
+		<key>bundle</key>
+		<string>LowKeyKeyboardPrefs</string>
+		<key>detail</key>
+		<string>LDDSimplePrefsController</string>
+		<key>isController</key>
+		<true/>
 		<key>icon</key>
 		<string>icon.png</string>
-		<key>label</key>
-		<string>0 低调键盘 1.0.17</string>
 	</dict>
 </dict>
 </plist>
