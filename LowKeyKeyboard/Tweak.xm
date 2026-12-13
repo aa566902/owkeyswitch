@@ -1563,6 +1563,193 @@ static NSArray<NSDictionary *> *LDDNormalizeKeyGrid(NSArray<NSDictionary *> *ite
     return work;
 }
 
+// ---------------------------------------------------------------------------
+// 键帽对位（1.0.42）
+//
+// keyplane 给的 rect 是「等距格子」：26 键 42.7x49，格子之间没有缝；真实键帽
+// 只有 37.7x45.7。格子也并非正好套在键帽上 —— 这次浅色 26 键实测整片偏
+// (右 1.3pt / 下 2pt)：每张裁图左边多一条背景、上沿直接压在键帽边缘，拼回
+// 键盘时上下两排贴上、左右缝隙一宽一窄。深色键盘背景和键帽都近黑，这些差别
+// 看不出来；浅色白键 + 浅灰背景一眼就能看到「每颗键被切开一点」。
+//
+// 所以这里不再相信 rect 的位置，只把它当搜索起点：按截图的 alpha 通道
+// （键盘外壳视图背景透明、键帽不透明）在起点附近找真实键帽的边界，再把原格子
+// 重新居中到这颗键帽上。尺寸不变、位置只动 1~3pt，裁出来的每张图都是
+// 「一颗居中的键 + 四周等宽空隙」，拼回键盘和原生逐像素对齐。
+// ---------------------------------------------------------------------------
+
+static inline BOOL LDDCapOn(const unsigned char *buf, size_t stride, NSInteger x, NSInteger y) {
+    // 阈值 80：键帽本体 alpha 255，浅色键的投影只有二三十，
+    // 用高一点的阈值可以把投影排除在外，量到的是键帽而不是影子。
+    return buf[(size_t)y * stride + (size_t)x * 4 + 3] >= 80;
+}
+
+/// 某列在 [y0,y1] 里不透明像素的占比（0..255）
+static NSInteger LDDCapColCov(const unsigned char *buf, size_t stride,
+                              NSInteger x, NSInteger y0, NSInteger y1) {
+    if (y1 < y0) return 0;
+    NSInteger n = 0;
+    for (NSInteger y = y0; y <= y1; y++) if (LDDCapOn(buf, stride, x, y)) n++;
+    return (NSInteger)lround((double)n * 255.0 / (double)(y1 - y0 + 1));
+}
+
+/// 某行在 [x0,x1] 里不透明像素的占比（0..255）
+static NSInteger LDDCapRowCov(const unsigned char *buf, size_t stride,
+                              NSInteger y, NSInteger x0, NSInteger x1) {
+    if (x1 < x0) return 0;
+    NSInteger n = 0;
+    for (NSInteger x = x0; x <= x1; x++) if (LDDCapOn(buf, stride, x, y)) n++;
+    return (NSInteger)lround((double)n * 255.0 / (double)(x1 - x0 + 1));
+}
+
+static NSArray<NSDictionary *> *LDDRefineItemsToCaps(NSArray<NSDictionary *> *items,
+                                                     UIView *layout,
+                                                     UIView *snapshotRoot,
+                                                     UIImage *snapshot) {
+    if (items.count == 0 || !layout || !snapshotRoot || !snapshot.CGImage) return items;
+    CGImageRef cg = snapshot.CGImage;
+    const NSInteger W = (NSInteger)CGImageGetWidth(cg);
+    const NSInteger H = (NSInteger)CGImageGetHeight(cg);
+    if (W < 64 || H < 64) return items;
+    CGFloat s = snapshot.size.width > 0 ? (CGFloat)W / snapshot.size.width : 3.0;
+    if (s < 1.0) return items;
+
+    size_t stride = (size_t)W * 4;
+    unsigned char *buf = (unsigned char *)calloc((size_t)H, stride);
+    if (!buf) return items;
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(buf, (size_t)W, (size_t)H, 8, stride, cs,
+                                             kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(cs);
+    if (!ctx) { free(buf); return items; }
+    CGContextDrawImage(ctx, CGRectMake(0, 0, W, H), cg);
+    CGContextRelease(ctx);
+
+    // 背景透明的截图才好判键帽；退化成整窗截图（不透明）时直接走老逻辑。
+    NSInteger hit = 0, sampled = 0;
+    for (NSInteger y = 0; y < H; y += 4) {
+        const unsigned char *row = buf + (size_t)y * stride;
+        for (NSInteger x = 0; x < W; x += 4) {
+            sampled++;
+            if (row[x * 4 + 3] >= 80) hit++;
+        }
+    }
+    if (sampled == 0) { free(buf); return items; }
+    CGFloat opaqueFrac = (CGFloat)hit / (CGFloat)sampled;
+    if (opaqueFrac > 0.92 || opaqueFrac < 0.03) {
+        free(buf);
+        return items;   // 整窗截图 / 全透明：没有可信的键帽轮廓
+    }
+
+    const NSInteger kCov = 72;              // 22%：键帽面积在搜索窗里约占六成，缝隙是 0
+    CGFloat inflate = 11.0 * s;             // 搜索窗在格子外再放宽 11pt（缝只有 5pt）
+    NSMutableArray<NSDictionary *> *out = [NSMutableArray arrayWithCapacity:items.count];
+    NSInteger refined = 0, missed = 0;
+    CGFloat sumDX = 0, sumDY = 0;
+
+    for (NSDictionary *item in items) {
+        CGRect cellL = [(NSValue *)item[@"rect"] CGRectValue];
+        if (cellL.size.width < 6 || cellL.size.height < 6) { [out addObject:item]; continue; }
+
+        CGRect cellR = [layout convertRect:cellL toView:snapshotRoot];
+        CGRect cellPx = CGRectMake(cellR.origin.x * s, cellR.origin.y * s,
+                                   cellR.size.width * s, cellR.size.height * s);
+        if (cellPx.size.width < 6 || cellPx.size.height < 6) { [out addObject:item]; continue; }
+
+        NSInteger cx = (NSInteger)lround(CGRectGetMidX(cellPx));
+        NSInteger cy = (NSInteger)lround(CGRectGetMidY(cellPx));
+        NSInteger wx0 = MAX(0, (NSInteger)floor(CGRectGetMinX(cellPx) - inflate));
+        NSInteger wx1 = MIN(W - 1, (NSInteger)ceil(CGRectGetMaxX(cellPx) + inflate));
+        NSInteger wy0 = MAX(0, (NSInteger)floor(CGRectGetMinY(cellPx) - 4.0 * s));
+        NSInteger wy1 = MIN(H - 1, (NSInteger)ceil(CGRectGetMaxY(cellPx) + 4.0 * s));
+        // 量列宽时只取格子这一条横带：26 键第 2 行是错位排布，窗口上下放开一截
+        // 就会把上一行 / 下一行的键帽也算进「缝」里，缝再也断不开，整排连成一片。
+        NSInteger colY0 = MAX(0, (NSInteger)floor(CGRectGetMinY(cellPx) - 1.0 * s));
+        NSInteger colY1 = MIN(H - 1, (NSInteger)ceil(CGRectGetMaxY(cellPx) + 1.0 * s));
+        if (wx1 - wx0 < 8 || wy1 - wy0 < 8) { [out addObject:item]; continue; }
+        cx = MIN(MAX(cx, wx0), wx1);
+        cy = MIN(MAX(cy, wy0), wy1);
+
+        // ---- 横向：找包含格子中心的那一段不透明列
+        NSInteger seedX = cx;
+        if (LDDCapColCov(buf, stride, seedX, colY0, colY1) < kCov) {
+            NSInteger found = -1;
+            for (NSInteger d = 1; d <= 14 && found < 0; d++) {
+                if (seedX - d >= wx0 && LDDCapColCov(buf, stride, seedX - d, colY0, colY1) >= kCov) found = seedX - d;
+                else if (seedX + d <= wx1 && LDDCapColCov(buf, stride, seedX + d, colY0, colY1) >= kCov) found = seedX + d;
+            }
+            if (found < 0) { missed++; [out addObject:item]; continue; }
+            seedX = found;
+        }
+        NSInteger x0 = seedX, x1 = seedX;
+        while (x0 > wx0 && LDDCapColCov(buf, stride, x0 - 1, colY0, colY1) >= kCov) x0--;
+        while (x1 < wx1 && LDDCapColCov(buf, stride, x1 + 1, colY0, colY1) >= kCov) x1++;
+
+        // ---- 纵向：只在上面这段列里找
+        NSInteger seedY = cy;
+        if (LDDCapRowCov(buf, stride, seedY, x0, x1) < kCov) {
+            NSInteger found = -1;
+            for (NSInteger d = 1; d <= 14 && found < 0; d++) {
+                if (seedY - d >= wy0 && LDDCapRowCov(buf, stride, seedY - d, x0, x1) >= kCov) found = seedY - d;
+                else if (seedY + d <= wy1 && LDDCapRowCov(buf, stride, seedY + d, x0, x1) >= kCov) found = seedY + d;
+            }
+            if (found < 0) { missed++; [out addObject:item]; continue; }
+            seedY = found;
+        }
+        NSInteger y0 = seedY, y1 = seedY;
+        while (y0 > wy0 && LDDCapRowCov(buf, stride, y0 - 1, x0, x1) >= kCov) y0--;
+        while (y1 < wy1 && LDDCapRowCov(buf, stride, y1 + 1, x0, x1) >= kCov) y1++;
+
+        // ---- 拿到键帽上下边界后，再横向量一遍，边界更准
+        x0 = seedX; x1 = seedX;
+        while (x0 > wx0 && LDDCapColCov(buf, stride, x0 - 1, y0, y1) >= kCov) x0--;
+        while (x1 < wx1 && LDDCapColCov(buf, stride, x1 + 1, y0, y1) >= kCov) x1++;
+
+        CGFloat capW = (CGFloat)(x1 - x0 + 1), capH = (CGFloat)(y1 - y0 + 1);
+        // 键帽永远比格子小一圈，量出来比格子还大就说明两键连成一片了
+        // （空格和「中英」之间只有 1pt 缝，最容易并进去）。宁可这颗不居中，
+        // 也不能让一张图里装两颗键。
+        if (capW < cellPx.size.width * 0.55 || capW > cellPx.size.width * 1.12 + 3.0 ||
+            capH < cellPx.size.height * 0.55 || capH > cellPx.size.height * 1.12 + 3.0) {
+            missed++;
+            [out addObject:item];
+            continue;
+        }
+
+        // ---- 把格子重新居中到键帽上（尺寸不动）
+        CGFloat w = floor(cellPx.size.width), h = floor(cellPx.size.height);
+        CGRect fixedPx = CGRectMake(round((x0 + capW / 2.0) - w / 2.0),
+                                    round((y0 + capH / 2.0) - h / 2.0), w, h);
+        if (fixedPx.origin.x < 0) fixedPx.origin.x = 0;
+        if (fixedPx.origin.y < 0) fixedPx.origin.y = 0;
+        if (CGRectGetMaxX(fixedPx) > (CGFloat)W) fixedPx.origin.x = (CGFloat)W - w;
+        if (CGRectGetMaxY(fixedPx) > (CGFloat)H) fixedPx.origin.y = (CGFloat)H - h;
+
+        CGRect fixedRoot = CGRectMake(fixedPx.origin.x / s, fixedPx.origin.y / s, w / s, h / s);
+        CGRect fixedL = [snapshotRoot convertRect:fixedRoot toView:layout];
+        sumDX += CGRectGetMidX(fixedL) - CGRectGetMidX(cellL);
+        sumDY += CGRectGetMidY(fixedL) - CGRectGetMidY(cellL);
+
+        NSMutableDictionary *m = [item mutableCopy];
+        m[@"rect"] = [NSValue valueWithCGRect:fixedL];
+        [out addObject:m];
+        refined++;
+    }
+    free(buf);
+
+    // 大半颗都对不上就别改了：宁可留 1~3pt 的偏差，也不能把整页键位推乱。
+    if (refined * 3 < (NSInteger)items.count * 2) {
+        LDDDiagLog(@"[capture] cap align skipped (%ld/%lu matched, %ld missed)",
+                   (long)refined, (unsigned long)items.count, (long)missed);
+        return items;
+    }
+    LDDDiagLog(@"[capture] caps aligned %ld/%lu keys, avg move dx=%+.1fpt dy=%+.1fpt missed=%ld",
+               (long)refined, (unsigned long)items.count,
+               sumDX / (CGFloat)MAX((NSInteger)1, refined),
+               sumDY / (CGFloat)MAX((NSInteger)1, refined), (long)missed);
+    return out;
+}
+
 /// 按 items 里的 rect 从整屏截图裁出每颗键。裁不出来就退回键视图自绘。
 static NSMutableArray<NSDictionary *> *LDDCropItems(NSArray<NSDictionary *> *items,
                                                     UIView *layout,
@@ -2391,6 +2578,21 @@ static BOOL LDDCaptureSystemKeysNow(UIView *hintLayout, BOOL automatic) {
         }
     }
 
+    // 几何定下来以后，再把每颗键的格子按画面上的真实键帽重新居中（1.0.42）。
+    // 前面的对齐解决「整片偏移」，这一步解决「格子和键帽不重合」导致的
+    // 上沿压边、左右缝宽窄不一 —— 浅色键盘上就是这么看出来的。
+    NSArray<NSDictionary *> *capsAligned = LDDRefineItemsToCaps(items, layout, snapshotRoot, snapshot);
+    if (capsAligned != items) {
+        NSInteger blank4 = 0;
+        NSMutableArray<NSDictionary *> *entries4 = LDDCropItems(capsAligned, layout, snapshotRoot,
+                                                                snapshot, scale, &blank4);
+        if (entries4.count + 1 >= entries.count) {
+            entries = entries4;
+            items = [capsAligned mutableCopy];
+            blankCount = blank4;
+        }
+    }
+
     // 恢复显示
     for (UIView *v in hiddenViews) v.hidden = NO;
 
@@ -3035,7 +3237,7 @@ static BOOL gLDDLoggedLayoutDump = NO;
         // 1.0.28：这里不再取 currentTheme（那会触发整轮皮肤扫描 + 图片解码）。
         // 启动阶段只读一个开关值，成本几乎为零；皮肤等键盘真出现时再加载。
         BOOL enabled = [LDDThemeManager shared].enabled;
-        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.41", enabled ? 1 : 0);
+        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.42", enabled ? 1 : 0);
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
                                         NULL, LDDPreferencesChanged,
                                         (__bridge CFStringRef)LDDThemeDidChangeNotification,
