@@ -819,7 +819,7 @@ static BOOL LDDImageHasContent(UIImage *image) {
     CGImageRef cg = image.CGImage;
     if (!cg) return NO;
     const size_t w = 24, h = 24;
-    unsigned char *buf = calloc(w * h, 4);
+    unsigned char *buf = (unsigned char *)calloc(w * h, 4);
     if (!buf) return YES;
     BOOL has = NO;
     CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
