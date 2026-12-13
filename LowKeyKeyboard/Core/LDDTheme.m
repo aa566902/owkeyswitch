@@ -241,7 +241,7 @@ static NSString *LDDNormalizedKeyName(NSString *name) {
         t.name = @"原生";
         t.author = @"系统";
         t.version = @"iOS";
-        t.appearance = @"auto";
+        t.appearance = @"light";
         t.builtin = YES;
         t.systemDefault = YES;
         t.keyboardBackground = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
