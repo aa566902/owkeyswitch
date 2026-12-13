@@ -21,13 +21,11 @@
 		<key>Executables</key>
 		<array>
 			<string>kbd</string>
-			<string>SpringBoard</string>
 			<string>Preferences</string>
 		</array>
 		<key>Bundles</key>
 		<array>
 			<string>com.apple.UIKit</string>
-			<string>com.apple.springboard</string>
 			<string>com.apple.mobilesafari</string>
 			<string>com.apple.MobileSMS</string>
 			<string>com.apple.mobilemail</string>

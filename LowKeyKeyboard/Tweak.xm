@@ -923,6 +923,19 @@ static NSString *LDDPrefsDirectory(void) {
 #pragma mark - 初始化
 
 %ctor {
+    // 安全阀：绝不进入 SpringBoard。
+    // SpringBoard 是 arm64e，一旦我们的镜像格式与它的 dyld 期望不符，
+    // 崩溃就是整机进安全模式（1.0.13 的教训）。键盘渲染全部发生在 kbd 与
+    // App 进程内，SpringBoard 完全不需要本插件。
+    {
+        char sbPath[1024] = {0};
+        uint32_t sbSize = sizeof(sbPath);
+        _NSGetExecutablePath(sbPath, &sbSize);
+        if (strstr(sbPath, "/SpringBoard") != NULL) {
+            LDDDiagLog(@"[ctor] SpringBoard detected, skip");
+            return;
+        }
+    }
     %init;   // 默认分组（键盘渲染相关 hook）
     @autoreleasepool {
         char exePath[1024] = {0};

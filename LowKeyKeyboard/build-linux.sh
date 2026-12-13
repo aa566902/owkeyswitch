@@ -11,7 +11,18 @@ set -euo pipefail
 SRC=/workspace/owkeyswitch/LowKeyKeyboard
 OUT=/tmp/lkbuild
 SDK=/opt/build/sdks/iPhoneOS16.5.sdk
-LD=/usr/lib/llvm-18/bin/ld64.lld
+# LLVM 20 起 ld64.lld 才允许 arm64e 使用 chained fixups（LLVM 18 会直接报
+# "-fixup_chains is only supported on x86_64 and arm64"）。
+# 优先用 /opt/llvm20；没有就退回系统 llvm-18（arm64e 切片只能用 legacy bindings，
+# 那种镜像在 arm64e 进程里不会被加载——设置入口就只剩 plist，排在列表最底部）。
+if [ -x /opt/llvm20/usr/lib/llvm-20/bin/ld64.lld ]; then
+  LD=/opt/llvm20/usr/lib/llvm-20/bin/ld64.lld
+  export LD_LIBRARY_PATH=/opt/llvm20/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+  LLD_MAJOR=20
+else
+  LD=/usr/lib/llvm-18/bin/ld64.lld
+  LLD_MAJOR=18
+fi
 LIPO=/usr/lib/llvm-18/bin/llvm-lipo
 LDID=/opt/build/ldid/ldid
 LOGOS=/opt/build/theos/vendor/logos/bin/logos.pl
@@ -54,23 +65,29 @@ build_arch () {
   clang -target "$arch-apple-ios16.0" -isysroot "$SDK" -fobjc-arc -fblocks \
         -I. -ICore -I/tmp/lkinc -O2 -c "$OUT/Tweak.mm" -o "$objdir/Tweak.o"
 
-  # ld64.lld 的 -arch 只认 arm64，会把输出头的 cpusubtype 统一写成 0。
-  # 所以链接一律按 arm64 做，arm64e 的切片在下面用 patch_cpusubtype 改回来。
+  # LLVM 18 的 ld64.lld 的 -arch 只认 arm64，会把输出头 cpusubtype 统一写成 0，
+  # 所以那种情况下链接一律按 arm64 做，arm64e 切片再用 patch_cpusubtype 改回来。
+  # LLVM 20 支持 -arch arm64e + -fixup_chains，能直接产出 arm64e 需要的
+  # PTR_ARM64E 格式 chained fixups。
   local linkarch=arm64
+  local fixupflag=""
+  if [ "$arch" = "arm64e" ] && [ "$LLD_MAJOR" = "20" ]; then
+    linkarch=arm64e
+  fi
+  # arm64 切片：chained fixups（iOS 15+ 的 arm64 进程同样只吃这种格式）
+  # arm64e 切片：只有 LLVM 20 才能生成合格的 chained fixups；LLVM 18 下不加该参数，
+  #               退回 legacy bindings（arm64e 进程会拒绝加载，但绝不会崩溃）。
+  if [ "$arch" = "arm64" ] || [ "$LLD_MAJOR" = "20" ]; then
+    fixupflag="-fixup_chains"
+  fi
 
   # 2) 链接 dylib（只含键盘渲染与主题逻辑，不含设置界面）
-  # -fixup_chains 生成 chained fixups：iOS 15+ 的 arm64e 进程（设置/Preferences）
-  # 只接受这种格式，用 legacy LC_DYLD_INFO 会被 dyld 拒绝（bad bind opcode），
-  # 表现就是 dylib 在设置进程里静默不加载、入口永远不出现。
-  # ld64.lld 只对 arm64 支持该选项，所以两个切片都按 arm64 链接，
-  # arm64e 切片在下面把 cpusubtype 改成 2；chained fixups 的解析规则由
-  # 镜像内的 pointer_format 决定，与 cputype 无关，arm64e 进程可以正常修复 PTR_64。
-  "$LD" -arch "$linkarch" -platform_version ios 16.0 16.0 -dylib -fixup_chains -o "$OUT/LowKeyKeyboard-$arch.dylib" \
+  "$LD" -arch "$linkarch" -platform_version ios 16.0 16.0 -dylib $fixupflag -o "$OUT/LowKeyKeyboard-$arch.dylib" \
         "$objdir"/*.o -syslibroot "$SDK" -F "$SDK/System/Library/Frameworks" -L "$SDK/usr/lib" \
         -framework UIKit -framework Foundation -framework CoreGraphics -framework QuartzCore \
         -lz -undefined dynamic_lookup -install_name /usr/lib/TweakInject/LowKeyKeyboard.dylib
 
-  if [ "$arch" = "arm64e" ]; then
+  if [ "$arch" = "arm64e" ] && [ "$LLD_MAJOR" != "20" ]; then
     patch_cpusubtype "$OUT/LowKeyKeyboard-$arch.dylib"
   fi
 
@@ -129,6 +146,18 @@ rm -f "/var/jb/Library/PreferenceLoader/Preferences/低调键盘.plist" >/dev/nu
 rm -f "/Library/PreferenceLoader/Preferences/低调键盘.plist" >/dev/null 2>&1 || true
 rm -f /var/jb/Library/PreferenceLoader/Preferences/Root.plist >/dev/null 2>&1 || true
 rm -f /Library/PreferenceLoader/Preferences/Root.plist >/dev/null 2>&1 || true
+# 有些 rootless 环境里 /Library 是指向 /var/jb/Library 的软链，有些不是；
+# 入口 plist 两个目录都放一份，哪边能读到就在哪边显示（失败静默忽略）。
+LDD_SRC=""
+for f in /var/jb/Library/PreferenceLoader/Preferences/LowKeyKeyboard.plist \
+         /Library/PreferenceLoader/Preferences/LowKeyKeyboard.plist; do
+  if [ -f "$f" ]; then LDD_SRC="$f"; break; fi
+done
+if [ -n "$LDD_SRC" ]; then
+  for d in /var/jb/Library/PreferenceLoader/Preferences /Library/PreferenceLoader/Preferences; do
+    if [ -d "$d" ]; then cp -f "$LDD_SRC" "$d/" >/dev/null 2>&1 || true; fi
+  done
+fi
 killall -9 kbd >/dev/null 2>&1 || true
 killall -9 Preferences >/dev/null 2>&1 || true
 # 装完把设置入口的实际落盘情况记一份，方便排查「设置里看不到」。
@@ -144,6 +173,9 @@ mkdir -p /var/mobile/Library/Logs >/dev/null 2>&1 || true
   echo "[preferenceloader files]"; ls -la /var/jb/usr/lib/libprefs.dylib /var/jb/Library/PreferenceLoader 2>&1
   echo "[tweak inject dir]"; ls -la /var/jb/usr/lib/TweakInject 2>&1
   echo "[Preferences.app]"; ls -ld /Applications/Preferences.app /var/jb/Applications/Preferences.app 2>&1
+  echo "[entry files]"; ls -la /var/jb/Library/PreferenceLoader/Preferences/LowKeyKeyboard.plist /Library/PreferenceLoader/Preferences/LowKeyKeyboard.plist 2>&1
+  echo "[entry md5]"; md5sum /var/jb/Library/PreferenceLoader/Preferences/LowKeyKeyboard.plist /Library/PreferenceLoader/Preferences/LowKeyKeyboard.plist 2>&1
+  echo "[entry label]"; grep -A1 "<key>label</key>" /var/jb/Library/PreferenceLoader/Preferences/LowKeyKeyboard.plist 2>&1 | head -4
   echo "[related packages]"; dpkg -l 2>/dev/null | grep -i -E "preferenceloader|ellekit|substrate|lowkey"
 } >> /var/mobile/Library/Logs/lowkey_install.log 2>&1 || true
 # 按用户要求：安装后不自动注销（不 sbreload、不 killall SpringBoard）。
@@ -151,7 +183,7 @@ mkdir -p /var/mobile/Library/Logs >/dev/null 2>&1 || true
 # 真正的注销由用户自己在 Sileo 里手动执行一次。
 echo ""
 echo "低调键盘已安装。请手动注销（Respring）一次，"
-echo "然后打开「设置」，入口在列表第一行：低调键盘。"
+echo "然后打开「设置」，在「通用」下方找「0 低调键盘」。"
 echo ""
 exit 0
 SH
@@ -163,6 +195,8 @@ rm -f "/var/jb/Library/PreferenceLoader/Preferences/低调键盘.plist" >/dev/nu
 rm -f "/Library/PreferenceLoader/Preferences/低调键盘.plist" >/dev/null 2>&1 || true
 rm -f /var/jb/Library/PreferenceLoader/Preferences/Root.plist >/dev/null 2>&1 || true
 rm -f /Library/PreferenceLoader/Preferences/Root.plist >/dev/null 2>&1 || true
+rm -f /Library/PreferenceLoader/Preferences/LowKeyKeyboard.plist >/dev/null 2>&1 || true
+rm -f /Library/PreferenceLoader/Preferences/icon.png >/dev/null 2>&1 || true
 # 按用户要求：卸载时不自动注销，也不重启 kbd / SpringBoard。
 echo "低调键盘已卸载。需要彻底清除内存中的旧代码时，请手动注销一次。"
 exit 0
