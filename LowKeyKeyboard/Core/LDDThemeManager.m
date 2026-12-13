@@ -181,6 +181,11 @@ static void LDDPreferencesSet(NSString *key, id value) {
     CFPreferencesSetAppValue(k, (__bridge CFPropertyListRef)value, app);
     CFPreferencesSetValue(k, (__bridge CFPropertyListRef)value, app, kCFPreferencesAnyUser, kCFPreferencesAnyHost);
     CFPreferencesAppSynchronize(app);
+
+    // 关键：同一进程内写完立刻让缓存失效。
+    // 设置面板自己写 selectedSkin 后马上 reloadUI 读 currentTheme，
+    // 如果不清缓存就会读回旧值，表现就是「点皮肤没反应、勾选不动」。
+    LDDInvalidatePrefsCache();
 }
 
 static void LDDPostDarwinNotification(NSString *name) {
@@ -410,89 +415,10 @@ static NSString *LDDMatchImage(NSArray<NSString *> *files, NSArray<NSString *> *
     [self writeTemplateSkinIfNeeded];
 }
 
-/// 首次运行时在 Skins 目录里放一份可直接改的模板皮肤 + 说明。
-/// 用户照着改字段、换图片即可做出自己的皮肤，不用去翻文档。
+/// 1.0.25 起不再自动生成「模板皮肤」：皮肤列表只保留内置的「原生」，
+/// 需要模板时从面板的「导出皮肤格式」按钮生成。
 - (void)writeTemplateSkinIfNeeded {
-    NSFileManager *fm = [NSFileManager defaultManager];
-    NSString *dir  = [self.skinsDirectory stringByAppendingPathComponent:@"模板皮肤"];
-    NSString *json = [dir stringByAppendingPathComponent:@"skin.json"];
-    if ([fm fileExistsAtPath:json]) return;
-
-    [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:NULL];
-    [fm createDirectoryAtPath:[dir stringByAppendingPathComponent:@"assets"]
-  withIntermediateDirectories:YES attributes:nil error:NULL];
-
-    NSString *manifest =
-    @"{\n"
-    @"  \"id\": \"template\",\n"
-    @"  \"name\": \"模板皮肤（可复制修改）\",\n"
-    @"  \"author\": \"你自己\",\n"
-    @"  \"version\": \"1.0\",\n"
-    @"  \"appearance\": \"light\",\n"
-    @"  \"keyboard\": {\n"
-    @"    \"background\": \"#D1D5DB\",\n"
-    @"    \"backgroundImage\": \"keyboard.png\",\n"
-    @"    \"blur\": 0\n"
-    @"  },\n"
-    @"  \"key\": {\n"
-    @"    \"background\": \"#FFFFFF\",\n"
-    @"    \"pressed\": \"#E5E7EB\",\n"
-    @"    \"text\": \"#111111\",\n"
-    @"    \"secondaryText\": \"#6B7280\",\n"
-    @"    \"border\": \"#00000000\",\n"
-    @"    \"shadow\": \"#00000022\",\n"
-    @"    \"cornerRadius\": 6,\n"
-    @"    \"borderWidth\": 0.5,\n"
-    @"    \"backgroundImage\": \"key.png\"\n"
-    @"  },\n"
-    @"  \"specialKey\": {\n"
-    @"    \"background\": \"#E5E7EB\",\n"
-    @"    \"text\": \"#111111\",\n"
-    @"    \"cornerRadius\": 6\n"
-    @"  },\n"
-    @"  \"returnKey\": {\n"
-    @"    \"background\": \"#2563EB\",\n"
-    @"    \"text\": \"#FFFFFF\",\n"
-    @"    \"cornerRadius\": 6\n"
-    @"  },\n"
-    @"  \"font\": { \"name\": \"PingFangSC-Regular\", \"size\": 0 },\n"
-    @"  \"metrics\": { \"keyGap\": 6, \"rowGap\": 11, \"inset\": 3 }\n"
-    @"}\n";
-
-    NSString *readme =
-    @"低调键盘 · 皮肤格式说明\n"
-    @"========================\n\n"
-    @"目录结构：\n"
-    @"  Skins/<皮肤文件夹>/skin.json        必需，清单文件\n"
-    @"  Skins/<皮肤文件夹>/keyboard.png     可选，键盘背景图\n"
-    @"  Skins/<皮肤文件夹>/key.png          可选，单个按键背景图\n"
-    @"  Skins/<皮肤文件夹>/assets/          可选，图片也可以放这里\n\n"
-    @"命名规则：\n"
-    @"  1. skin.json 必须是这个名字；同时兼容 theme.json / manifest.json / config.json。\n"
-    @"  2. 图片文件名任意，但要和 skin.json 里 backgroundImage 的值完全一致（区分大小写）。\n"
-    @"  3. 相对路径按皮肤文件夹解析；写绝对路径也支持（如 /var/mobile/xxx.png）。\n"
-    @"  4. 支持 png / jpg / jpeg，推荐 3x 图，按键图建议 120x120 像素左右。\n"
-    @"  5. 文件夹名可以用中文，但建议用英文，避免某些解压工具乱码。\n\n"
-    @"字段说明（都可省略，省略即用默认值）：\n"
-    @"  id / name / author / version    皮肤标识与显示名\n"
-    @"  appearance                      light 或 dark\n"
-    @"  keyboard.background             键盘底色 #RRGGBB 或 #RRGGBBAA\n"
-    @"  keyboard.backgroundImage        键盘背景图文件名\n"
-    @"  keyboard.blur                   背景模糊半径，0 为不模糊\n"
-    @"  key / specialKey / returnKey    普通键 / 功能键 / 回车键\n"
-    @"    background / pressed          常态 / 按下时的底色\n"
-    @"    text / secondaryText          主文字 / 次要文字颜色\n"
-    @"    border / shadow               描边 / 阴影颜色（含 alpha）\n"
-    @"    cornerRadius / borderWidth    圆角半径 / 描边宽度\n"
-    @"    backgroundImage               按键背景图文件名\n"
-    @"  font.name / font.size           字体名 / 字号（0 表示跟随系统）\n"
-    @"  metrics.keyGap / rowGap / inset 按键间距 / 行间距 / 两侧留白\n\n"
-    @"做完后在设置里选「最近导入的皮肤」即可套用。\n";
-
-    [manifest writeToFile:json atomically:YES encoding:NSUTF8StringEncoding error:NULL];
-    [readme writeToFile:[dir stringByAppendingPathComponent:@"说明.txt"]
-             atomically:YES encoding:NSUTF8StringEncoding error:NULL];
-    LDDDiagLog(@"[skin] template written to %@", dir);
+    return;
 }
 
 - (void)reloadThemes {
@@ -501,6 +427,12 @@ static NSString *LDDMatchImage(NSArray<NSString *> *files, NSArray<NSString *> *
 
     NSFileManager *fm = [NSFileManager defaultManager];
     NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    // 两套根目录（/var/mobile 与 /var/jb/var/mobile）互为镜像，同一套皮肤会
+    // 以不同绝对路径出现两次，列表里就是两条同名同图。按 identifier 去重。
+    NSMutableSet<NSString *> *seenIDs = [NSMutableSet set];
+    for (LDDTheme *t in list) {
+        if (t.identifier.length) [seenIDs addObject:t.identifier];
+    }
     for (NSString *skinsDir in [self readableSkinsDirectories]) {
         NSArray<NSString *> *dirs = [fm contentsOfDirectoryAtPath:skinsDir error:NULL];
         for (NSString *dir in dirs) {
@@ -510,7 +442,10 @@ static NSString *LDDMatchImage(NSArray<NSString *> *files, NSArray<NSString *> *
             if ([seen containsObject:full]) continue;
             [seen addObject:full];
             LDDTheme *theme = [LDDTheme themeAtPath:full];
-            if (theme) [list addObject:theme];
+            if (!theme) continue;
+            if (theme.identifier.length && [seenIDs containsObject:theme.identifier]) continue;
+            if (theme.identifier.length) [seenIDs addObject:theme.identifier];
+            [list addObject:theme];
         }
     }
 

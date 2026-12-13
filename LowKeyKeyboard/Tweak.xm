@@ -1604,7 +1604,7 @@ static NSString *LDDPrefsDirectory(void) {
         // 注意：不能在启动时因"键盘类尚未加载"而早退，否则 Darwin 通知
         // 无法注册，导致换肤必须注销才生效。通知注册与类是否加载无关。
         [LDDThemeManager shared];
-        LDDDiagLog(@"[ctor] manager ready, enabled=%d theme=%@ build=1.0.24",
+        LDDDiagLog(@"[ctor] manager ready, enabled=%d theme=%@ build=1.0.25",
                    [LDDThemeManager shared].enabled, [LDDThemeManager shared].currentTheme.name ?: @"nil");
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
                                         NULL, LDDPreferencesChanged,

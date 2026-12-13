@@ -63,6 +63,22 @@ if [ ! -d /var/jb/Library/PreferenceBundles/LowKeyKeyboardPrefs.bundle ] \
     cp -a /Library/PreferenceBundles/LowKeyKeyboardPrefs.bundle /var/jb/Library/PreferenceBundles/ >/dev/null 2>&1
 fi
 
+# 1.0.25：皮肤列表只保留内置「原生」。
+# 旧版自动生成的「模板皮肤」和之前导入的皮肤，统一移到同级的
+# Skins_backup_1.0.25 目录（只移动、不删除），需要时手动搬回 Skins 即可。
+# 只在从 1.0.24 及更早版本升级时执行一次，后续升级不再动用户皮肤。
+# dpkg 调用约定：postinst configure <旧版本号>，所以旧版本在 $2，不是 $1。
+_oldver="${2:-}"
+if [ -z "$_oldver" ] || dpkg --compare-versions "$_oldver" lt 1.0.25 2>/dev/null; then
+    for _root in /var/mobile/Library/LowKeyKeyboard /var/jb/var/mobile/Library/LowKeyKeyboard; do
+        [ -d "$_root/Skins" ] || continue
+        [ -n "$(ls -A "$_root/Skins" 2>/dev/null)" ] || continue
+        _bk="$_root/Skins_backup_1.0.25"
+        mkdir -p "$_bk" >/dev/null 2>&1
+        mv "$_root/Skins"/* "$_bk"/ >/dev/null 2>&1
+    done
+fi
+
 # 只重启相关进程：kbd 让新注入立即生效，Preferences 让设置重新扫描入口。
 # killall Preferences 不是注销，只是重启设置 App。
 killall -9 kbd >/dev/null 2>&1

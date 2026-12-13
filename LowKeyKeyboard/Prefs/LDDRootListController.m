@@ -477,7 +477,7 @@
         @"keys：逐键贴图，键名 -> 图片。命名与微信输入法一致：q@3x.png / 1@3x.png / 空格@3x.png / 删@3x.png / 换行@3x.png / 大小写@3x.png\n"
         @"font：name · size（0 表示跟随系统）\n"
         @"metrics：keyGap · rowGap · inset\n\n"
-        @"颜色写 #RRGGBB 或 #RRGGBBAA，省略的字段自动继承默认值。首次运行会在 Skins 下生成「模板皮肤」文件夹，可直接照着改。";
+        @"颜色写 #RRGGBB 或 #RRGGBBAA，省略的字段自动继承默认值。想照着改，点上方「抓取皮肤格式」导出模板。";
 
     NSMutableParagraphStyle *fmtStyle = [[NSMutableParagraphStyle alloc] init];
     fmtStyle.lineSpacing = 3.5;
