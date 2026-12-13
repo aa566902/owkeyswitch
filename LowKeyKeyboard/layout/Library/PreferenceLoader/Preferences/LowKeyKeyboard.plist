@@ -18,7 +18,7 @@
 		<key>cell</key>
 		<string>PSLinkCell</string>
 		<key>label</key>
-		<string>0 低调键盘 1.0.14</string>
+		<string>0 低调键盘 1.0.15</string>
 		<key>icon</key>
 		<string>icon.png</string>
 	</dict>
@@ -61,6 +61,7 @@
 				<string>lowkey.midnight</string>
 				<string>lowkey.sakura</string>
 				<string>lowkey.cyber</string>
+				<string>template</string>
 				<string>imported-latest</string>
 			</array>
 			<key>titles</key>
@@ -69,6 +70,7 @@
 				<string>暗夜</string>
 				<string>樱</string>
 				<string>赛博</string>
+				<string>模板皮肤（可复制）</string>
 				<string>最近导入的皮肤</string>
 			</array>
 		</dict>
@@ -76,9 +78,17 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
+			<string>皮肤格式</string>
+			<key>footerText</key>
+			<string>skin.json 字段：id、name、author、version、appearance(light/dark)；keyboard{background, backgroundImage, blur}；key / specialKey / returnKey{background, pressed, text, secondaryText, border, shadow, cornerRadius, borderWidth, backgroundImage}；font{name, size}；metrics{keyGap, rowGap, inset}。颜色写法 #RRGGBB 或 #RRGGBBAA。省略的字段自动继承默认值。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
 			<string>关于</string>
 			<key>footerText</key>
-			<string>内置 4 套皮肤可直接选用。导入的皮肤包放在 /var/mobile/Library/LowKeyKeyboard/Skins/ 下（每个皮肤一个文件夹，内含 theme.json 与图片），再在上面选择「最近导入的皮肤」即可套用。</string>
+			<string>内置 4 套皮肤可直接选用。自制皮肤放在 /var/mobile/Library/LowKeyKeyboard/Skins/ 下，一个皮肤一个文件夹，清单文件必须叫 skin.json（也兼容 theme.json / manifest.json / config.json）。首次运行会自动生成「模板皮肤」文件夹，里面带 skin.json 和说明.txt，照着改即可。图片文件名任意，但必须与 skin.json 里 backgroundImage 的值完全一致，可放皮肤根目录或 assets/ 子目录，支持 png/jpg，建议用 3x 图。改完在上面选「最近导入的皮肤」套用。</string>
 		</dict>
 	</array>
 </dict>

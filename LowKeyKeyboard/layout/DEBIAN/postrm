@@ -1,0 +1,15 @@
+#!/bin/sh
+# 低调键盘卸载脚本
+# 按用户要求：不自动注销、不重启 SpringBoard / kbd，只删文件。
+set +e
+
+for d in /var/jb/Library/PreferenceLoader/Preferences /Library/PreferenceLoader/Preferences; do
+    [ -d "$d" ] || continue
+    rm -f "$d/LowKeyKeyboard.plist" "$d/icon.png" >/dev/null 2>&1
+done
+
+rm -rf /var/jb/Library/PreferenceBundles/LowKeyKeyboardPrefs.bundle >/dev/null 2>&1
+rm -rf /Library/PreferenceBundles/LowKeyKeyboardPrefs.bundle >/dev/null 2>&1
+
+echo "低调键盘已卸载。需要彻底清除内存中的旧代码时，请手动注销一次。"
+exit 0

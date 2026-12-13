@@ -1,0 +1,66 @@
+#!/bin/sh
+# 低调键盘安装后脚本
+# 目标：
+#   1) 清掉 1.0.8 及更早版本的 PreferenceBundle 残留（会导致设置里出现打不开的旧入口）
+#   2) 清掉 1.0.9 的「低调键盘.plist + Root.plist」旧布局（面板会读到空 plist）
+#   3) 把入口 plist 同时放到 /var/jb/Library 与 /Library 两个 Preferences 目录，
+#      哪边被 PreferenceLoader 扫到都能显示
+#   4) 只重启 kbd 与 Preferences，不注销、不碰 SpringBoard（按用户要求）
+set +e
+
+for d in /var/jb/Library/PreferenceLoader/Preferences /Library/PreferenceLoader/Preferences; do
+    [ -d "$d" ] || continue
+    rm -f "$d/低调键盘.plist" "$d/Root.plist" >/dev/null 2>&1
+done
+
+rm -rf /var/jb/Library/PreferenceBundles/LowKeyKeyboardPrefs.bundle >/dev/null 2>&1
+rm -rf /Library/PreferenceBundles/LowKeyKeyboardPrefs.bundle >/dev/null 2>&1
+
+ENTRY=""
+for f in /var/jb/Library/PreferenceLoader/Preferences/LowKeyKeyboard.plist \
+         /Library/PreferenceLoader/Preferences/LowKeyKeyboard.plist; do
+    if [ -f "$f" ]; then ENTRY="$f"; break; fi
+done
+
+if [ -n "$ENTRY" ]; then
+    SRC_DIR=$(dirname "$ENTRY")
+    for d in /var/jb/Library/PreferenceLoader/Preferences /Library/PreferenceLoader/Preferences; do
+        [ -d "$d" ] || continue
+        if [ "$SRC_DIR" != "$d" ]; then
+            cp -f "$ENTRY" "$d/" >/dev/null 2>&1
+            cp -f "$SRC_DIR/icon.png" "$d/" >/dev/null 2>&1
+        fi
+        chmod 0644 "$d/LowKeyKeyboard.plist" >/dev/null 2>&1
+    done
+fi
+
+# 只重启相关进程：kbd 让新注入立即生效，Preferences 让设置重新扫描入口。
+# killall Preferences 不是注销，只是重启设置 App。
+killall -9 kbd >/dev/null 2>&1
+killall -9 Preferences >/dev/null 2>&1
+
+# 留一份现场，排查「设置里看不到」时直接看这个文件
+mkdir -p /var/mobile/Library/Logs >/dev/null 2>&1
+{
+    echo "======== lowkey keyboard install $(date) ========"
+    echo "[pkg] $(dpkg-query -W -f='${Version} ${Architecture}' com.lowkey.keyboard 2>&1)"
+    echo "[os] $(uname -a)"
+    echo "[var/jb] $(ls -d /var/jb 2>/dev/null || echo MISSING)"
+    echo "[prefs rootless]"
+    ls -la /var/jb/Library/PreferenceLoader/Preferences 2>&1
+    echo "[prefs rootful]"
+    ls -la /Library/PreferenceLoader/Preferences 2>&1
+    echo "[entry md5]"
+    md5sum /var/jb/Library/PreferenceLoader/Preferences/LowKeyKeyboard.plist \
+            /Library/PreferenceLoader/Preferences/LowKeyKeyboard.plist 2>&1
+    echo "[tweak]"
+    ls -la /var/jb/usr/lib/TweakInject 2>&1
+    echo "[packages]"
+    dpkg -l 2>/dev/null | grep -i -E "preferenceloader|ellekit|substrate|lowkey"
+} >> /var/mobile/Library/Logs/lowkey_install.log 2>&1
+
+echo ""
+echo "低调键盘已安装。请手动注销（Respring）一次，"
+echo "然后打开「设置」，入口在「通用」下方：0 低调键盘。"
+echo ""
+exit 0

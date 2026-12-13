@@ -103,24 +103,52 @@ else
   echo "rootful 路径正确: 根目录（无 /var/jb 前缀）"
 fi
 
-echo "====== 校验 arm64e 带 PAC 签名 (versioned ABI) ======"
-# 从打包前的 .dylib / bundle 中取 arm64e 切片，检查 cpusubtype
-# Mach-O header 第 8 字节起 4 字节 = cpusubtype，小端应为 02 00 00 80
+echo "====== 校验 arm64e: chained fixups + PTR_ARM64E ======"
+# 核心指标：arm64e 进程（设置 / Preferences）在 iOS 15+ 只接受
+# LC_DYLD_CHAINED_FIXUPS，且每个段的 pointer_format 必须是 6/7（PTR_ARM64E）。
+# LLVM 的 ld64.lld 只会写 PTR_64(2)，所以必须用 Xcode 的 Apple ld64 构建。
 shopt -s nullglob
-binaries=(.theos/obj*/LowKeyKeyboard.dylib .theos/obj*/LowKeyKeyboardPrefs.bundle/LowKeyKeyboardPrefs)
+binaries=(.theos/obj*/LowKeyKeyboard.dylib)
 if [[ ${#binaries[@]} -eq 0 ]]; then
-  echo "提示：未在 .theos/obj* 找到中间产物，跳过 cpusubtype 校验（打包已成功）。"
+  echo "提示：未找到 .theos/obj* 中间产物，跳过校验（打包已成功）。"
 else
   for fat in "${binaries[@]}"; do
     command -v lipo >/dev/null 2>&1 || continue
     if lipo -info "$fat" 2>/dev/null | grep -q arm64e; then
       thin="$(mktemp)"; lipo -thin arm64e "$fat" -output "$thin"
       subtype="$(od -An -t x1 -j 8 -N 4 "$thin" | tr -d '[:space:]')"
-      rm -f "$thin"
       echo "$(basename "$fat") arm64e cpusubtype = $subtype"
       if [[ "$subtype" != "02000080" ]]; then
-        echo "警告：arm64e 可能未带 PAC 签名（期望 02000080，实际 $subtype）。" >&2
+        echo "错误：arm64e cpusubtype 不是 0x80000002（实际 $subtype）。" >&2
+        rm -f "$thin"; exit 1
       fi
+      python3 - "$thin" <<'PYCHECK'
+import struct, sys
+d = open(sys.argv[1], 'rb').read()
+ncmds = struct.unpack_from('<I', d, 16)[0]
+off, lc = 32, None
+for _ in range(ncmds):
+    cmd, sz = struct.unpack_from('<II', d, off)
+    if cmd == 0x80000033:
+        lc = off
+    off += sz
+if lc is None:
+    sys.exit('错误：arm64e 切片没有 LC_DYLD_CHAINED_FIXUPS')
+dataoff = struct.unpack_from('<I', d, lc + 8)[0]
+so = struct.unpack_from('<I', d, dataoff + 4)[0]
+sii = dataoff + so
+count = struct.unpack_from('<I', d, sii)[0]
+fmts = set()
+for i in range(count):
+    o = struct.unpack_from('<I', d, sii + 4 + 4 * i)[0]
+    if o == 0:
+        continue
+    fmts.add(struct.unpack_from('<H', d, sii + o + 6)[0])
+print('  arm64e pointer_format =', sorted(fmts))
+if not fmts or not fmts <= {6, 7}:
+    sys.exit('错误：pointer_format 必须是 6/7（PTR_ARM64E），实际 %s' % sorted(fmts))
+PYCHECK
+      rm -f "$thin"
     fi
   done
 fi
