@@ -429,6 +429,23 @@ static NSString *LDDMatchImage(NSArray<NSString *> *files, NSArray<NSString *> *
     if (![selected isKindOfClass:[NSString class]] || selected.length == 0) {
         return self.themes.firstObject;
     }
+
+    // 设置页没有代码，无法枚举已导入的皮肤，因此提供一个虚拟选项：
+    // selectedSkin == "imported-latest" 时自动取 Skins 目录里最后修改的那个皮肤。
+    if ([selected isEqualToString:@"imported-latest"]) {
+        LDDTheme *latest = nil;
+        NSTimeInterval latestTime = 0;
+        for (LDDTheme *theme in self.themes) {
+            if (![theme.identifier hasPrefix:@"imported-"]) continue;
+            NSDictionary *attrs = theme.path.length
+                ? [[NSFileManager defaultManager] attributesOfItemAtPath:theme.path error:NULL]
+                : nil;
+            NSTimeInterval t = [attrs[NSFileModificationDate] timeIntervalSince1970];
+            if (!latest || t > latestTime) { latest = theme; latestTime = t; }
+        }
+        return latest ?: self.themes.firstObject;
+    }
+
     for (LDDTheme *theme in self.themes) {
         if ([theme.identifier isEqualToString:selected]) return theme;
     }

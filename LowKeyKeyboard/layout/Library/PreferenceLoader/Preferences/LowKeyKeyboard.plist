@@ -6,12 +6,14 @@
 	<dict>
 		<key>cell</key>
 		<string>PSLinkCell</string>
-		<key>detail</key>
-		<string>LDDRootListController</string>
 		<key>label</key>
 		<string>低调键盘</string>
 		<key>icon</key>
 		<string>icon.png</string>
+		<key>bundle</key>
+		<string>LowKeyKeyboardPrefs</string>
+		<key>detail</key>
+		<string>LDDSimplePrefsController</string>
 		<key>isController</key>
 		<true/>
 	</dict>

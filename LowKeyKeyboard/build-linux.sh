@@ -47,7 +47,7 @@ build_arch () {
   local objdir="$OUT/obj-$arch"
   mkdir -p "$objdir"
 
-  for f in Core/LDDTheme.m Core/LDDThemeManager.m Core/LDDZipArchive.m Prefs/LDDRootListController.m; do
+  for f in Core/LDDTheme.m Core/LDDThemeManager.m Core/LDDZipArchive.m; do
     clang -target "$arch-apple-ios16.0" -isysroot "$SDK" -fobjc-arc -fblocks \
           -I. -ICore -I/tmp/lkinc -O2 -c "$f" -o "$objdir/$(basename "$f" .m).o"
   done
@@ -58,15 +58,28 @@ build_arch () {
   # 所以链接一律按 arm64 做，arm64e 的切片在下面用 patch_cpusubtype 改回来。
   local linkarch=arm64
 
-  # 2) 链接 dylib（设置面板控制器也编进来，见下方说明）
+  # 2) 链接 dylib（只含键盘渲染与主题逻辑，不含设置界面）
   "$LD" -arch "$linkarch" -platform_version ios 16.0 16.0 -dylib -o "$OUT/LowKeyKeyboard-$arch.dylib" \
         "$objdir"/*.o -syslibroot "$SDK" -F "$SDK/System/Library/Frameworks" -L "$SDK/usr/lib" \
         -framework UIKit -framework Foundation -framework CoreGraphics -framework QuartzCore \
-        -framework UniformTypeIdentifiers -lz \
-        -undefined dynamic_lookup -install_name /usr/lib/TweakInject/LowKeyKeyboard.dylib
+        -lz -undefined dynamic_lookup -install_name /usr/lib/TweakInject/LowKeyKeyboard.dylib
 
   if [ "$arch" = "arm64e" ]; then
     patch_cpusubtype "$OUT/LowKeyKeyboard-$arch.dylib"
+  fi
+
+  # 3) 设置面板 bundle（极简 PSListController 子类）
+  local pobj="$OUT/prefs-$arch"
+  mkdir -p "$pobj"
+  clang -target "$arch-apple-ios16.0" -isysroot "$SDK" -fobjc-arc -fblocks \
+        -I. -ICore -I/tmp/lkinc -I/opt/build/theos/vendor/include -O2 -c Prefs/LDDSimplePrefsController.m \
+        -o "$pobj/LDDSimplePrefsController.o"
+  "$LD" -arch "$linkarch" -platform_version ios 16.0 16.0 -bundle \
+        -o "$OUT/LowKeyKeyboardPrefs-$arch" "$pobj"/*.o \
+        -syslibroot "$SDK" -F "$SDK/System/Library/Frameworks" -L "$SDK/usr/lib" \
+        -framework UIKit -framework Foundation -undefined dynamic_lookup
+  if [ "$arch" = "arm64e" ]; then
+    patch_cpusubtype "$OUT/LowKeyKeyboardPrefs-$arch"
   fi
 }
 
@@ -74,12 +87,15 @@ for arch in $ARCHS; do
   build_arch "$arch"
 done
 
-# 4) 合并为 fat binary
+# 4) 合并为 fat binary（dylib 与设置面板都必须双架构）
 "$LIPO" -create -output "$OUT/LowKeyKeyboard.dylib" \
         "$OUT"/LowKeyKeyboard-arm64.dylib "$OUT"/LowKeyKeyboard-arm64e.dylib
+"$LIPO" -create -output "$OUT/LowKeyKeyboardPrefs" \
+        "$OUT"/LowKeyKeyboardPrefs-arm64 "$OUT"/LowKeyKeyboardPrefs-arm64e
 
-# 5) 签名
+# 5) 签名（必须在 lipo 之后：签名覆盖 Mach-O 头，先签后合会失效）
 "$LDID" -S "$OUT/LowKeyKeyboard.dylib"
+"$LDID" -S "$OUT/LowKeyKeyboardPrefs"
 
 # 6) 打包
 VERSION=$(sed -n 's/^Version: //p' control)
@@ -87,23 +103,37 @@ build_pkg () {
   local scheme=$1 prefix=$2 arch=$3 out=$4
   local root="$OUT/pkg/$scheme"
   rm -rf "$root"
-  mkdir -p "$root$prefix/usr/lib/TweakInject" \
-           "$root$prefix/Library/PreferenceLoader/Preferences" \
-           "$root/DEBIAN"
-  cp "$OUT/LowKeyKeyboard.dylib" "$root$prefix/usr/lib/TweakInject/"
-  cp LowKeyKeyboard.plist "$root$prefix/usr/lib/TweakInject/"
-  # 设置面板控制器 LDDRootListController 已编进主 dylib，由 ElleKit 注入 Preferences
-  # 进程后直接注册，PreferenceLoader 只按 detail 找类、不再 dlopen bundle。
-  # 这样可以彻底避开 "incompatible architecture (have 'arm64', need 'arm64e')"。
+  mkdir -p "$root$prefix/Library/PreferenceLoader/Preferences" "$root/DEBIAN"
+
+  # rootless(ElleKit) 只扫 /usr/lib/TweakInject；rootful 下 Substrate/libhooker 扫
+  # /Library/MobileSubstrate/DynamicLibraries，ElleKit rootful 扫 /usr/lib/TweakInject，
+  # 因此有根版两个位置都放，避免"装了不生效"。
+  local tweakdirs="$prefix/usr/lib/TweakInject"
+  if [ "$scheme" = "rootful" ]; then
+    tweakdirs="/Library/MobileSubstrate/DynamicLibraries $prefix/usr/lib/TweakInject"
+  fi
+  for td in $tweakdirs; do
+    mkdir -p "$root$td"
+    cp "$OUT/LowKeyKeyboard.dylib" "$root$td/"
+    cp LowKeyKeyboard.plist "$root$td/"
+    chmod 0644 "$root$td/LowKeyKeyboard.dylib" "$root$td/LowKeyKeyboard.plist"
+  done
   cp layout/Library/PreferenceLoader/Preferences/LowKeyKeyboard.plist "$root$prefix/Library/PreferenceLoader/Preferences/"
   cp layout/Library/PreferenceLoader/Preferences/icon.png "$root$prefix/Library/PreferenceLoader/Preferences/"
+
+  # 设置面板：极简控制器 + Root.plist。
+  # 二进制为 arm64 + arm64e 双架构，签名在 lipo 之后完成，
+  # 因此 Preferences(arm64e) dlopen 时不会再报 incompatible architecture。
+  local pfb="$root$prefix/Library/PreferenceBundles/LowKeyKeyboardPrefs.bundle"
+  mkdir -p "$pfb"
+  cp "$OUT/LowKeyKeyboardPrefs" "$pfb/LowKeyKeyboardPrefs"
+  cp Prefs/Resources/Info.plist "$pfb/Info.plist"
+  cp Prefs/Resources/Root.plist "$pfb/Root.plist"
+  cp Prefs/Resources/icon.png "$pfb/icon.png"
   # 关键：iOS 16 的键盘进程 kbd 是常驻的，安装后必须重启它，新注入才会生效。
-  # 同时清掉旧版残留的 PreferenceBundle（新版设置面板改由 dylib 注入提供），
-  # 最后主动注销一次 SpringBoard，避免用户装完看不到任何变化。
+  # 同时重启 Preferences 让新的设置面板 plist 立即被读取，再注销一次让注入全部落地。
   cat > "$root/DEBIAN/postinst" <<'SH'
 #!/bin/sh
-rm -rf /var/jb/Library/PreferenceBundles/LowKeyKeyboardPrefs.bundle >/dev/null 2>&1 || true
-rm -rf /Library/PreferenceBundles/LowKeyKeyboardPrefs.bundle >/dev/null 2>&1 || true
 killall -9 kbd >/dev/null 2>&1 || true
 killall -9 Preferences >/dev/null 2>&1 || true
 if [ -x /var/jb/usr/bin/sbreload ]; then
@@ -135,7 +165,7 @@ for l in lines:
         out.append('Installed-Size: %d' % (total // 1024 + 1))
 open(dst, 'w', encoding='utf-8').write('\n'.join(out) + '\n')
 PY
-  chmod 0644 "$root$prefix/usr/lib/TweakInject/LowKeyKeyboard.dylib"
+  chmod 0755 "$root$prefix/Library/PreferenceBundles/LowKeyKeyboardPrefs.bundle/LowKeyKeyboardPrefs"
   dpkg-deb -b --root-owner-group -Zgzip "$root" "$out" >/dev/null
   echo "built: $out"
 }

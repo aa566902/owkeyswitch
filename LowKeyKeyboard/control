@@ -1,7 +1,7 @@
 Package: com.lowkey.keyboard
 Name: 低调键盘
-Version: 1.0.7
-Description: iOS 16.0-17.x 原生键盘皮肤替换。内置多套皮肤，支持导入 ZIP 素材，兼容微信输入法 / 百度输入法皮肤包。仅重绘外观，不读取输入内容。1.0.7 设置面板改为编进主 dylib、由注入的控制器直接提供，不再 dlopen PreferenceBundle，彻底避开 "incompatible architecture (have arm64, need arm64e)"；安装脚本会清理旧版残留 bundle 并自动注销一次，装完即生效。1.0.6 修复"选皮肤后键盘整块消失"：去掉 layoutSubviews 中反复 addSubview/bringSubviewToFront 造成的布局递归（kbd 卡死根因），改用 zPosition 分层 + 重入锁 + 版本短路，键帽识别收紧为 UIKBKeyView 前缀 + 尺寸双重校验，缺背景/缺字符时保留系统原生。1.0.5：补齐 kbd 进程注入。1.0.4：修正 dylib 安装路径与 Filter。
+Version: 1.0.8
+Description: iOS 16.0-17.x 原生键盘皮肤替换。内置 4 套皮肤，支持导入皮肤素材。仅重绘外观，不读取输入内容。1.0.8 修复"设置里找不到低调键盘"：恢复 PreferenceBundle 入口，设置面板改用极简 PSListController 子类，二进制为 arm64 + arm64e 双架构且在 lipo 合并后重新签名，解决 Preferences(arm64e) dlopen 报 incompatible architecture 的问题；面板含启用开关、皮肤选择（4 套内置 + 最近导入的皮肤），写入后发 Darwin 通知立即生效。1.0.7：入口改由注入 dylib 提供（已废弃，会导致入口消失）。1.0.6：修复选皮肤后键盘消失（layoutSubviews 布局递归卡死 kbd）。1.0.5：补齐 kbd 进程注入。1.0.4：修正 dylib 安装路径与 Filter。
 Depiction: iOS 16.0–17.x 原生键盘皮肤，卡片式设置面板，实时预览，支持 ZIP 皮肤导入。
 Maintainer: 低调
 Author: 低调
