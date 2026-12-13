@@ -19,6 +19,10 @@
 - (void)setRootController:(id)controller;
 - (void)setParentController:(id)controller;
 - (void)setSpecifier:(id)specifier;
+// PSDetailController 非正式协议：点击设置项时系统会调用这些方法实例化面板
+- (instancetype)initForContentSize:(CGSize)size;
+- (void)viewWillBecomeVisible:(id)specifier;
+- (void)handleURL:(id)url;
 @end
 
 #pragma mark - 皮肤行
@@ -116,7 +120,9 @@
 
 #pragma mark - 设置控制器
 
-@interface LDDRootListController : PSListController <UIDocumentPickerDelegate, UINavigationControllerDelegate>
+@interface LDDRootListController : PSListController <UIDocumentPickerDelegate, UINavigationControllerDelegate> {
+    NSArray *_l_specifiers;
+}
 @property (nonatomic, strong) UIScrollView *scrollView;
 @property (nonatomic, strong) UISwitch *masterSwitch;
 @property (nonatomic, strong) UILabel *statusLabel;
@@ -126,8 +132,13 @@
 
 @implementation LDDRootListController
 
+// 纯代码面板不使用 specifier 驱动，但 PSListController 内部依赖 specifiers 返回值
+// 必须是稳定持有的数组（不能是每次新建的字面量），否则系统构建 metadata 时异常。
 - (id)specifiers {
-    return @[];
+    if (!_l_specifiers) {
+        _l_specifiers = @[];
+    }
+    return _l_specifiers;
 }
 
 - (void)viewDidLoad {

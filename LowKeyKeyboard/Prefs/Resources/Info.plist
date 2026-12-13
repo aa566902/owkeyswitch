@@ -16,6 +16,8 @@
 	<string>LowKeyKeyboardPrefs</string>
 	<key>CFBundlePackageType</key>
 	<string>BNDL</string>
+	<key>NSPrincipalClass</key>
+	<string>LDDRootListController</string>
 	<key>CFBundleShortVersionString</key>
 	<string>1.0.0</string>
 	<key>CFBundleVersion</key>
