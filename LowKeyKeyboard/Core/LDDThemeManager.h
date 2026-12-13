@@ -79,6 +79,8 @@ void LDDInvalidatePrefsCache(void);
                                  keyboardSize:(CGSize)keyboardSize
                                      appearance:(NSString *)appearance
                                           scale:(CGFloat)scale
+                                      planeName:(nullable NSString *)planeName
+                                   keyboardKind:(nullable NSString *)kind
                                           error:(NSError **)error;
 
 /// 最近一次抓取的记录（time / count / zip / directory / error），没有则返回 nil

@@ -422,7 +422,7 @@
     captureIcon.contentMode = UIViewContentModeScaleAspectFit;
     [captureButton addSubview:captureIcon];
 
-    UILabel *captureTitle = [self labelWithText:@"抓取系统按键（逐键）"
+    UILabel *captureTitle = [self labelWithText:@"抓取系统按键（全键盘 / 九宫格）"
                                           font:[UIFont systemFontOfSize:15.5 weight:UIFontWeightSemibold]
                                          color:[UIColor labelColor]];
     captureTitle.translatesAutoresizingMaskIntoConstraints = NO;
@@ -725,8 +725,24 @@
     NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
     fmt.dateFormat = @"MM-dd HH:mm";
     NSString *when = t > 0 ? [fmt stringFromDate:[NSDate dateWithTimeIntervalSince1970:t]] : @"";
-    return [NSString stringWithFormat:@"最近：%@ 个按键 · %@，点按可分享或重抓",
-            info[@"count"] ?: @"0", when];
+
+    // 把 planes 里的 kind 翻成人话：全键盘 / 九宫格 / 数字 / 符号 / 表情
+    NSArray *planes = [info[@"planes"] isKindOfClass:[NSArray class]] ? info[@"planes"] : nil;
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    for (id k in planes) {
+        if (![k isKindOfClass:[NSString class]]) continue;
+        NSString *label = k;
+        if ([k isEqualToString:@"qwerty"]) label = @"全键盘";
+        else if ([k isEqualToString:@"nine"]) label = @"九宫格";
+        else if ([k isEqualToString:@"numbers"]) label = @"数字";
+        else if ([k isEqualToString:@"symbols"]) label = @"符号";
+        else if ([k isEqualToString:@"emoji"]) label = @"表情";
+        if (![names containsObject:label]) [names addObject:label];
+    }
+    NSString *planeText = names.count ? [names componentsJoinedByString:@" + "] : @"全键盘";
+    NSInteger total = [info[@"total"] respondsToSelector:@selector(integerValue)] ? [info[@"total"] integerValue] : 1;
+    return [NSString stringWithFormat:@"已抓 %@（%ld 个平面）· 共 %@ 键 · %@，切到别的键盘再点一次可补齐",
+            planeText, (long)MAX(total, 1), info[@"count"] ?: @"0", when];
 }
 
 - (void)captureSystemKeysTapped {
@@ -740,13 +756,13 @@
         return;
     }
     UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"系统按键抓取"
-                                                                  message:@"最近一次抓取已经生成，可以直接分享；也可以重新抓一次。"
+                                                                  message:@"可以反复抓：全键盘、九宫格、数字页各抓一次，会自动合并到同一套「系统键盘（原生）」。"
                                                            preferredStyle:UIAlertControllerStyleActionSheet];
-    [sheet addAction:[UIAlertAction actionWithTitle:@"分享最近一次" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        [self shareCaptureZip:zip];
-    }]];
-    [sheet addAction:[UIAlertAction actionWithTitle:@"重新抓取" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+    [sheet addAction:[UIAlertAction actionWithTitle:@"抓取当前键盘" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
         [self startSystemKeyCapture];
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"分享最近一次抓取" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        [self shareCaptureZip:zip];
     }]];
     [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     if (sheet.popoverPresentationController) {
@@ -766,7 +782,7 @@
     [feedback impactOccurred];
 
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"已排队，等键盘出现"
-        message:@"现在回到任意 App，点一下输入框让键盘弹出来。\n要用「系统键盘」（英文 / 拼音），微信输入法这类第三方键盘抓不到。\n键盘完全弹出后约 1 秒自动逐键截图，完成后回这里就能看到新皮肤。"
+        message:@"现在回到任意 App，点一下输入框让键盘弹出来。\n用系统「英文 / 拼音」键盘抓；要九宫格就先切到九宫格再点一次，两次会自动合并到同一套皮肤。\n键盘完全弹出后约 1 秒自动逐键截图，完成后回这里选「系统键盘（原生）」就能用。"
         preferredStyle:UIAlertControllerStyleAlert];
     [ac addAction:[UIAlertAction actionWithTitle:@"知道了" style:UIAlertActionStyleDefault handler:nil]];
     [self presentViewController:ac animated:YES completion:nil];

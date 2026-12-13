@@ -12,4 +12,11 @@ rm -rf /var/jb/Library/PreferenceBundles/LowKeyKeyboardPrefs.bundle >/dev/null 2
 rm -rf /Library/PreferenceBundles/LowKeyKeyboardPrefs.bundle >/dev/null 2>&1
 
 echo "低调键盘已卸载。需要彻底清除内存中的旧代码时，请手动注销一次。"
+
+# 告诉 Sileo / Cydia 这一单需要注销：它们会读 fd 6 上的 finish: 指令，
+# 然后在完成页显示「注销生效 / 稍后注销」两个按钮（我们本身仍然不注销）。
+if [ -e /dev/fd/6 ] || [ -e /proc/self/fd/6 ]; then
+    printf 'finish:restart\n' >&6 2>/dev/null || true
+fi
+
 exit 0

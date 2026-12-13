@@ -109,6 +109,11 @@ static void LDDPreferencesSet(NSString *key, id value);
 static NSMutableDictionary<NSString *, id> *gLDDCache;
 static NSInteger gLDDCacheGeneration = -1;
 static NSInteger gLDDGeneration = 0;
+// 同进程刚写进去的值。优先级高于磁盘：某些越狱环境下 Preferences 进程
+// 对某一套候选路径没有写权限（写失败但另一套成功），或者 CFPreferences
+// 又把手里的旧值同步回来，读盘会拿到上一次的值——表现就是「关了开关
+// 又自己弹回开」「点了皮肤勾选不动」。这里写入即记，读时优先命中。
+static NSMutableDictionary<NSString *, id> *gLDDWriteOverrides;
 
 void LDDInvalidatePrefsCache(void) {
     gLDDGeneration += 1;
@@ -133,6 +138,10 @@ static NSMutableDictionary *LDDReadSharedPrefsAtPath(NSString *path) {
 }
 
 static id LDDPreferencesCopy(NSString *key) {
+    // 0) 同进程刚写过的值优先，保证 UI 与用户最后一次操作一致
+    id override = gLDDWriteOverrides[key];
+    if (override) return override;
+
     // 1) 遍历所有候选路径，取第一个真正含该 key 的值
     for (NSString *path in LDDSharedPrefsPaths()) {
         NSDictionary *d = LDDReadSharedPrefsAtPath(path);
@@ -165,6 +174,11 @@ static id LDDPreferencesCopy(NSString *key) {
 }
 
 static void LDDPreferencesSet(NSString *key, id value) {
+    // 0) 先记进本进程的覆盖表：即使后面写盘失败，本次运行的 UI 也不会跳回旧值
+    if (!gLDDWriteOverrides) gLDDWriteOverrides = [NSMutableDictionary dictionary];
+    if (value != nil) gLDDWriteOverrides[key] = value;
+    else [gLDDWriteOverrides removeObjectForKey:key];
+
     // 1) 写所有候选路径（找一个可写目录）
     for (NSString *path in LDDSharedPrefsPaths()) {
         NSMutableDictionary *prefs = LDDReadSharedPrefsAtPath(path);
@@ -975,6 +989,8 @@ static NSString *LDDCaptureSafeName(NSString *name) {
                                  keyboardSize:(CGSize)keyboardSize
                                      appearance:(NSString *)appearance
                                           scale:(CGFloat)scale
+                                      planeName:(nullable NSString *)planeName
+                                   keyboardKind:(nullable NSString *)kind
                                           error:(NSError **)error {
     if (keys.count == 0) {
         if (error) {
@@ -987,21 +1003,31 @@ static NSString *LDDCaptureSafeName(NSString *name) {
     [self ensureDirectories];
     NSFileManager *fm = [NSFileManager defaultManager];
 
-    NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
-    fmt.dateFormat = @"yyyyMMdd-HHmm";
-    NSString *stamp = [fmt stringFromDate:[NSDate date]];
-    NSString *baseName = [NSString stringWithFormat:@"系统键盘_逐键_%@", stamp];
-
-    // 直接装成一套皮肤（Skins/ 下），装完在面板里就能选中，
-    // 不用再手动把 zip 解压搬进 Skins —— 抓取的目的就是马上能用。
-    NSString *exports = self.exportsDirectory;
+    // 固定一套皮肤，反复抓取只是往里加「平面」（全键盘 / 数字 / 符号 / 九宫格）。
+    // 1.0.25 及更早是每抓一次就新建一套「系统按键 时间」，列表里会堆一长串。
+    NSString *baseName = @"系统键盘_逐键";
     NSString *packageDir = [self.skinsDirectory stringByAppendingPathComponent:baseName];
-    [fm removeItemAtPath:packageDir error:NULL];
-    if (![fm createDirectoryAtPath:packageDir withIntermediateDirectories:YES attributes:nil error:error]) {
-        return nil;
-    }
+    [fm createDirectoryAtPath:packageDir withIntermediateDirectories:YES attributes:nil error:error];
+
+    NSString *kindSafe = kind.length ? kind : @"qwerty";
+    NSString *planeSafe = LDDCaptureSafeName(planeName.length ? planeName : kindSafe);
+    if (planeSafe.length == 0) planeSafe = kindSafe;
+
+    // 每个平面一个子目录，同名平面重抓直接覆盖，不产生重复文件
+    NSString *planesRoot = [packageDir stringByAppendingPathComponent:@"planes"];
+    NSString *planeDir = [planesRoot stringByAppendingPathComponent:planeSafe];
+    [fm removeItemAtPath:planeDir error:NULL];
+    [fm createDirectoryAtPath:planeDir withIntermediateDirectories:YES attributes:nil error:error];
+
+    // 顶层 keys/ 始终是「最近一次抓取」的这套，方便只认 keys/ 的解析与手动换图
     NSString *keysDir = [packageDir stringByAppendingPathComponent:@"keys"];
     [fm createDirectoryAtPath:keysDir withIntermediateDirectories:YES attributes:nil error:NULL];
+    for (NSString *old in ([fm contentsOfDirectoryAtPath:keysDir error:NULL] ?: @[])) {
+        [fm removeItemAtPath:[keysDir stringByAppendingPathComponent:old] error:NULL];
+    }
+
+    NSInteger scaleInt = (NSInteger)llround(scale > 0 ? scale : 3.0);
+    if (scaleInt < 1) scaleInt = 3;
 
     // ---- 1) 每颗键一张 PNG（抓取时已是原生 3x 像素，文件名带 @3x）
     NSMutableArray<NSDictionary *> *manifest = [NSMutableArray array];
@@ -1021,15 +1047,13 @@ static NSString *LDDCaptureSafeName(NSString *name) {
 
         // 文件名带 @3x：LDDKeyImageInDirectory 靠后缀还原 scale，
         // 不带后缀时 UIImage 会按 1x 解释，贴图会被放大三倍。
-        NSInteger scaleInt = (NSInteger)llround(scale > 0 ? scale : 3.0);
-        if (scaleInt < 1) scaleInt = 3;
         NSString *imageName = [NSString stringWithFormat:@"%@@%ldx.png", unique, (long)scaleInt];
         NSData *png = UIImagePNGRepresentation(image);
         if (!png.length) continue;
-        NSString *imagePath = [keysDir stringByAppendingPathComponent:imageName];
-        if (![png writeToFile:imagePath atomically:YES]) continue;
+        if (![png writeToFile:[planeDir stringByAppendingPathComponent:imageName] atomically:YES]) continue;
+        [png writeToFile:[keysDir stringByAppendingPathComponent:imageName] atomically:YES];
 
-        NSString *relative = [@"keys/" stringByAppendingString:imageName];
+        NSString *relative = [NSString stringWithFormat:@"planes/%@/%@", planeSafe, imageName];
         NSValue *rectValue = entry[@"rect"];
         CGRect rect = [rectValue isKindOfClass:[NSValue class]] ? rectValue.CGRectValue : CGRectZero;
 
@@ -1043,8 +1067,6 @@ static NSString *LDDCaptureSafeName(NSString *name) {
             @"h": @(round(rect.size.height * 10) / 10.0),
         }];
 
-        // skin.json 的 keys 映射：文件名、内部名、键面字符都指到同一张图，
-        // 这样换图时无论按哪种名字都能命中。
         NSString *shortName = unique;
         skinKeyMap[shortName] = relative;
         if ([entry[@"name"] isKindOfClass:[NSString class]] && [entry[@"name"] length]) {
@@ -1064,57 +1086,104 @@ static NSString *LDDCaptureSafeName(NSString *name) {
         return nil;
     }
 
-    // ---- 2) keys.json：内部名 / 键面字符 / 坐标（相对键盘左上角，单位 pt）
+    NSString *appearanceValue = appearance.length ? appearance : @"light";
+    NSDictionary *keyboardInfo = @{ @"width": @(round(keyboardSize.width * 10) / 10.0),
+                                    @"height": @(round(keyboardSize.height * 10) / 10.0) };
+
+    // ---- 2) keys.json：合并历史平面，同一平面覆盖，不同平面共存
+    NSString *keysJSONPath = [packageDir stringByAppendingPathComponent:@"keys.json"];
+    NSDictionary *oldJSON = [NSDictionary dictionaryWithContentsOfFile:keysJSONPath];
+    NSMutableArray *planes = [NSMutableArray array];
+    if ([oldJSON[@"planes"] isKindOfClass:[NSArray class]]) {
+        for (NSDictionary *p in oldJSON[@"planes"]) {
+            if (![p isKindOfClass:[NSDictionary class]]) continue;
+            id dir = p[@"dir"];
+            if ([dir isKindOfClass:[NSString class]] && [dir isEqualToString:planeSafe]) continue;
+            [planes addObject:p];
+        }
+    }
+    [planes addObject:@{ @"dir": planeSafe,
+                         @"name": planeName.length ? planeName : planeSafe,
+                         @"kind": kindSafe,
+                         @"keyboard": keyboardInfo,
+                         @"keys": manifest }];
+
     NSDictionary *keysJSON = @{
-        @"version": @1,
-        @"deviceScale": @(scale > 0 ? scale : 3.0),
-        @"appearance": appearance.length ? appearance : @"light",
-        @"keyboard": @{ @"width": @(round(keyboardSize.width * 10) / 10.0),
-                        @"height": @(round(keyboardSize.height * 10) / 10.0) },
-        @"keys": manifest,
+        @"version": @2,
+        @"deviceScale": @(scaleInt),
+        @"appearance": appearanceValue,
+        @"keyboard": keyboardInfo,
+        @"planes": planes,
+        @"keys": manifest,          // 兼容只读顶层 keys 的旧解析
     };
     NSData *keysData = [NSJSONSerialization dataWithJSONObject:keysJSON
                                                        options:(NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys)
                                                          error:NULL];
-    [keysData writeToFile:[packageDir stringByAppendingPathComponent:@"keys.json"] atomically:YES];
+    [keysData writeToFile:keysJSONPath atomically:YES];
 
-    // ---- 3) skin.json：直接就是一套可用皮肤（逐键贴图，不再重复画字符）
+    // ---- 3) skin.json：keys 映射合并。全键盘优先，避免九宫格的大键图覆盖掉
+    //         全键盘同名键（1~9）导致正常打字时贴图错位。
+    NSString *skinPath = [packageDir stringByAppendingPathComponent:@"skin.json"];
+    NSDictionary *oldSkin = [NSDictionary dictionaryWithContentsOfFile:skinPath];
+    NSMutableDictionary *mergedKeys = [NSMutableDictionary dictionary];
+    if ([oldSkin[@"keys"] isKindOfClass:[NSDictionary class]]) {
+        [mergedKeys addEntriesFromDictionary:oldSkin[@"keys"]];
+    }
+    BOOL preferNew = [kindSafe isEqualToString:@"qwerty"] || mergedKeys.count == 0;
+    for (NSString *k in skinKeyMap) {
+        if (preferNew || mergedKeys[k] == nil) mergedKeys[k] = skinKeyMap[k];
+    }
+
+    NSMutableArray *kinds = [NSMutableArray array];
+    for (NSDictionary *p in planes) {
+        NSString *k = p[@"kind"];
+        if ([k isKindOfClass:[NSString class]] && k.length && ![kinds containsObject:k]) [kinds addObject:k];
+    }
+
     NSDictionary *skin = @{
-        @"id": [NSString stringWithFormat:@"system-keys-%@", stamp],
-        @"name": [NSString stringWithFormat:@"系统按键 %@", stamp],
+        @"id": @"system-keys-native",
+        @"name": @"系统键盘（原生）",
         @"author": @"低调键盘 · 逐键抓取",
         @"version": @"1.0",
-        @"appearance": appearance.length ? appearance : @"light",
+        @"appearance": appearanceValue,
         @"keyboard": @{ @"background": @"#00000000" },
         @"key": @{ @"cornerRadius": @0, @"borderWidth": @0 },
-        @"keys": skinKeyMap,
+        @"keys": mergedKeys,
+        @"planes": kinds,
     };
     NSData *skinData = [NSJSONSerialization dataWithJSONObject:skin
                                                        options:(NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys)
                                                          error:NULL];
-    [skinData writeToFile:[packageDir stringByAppendingPathComponent:@"skin.json"] atomically:YES];
+    [skinData writeToFile:skinPath atomically:YES];
 
-    // ---- 4) 说明.txt：把这套命名格式讲清楚
+    // ---- 4) 说明.txt：命名与多平面用法
     NSMutableString *readme = [NSMutableString string];
     [readme appendString:@"低调键盘 · 系统键盘逐键抓取\n"];
     [readme appendString:@"========================================\n\n"];
-    [readme appendFormat:@"键盘尺寸：%.0f x %.0f pt（%.0fx 图）\n", keyboardSize.width, keyboardSize.height, scale];
-    [readme appendFormat:@"按键数量：%lu\n\n", (unsigned long)manifest.count];
+    [readme appendFormat:@"这次抓的平面：%@（%@）\n", planeSafe, kindSafe];
+    [readme appendFormat:@"这次按键数量：%lu\n", (unsigned long)manifest.count];
+    [readme appendFormat:@"已收录平面数：%lu\n\n", (unsigned long)planes.count];
     [readme appendString:@"目录结构：\n"];
-    [readme appendString:@"  skin.json     皮肤清单（keys 里是「键名 -> 图片」映射）\n"];
-    [readme appendString:@"  keys.json     每颗键的内部名、键面字符、坐标（相对键盘左上角，单位 pt）\n"];
-    [readme appendString:@"  keys/         每颗键一张 PNG，命名见下\n\n"];
+    [readme appendString:@"  skin.json          皮肤清单（keys 里是「键名 -> 图片」映射）\n"];
+    [readme appendString:@"  keys.json          所有平面的每颗键：内部名、键面字符、坐标\n"];
+    [readme appendString:@"  keys/              最近一次抓取的图（换图就改这里）\n"];
+    [readme appendString:@"  planes/<平面名>/   每个键盘平面各一套图，抓几次就有几个\n\n"];
     [readme appendString:@"命名规则（与微信输入法皮肤一致）：\n"];
     [readme appendString:@"  字母键      q@3x.png  w@3x.png  …  （小写字母）\n"];
-    [readme appendString:@"  数字键      1@3x.png  2@3x.png  …\n"];
+    [readme appendString:@"  数字键      1@3x.png  2@3x.png  …（九宫格同样是 1~9）\n"];
     [readme appendString:@"  功能键      空格@3x.png  删@3x.png  换行@3x.png  大小写@3x.png\n"];
     [readme appendString:@"              123@3x.png  表情@3x.png  中英@3x.png  符号@3x.png  语音@3x.png\n"];
     [readme appendString:@"  同名重复    自动加 -2、-3 后缀\n\n"];
+    [readme appendString:@"全键盘和九宫格怎么抓全：\n"];
+    [readme appendString:@"  1. 系统键盘切到 26 键全键盘，点一次「抓取系统按键」；\n"];
+    [readme appendString:@"  2. 切到九宫格（拼音 9 键），再点一次；\n"];
+    [readme appendString:@"  两次会合并到同一套皮肤，分别放在 planes/ 下，互不覆盖。\n"];
+    [readme appendString:@"  数字页 / 符号页同理：切过去再抓一次即可。\n\n"];
     [readme appendString:@"换皮只要两步：\n"];
     [readme appendString:@"  1. 用同样尺寸的图覆盖 keys/ 下的同名文件（文件名不要改，大小写敏感）；\n"];
-    [readme appendString:@"  2. 回设置面板，选中这套皮肤即可（它已经装在 Skins 目录里了）。\n\n"];
+    [readme appendString:@"  2. 回设置面板，选中「系统键盘（原生）」即可。\n\n"];
     [readme appendString:@"图片已按 @3x 解释，像素尺寸 = pt 尺寸 x 3；换图时保持同样像素尺寸最稳。\n"];
-    [readme appendString:@"这一版抓的是「系统原生键盘」：抓取前会自动隐藏插件自己的覆盖层。\n"];
+    [readme appendString:@"抓的是「系统原生键盘」：抓取前会自动隐藏插件自己的覆盖层。\n"];
     [readme writeToFile:[packageDir stringByAppendingPathComponent:@"说明.txt"]
              atomically:YES encoding:NSUTF8StringEncoding error:NULL];
 
@@ -1123,7 +1192,10 @@ static NSString *LDDCaptureSafeName(NSString *name) {
       atomically:YES encoding:NSUTF8StringEncoding error:NULL];
 
     // ---- 5) 打包（Exports 里留一份可直接分享的 zip）
+    NSString *exports = self.exportsDirectory;
+    [fm createDirectoryAtPath:exports withIntermediateDirectories:YES attributes:nil error:NULL];
     NSString *zipPath = [exports stringByAppendingPathComponent:[baseName stringByAppendingString:@".zip"]];
+    [fm removeItemAtPath:zipPath error:NULL];
     if (![LDDZipWriter writeZipAtPath:zipPath fromDirectory:packageDir error:error]) {
         return nil;
     }
@@ -1152,9 +1224,13 @@ static NSString *LDDCaptureSafeName(NSString *name) {
     NSDictionary *info = @{
         @"time": @(now),
         @"count": @(manifest.count),
+        @"total": @(planes.count),
+        @"plane": planeSafe,
+        @"kind": kindSafe,
+        @"planes": kinds,
         @"zip": zipPath,
         @"directory": packageDir,
-        @"appearance": appearance.length ? appearance : @"light",
+        @"appearance": appearanceValue,
     };
     NSData *infoData = [NSJSONSerialization dataWithJSONObject:info options:0 error:NULL];
     // 记录写到两套根目录，谁都能读到；再写一遍偏好，双保险
@@ -1176,8 +1252,9 @@ static NSString *LDDCaptureSafeName(NSString *name) {
     LDDPostDarwinNotification(LDDThemeDidChangeNotification);
     LDDPostDarwinNotification(LDDSystemKeyCaptureFinishedNotification);
 
-    LDDDiagLog(@"[capture] system keys exported, %lu keys -> %@ (skin dir %@)",
-               (unsigned long)manifest.count, zipPath, packageDir);
+    LDDDiagLog(@"[capture] system keys exported, %lu keys plane=%@ kind=%@ total planes=%lu -> %@",
+               (unsigned long)manifest.count, planeSafe, kindSafe,
+               (unsigned long)planes.count, zipPath);
     return zipPath;
 }
 

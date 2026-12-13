@@ -108,4 +108,12 @@ echo ""
 echo "低调键盘已安装。请手动注销（Respring）一次，"
 echo "然后打开「设置」，入口在「越狱插件」分组里：低调键盘。"
 echo ""
+
+# Sileo / Cydia 的完成页读 fd 6 上的 finish: 指令。写 restart 后，
+# 包管理器会显示「注销生效 / 稍后注销」两个按钮，由用户自己点——
+# 脚本本身仍然不碰 SpringBoard、不自动注销。
+if [ -e /dev/fd/6 ] || [ -e /proc/self/fd/6 ]; then
+    printf 'finish:restart\n' >&6 2>/dev/null || true
+fi
+
 exit 0

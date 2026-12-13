@@ -889,6 +889,40 @@ static id LDDKeyplaneObject(UIView *layout) {
     return nil;
 }
 
+/// 当前键盘平面的名字（如 Chinese-Pinyin-QWERTY / Numbers-And-Punctuation）。
+/// 抓取时用它给 planes/ 子目录命名，全键盘、九宫格才不会互相覆盖。
+static NSString *LDDKeyplaneName(UIView *layout) {
+    id plane = LDDKeyplaneObject(layout);
+    if (!plane) return @"";
+    @try {
+        id n = [plane valueForKey:@"name"];
+        if ([n isKindOfClass:[NSString class]] && [n length]) return n;
+    } @catch (__unused NSException *e) {}
+    return @"";
+}
+
+/// 判断这一页属于哪种键盘：qwerty / nine（九宫格）/ numbers / symbols / emoji。
+/// 名字里带线索就按名字，没线索就按「1~9 单字键 >= 9 颗」判断九宫格。
+static NSString *LDDKeyboardKindForPlane(NSString *planeName, NSArray<NSDictionary *> *keys) {
+    NSString *low = planeName.lowercaseString ?: @"";
+    if ([low containsString:@"nine"] || [low containsString:@"numeric"] ||
+        [low containsString:@"phone"]) return @"nine";
+    if ([low containsString:@"number"]) return @"numbers";
+    if ([low containsString:@"symbol"] || [low containsString:@"punctuation"]) return @"symbols";
+    if ([low containsString:@"emoji"]) return @"emoji";
+    if (keys.count <= 24) {
+        NSInteger digits = 0;
+        for (NSDictionary *k in keys) {
+            NSString *g = k[@"display"];
+            if (![g isKindOfClass:[NSString class]] || g.length != 1) continue;
+            unichar c = [g characterAtIndex:0];
+            if (c >= '1' && c <= '9') digits++;
+        }
+        if (digits >= 8) return @"nine";
+    }
+    return @"qwerty";
+}
+
 /// 从 keyplane 的 keys 数组读出每颗键的名字、键面字符和 rect。
 /// rect 可能是点坐标，也可能是 0~1 归一化坐标，这里统一换算到布局坐标系。
 static NSArray<NSDictionary *> *LDDKeyplaneKeyRects(UIView *layout) {
@@ -1050,9 +1084,9 @@ static BOOL LDDCaptureSystemKeysNow(void) {
     }
 
     NSInteger total = MAX((NSInteger)viewKeys.count, (NSInteger)planeKeys.count);
-    // keyplane 几何一般有 30+ 颗；没有几何时退回视图，但至少要 20 颗，
-    // 否则就是「只有七八颗特殊键」的半成品，宁可重试也别导出残缺皮肤。
-    if (!layout || (planeKeys.count < 12 && viewKeys.count < 20)) {
+    // keyplane 几何一般有 30+ 颗；九宫格只有 9 个数字键 + 功能键，约 13~18 颗。
+    // 门槛按「至少 8 颗」放行，避免九宫格被误判成「键盘没画完」而一直重试。
+    if (!layout || (planeKeys.count < 8 && viewKeys.count < 12)) {
         LDDDiagLog(@"[capture] too few keys (views=%lu plane=%lu) in %lu layout(s)",
                    (unsigned long)viewKeys.count, (unsigned long)planeKeys.count,
                    (unsigned long)layouts.count);
@@ -1061,6 +1095,11 @@ static BOOL LDDCaptureSystemKeysNow(void) {
              (long)total, (unsigned long)viewKeys.count, (unsigned long)planeKeys.count]];
         return NO;
     }
+
+    // 这一页是哪个平面、哪种键盘：抓取结果按 planes/<平面> 分开存，
+    // 全键盘抓一次、九宫格抓一次，会自动合并到同一套皮肤。
+    NSString *planeName = LDDKeyplaneName(layout);
+    NSString *keyboardKind = LDDKeyboardKindForPlane(planeName, planeKeys);
 
     // 2) 合并：以 keyplane 几何为准（覆盖全部按键），有真视图的键再借它的字符/名字
     NSMutableArray<NSDictionary *> *items = [NSMutableArray array];
@@ -1220,6 +1259,8 @@ static BOOL LDDCaptureSystemKeysNow(void) {
                                                        keyboardSize:layout.bounds.size
                                                            appearance:appearance
                                                                 scale:scale
+                                                            planeName:planeName
+                                                         keyboardKind:keyboardKind
                                                                 error:&error];
     if (zip.length == 0) {
         LDDDiagLog(@"[capture] export failed: %@", error.localizedDescription ?: @"unknown");
@@ -1604,7 +1645,7 @@ static NSString *LDDPrefsDirectory(void) {
         // 注意：不能在启动时因"键盘类尚未加载"而早退，否则 Darwin 通知
         // 无法注册，导致换肤必须注销才生效。通知注册与类是否加载无关。
         [LDDThemeManager shared];
-        LDDDiagLog(@"[ctor] manager ready, enabled=%d theme=%@ build=1.0.25",
+        LDDDiagLog(@"[ctor] manager ready, enabled=%d theme=%@ build=1.0.26",
                    [LDDThemeManager shared].enabled, [LDDThemeManager shared].currentTheme.name ?: @"nil");
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
                                         NULL, LDDPreferencesChanged,
