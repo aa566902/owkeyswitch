@@ -58,9 +58,12 @@ include $(THEOS_MAKE_PATH)/tweak.mk
 BUNDLE_NAME = LowKeyKeyboardPrefs
 LowKeyKeyboardPrefs_FILES = Prefs/LDDSimplePrefsController.m
 LowKeyKeyboardPrefs_CFLAGS = -fobjc-arc -Wno-deprecated-declarations
-LowKeyKeyboardPrefs_LDFLAGS = -Wl,-fixup_chains -Wl,-not_for_dyld_shared_cache
+# Preferences 是私有框架，SDK 里没有它的 .tbd，直接 -framework Preferences 会报
+# "framework 'Preferences' not found"。设置面板本来就在 Preferences 进程里加载，
+# PS* 符号由宿主进程提供，所以用 dynamic_lookup 即可（这也是绝大多数
+# PreferenceBundle 的做法）。
+LowKeyKeyboardPrefs_LDFLAGS = -Wl,-fixup_chains -Wl,-undefined,dynamic_lookup
 LowKeyKeyboardPrefs_FRAMEWORKS = UIKit Foundation
-LowKeyKeyboardPrefs_PRIVATE_FRAMEWORKS = Preferences
 LowKeyKeyboardPrefs_INSTALL_PATH = /Library/PreferenceBundles
 
 include $(THEOS_MAKE_PATH)/bundle.mk
