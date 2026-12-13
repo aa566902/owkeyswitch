@@ -963,6 +963,39 @@ static NSArray<UIView *> *LDDVisibleKeyboardLayouts(void) {
     return result;
 }
 
+/// 眼前最上层的那块键盘布局；没有就返回 nil。
+static UIView *LDDTopmostLayout(void) {
+    NSArray<UIView *> *vis = LDDVisibleKeyboardLayouts();
+    for (UIView *v in vis) {
+        if (LDDLayoutIsTopmost(v)) return v;
+    }
+    return vis.firstObject;
+}
+
+/// 当前是浅色还是深色。
+///
+/// 以前读 layout.traitCollection：键盘刚滑上来（或正在收起）时它可能还是
+/// Unspecified / 上一帧的值，于是同一块深色键盘先被读成浅色、两秒后又变成深色 ——
+/// 日志里就是「ask shown 全键盘 light … ask shown 全键盘 dark」，弹出两次问询，
+/// 抓出来的 ZIP 还可能被命名成浅色。系统的深浅色是全局设置，UIScreen 的
+/// traitCollection 最稳，优先用它，再退回窗口 / 布局。
+static NSString *LDDAppearanceForLayout(UIView *layout) {
+    UIUserInterfaceStyle style = UIUserInterfaceStyleUnspecified;
+    if (@available(iOS 12.0, *)) {
+        @try {
+            UIScreen *screen = UIScreen.mainScreen;
+            if (screen) style = screen.traitCollection.userInterfaceStyle;
+            if (style == UIUserInterfaceStyleUnspecified && layout.window) {
+                style = layout.window.traitCollection.userInterfaceStyle;
+            }
+            if (style == UIUserInterfaceStyleUnspecified && layout) {
+                style = layout.traitCollection.userInterfaceStyle;
+            }
+        } @catch (__unused NSException *e) {}
+    }
+    return style == UIUserInterfaceStyleDark ? @"dark" : @"light";
+}
+
 /// 取键盘平面对象。iOS 16 的字母键不是独立 UIView：整块键帽是一张图，
 /// 只有回车 / 大小写 / 删除 / 地球这类「特殊键」才有 UIKBKeyView（一般 7~8 个）。
 /// 所以逐键抓取必须从 keyplane 树里拿每颗键的 frame，光扫视图永远只有七八颗。
@@ -1724,6 +1757,8 @@ static BOOL LDDCaptureSystemKeysNow(UIView *hintLayout, BOOL automatic) {
         return YES;
     }
 
+    LDDDiagLog(@"[capture] begin automatic=%d hint=%d", automatic ? 1 : 0, hintLayout ? 1 : 0);
+
     // 1) 找键盘布局（可能同时存在主键盘 + 候选栏）
     NSMutableArray<UIView *> *layouts = [NSMutableArray array];
     if (hintLayout && hintLayout.window && !hintLayout.hidden) {
@@ -1795,12 +1830,7 @@ static BOOL LDDCaptureSystemKeysNow(UIView *hintLayout, BOOL automatic) {
     NSString *planeName = LDDKeyplaneName(layout);
     NSString *keyboardKind = LDDKeyboardKindForPlane(planeName, planeKeys);
 
-    NSString *appearance = @"light";
-    @try {
-        if (@available(iOS 12.0, *)) {
-            appearance = (layout.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark) ? @"dark" : @"light";
-        }
-    } @catch (__unused NSException *e) {}
+    NSString *appearance = LDDAppearanceForLayout(layout);
 
     // 自动抓取去重：同一块键盘（同平面 + 同深浅）弹出期间只抓一次。
     // 键盘一弹出 layoutSubviews 会连调很多次，不去重会瞬间刷十几条；
@@ -2126,6 +2156,9 @@ static void LDDCaptureAttempt(NSString *reason) {
 /// 注销后整机被拖住。现在：本进程没有键盘界面时最多延后探测 3 次
 /// （约 4 秒）就彻底放弃，只有真正有键盘的进程才会进入抓取。
 static void LDDCaptureKick(NSString *reason) {
+    // 完全没有界面的进程（几十个 XPC 守护进程都注入了插件）不必探测：
+    // 它们既没有键盘也没有能截图的窗口，只会白等 3 次 × 1.2 秒。
+    if (LDDAppWindows().count == 0) return;
     NSTimeInterval now = [NSDate date].timeIntervalSince1970;
     if (gLDDCaptureWindowUntil > now) {          // 窗口期内直接试
         LDDCaptureAttempt(reason);
@@ -2170,17 +2203,26 @@ static void LDDCaptureRequested(CFNotificationCenterRef center, void *observer,
 static void LDDAutoCapturePerform(UIView *layout, NSInteger attempt) {
     LDDThemeManager *manager = [LDDThemeManager shared];
     if (!manager.captureEnabled) return;
-    if (gLDDCaptureRunning) return;
+    if (gLDDCaptureRunning) {
+        // 上一次还没收尾（截图 + 编码要几百毫秒）。以前这里静默 return，
+        // 用户点「是」正好撞上就完全没有日志，看起来像没反应。
+        if (attempt == 0) LDDDiagLog(@"[capture] busy, confirmed kick ignored");
+        return;
+    }
 
     UIView *target = layout;
-    if (!target || !target.window || target.hidden) {
-        NSArray<UIView *> *visible = LDDVisibleKeyboardLayouts();
-        target = visible.count ? visible.firstObject : nil;
+    if (!target || !target.window || target.hidden || target.alpha <= 0.05) {
+        target = LDDTopmostLayout();
     }
     if (!target) {
+        // 以前这里一声不响地重试 12 次（约 4 秒），日志里只剩 user confirmed，
+        // 完全看不出是「没找到键盘」。留一行，次数也降下来，不再空转。
+        LDDDiagLog(@"[capture] no layout yet (%ld/12), wait", (long)attempt);
         if (attempt < 12) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{ LDDAutoCapturePerform(layout, attempt + 1); });
+        } else {
+            LDDDiagLog(@"[capture] give up: keyboard disappeared (12 tries)");
         }
         return;
     }
@@ -2191,8 +2233,9 @@ static void LDDAutoCapturePerform(UIView *layout, NSInteger attempt) {
         ok = LDDCaptureSystemKeysNow(target, YES);
     } @catch (NSException *e) {
         LDDDiagLog(@"[capture] auto exception: %@", e.reason ?: @"?");
+    } @finally {
+        gLDDCaptureRunning = NO;
     }
-    gLDDCaptureRunning = NO;
 
     // 键盘刚弹出时，键帽往往还没画完（keyplane 只有几颗占位键），这一轮会
     // 被「残缺页」挡回来。以前只重试 3 次（约 1 秒）就放弃，于是 26 键要等
@@ -2206,26 +2249,49 @@ static void LDDAutoCapturePerform(UIView *layout, NSInteger attempt) {
 #pragma mark - 抓取前询问（是 / 否）
 
 /// 键盘一出现先问一句：「抓这块吗？」
-/// 由用户点「抓取」才真正截屏 —— 抓的一定是他眼前正在看的那一块，
-/// 从根上避开「切键盘那一瞬间抓到另一页」，也避免在别人面前自动弹成功框。
+/// 由用户点「是」才真正截屏 —— 抓的一定是他眼前正在看的那一块，
+/// 从根上避开「切键盘那一瞬间抓到另一页」。
+///
+/// 1.0.40 的三处修正（日志里暴露出来的）：
+///   1) 同一块键盘弹出后只问一次。以前去重键是「平面 + 深浅」，而深浅色在键盘
+///      刚滑上来时可能读成浅色、半秒后又读成深色，于是同一个键盘连弹两个框
+///      （ask shown 全键盘 light … ask shown 全键盘 dark）。
+///   2) 问之前先确认键盘停稳，并用 UIScreen 的深浅色判断（见 LDDAppearanceForLayout）。
+///   3) 「是」之后不再用点按钮那一刻的旧布局指针：隔 0.22 秒（等提示框收完）
+///      重新取最上层布局，取不到就让抓取自己去重试，不再静默失败。
 static __weak UIAlertController *gLDDAskAlert = nil;
 static __weak UIView *gLDDAskLayout = nil;
-static NSString *gLDDAskKey = nil;
-/// 本次键盘弹出里已经问过（或已抓 / 已跳过）的签名，键盘收起时清空。
-static NSString *gLDDAskDoneSig = nil;
-static NSTimeInterval gLDDAskDoneAt = 0;
+static NSString *gLDDAskSig = nil;
+/// 正在 present 提示框（present 是异步的，presentingViewController 还没赋值，
+/// 这期间再进来一次会叠出第二个框）。
+static BOOL gLDDAskPresenting = NO;
+static NSTimeInterval gLDDAskPresentingAt = 0;
+/// 本次键盘弹出里已经问过的签名，键盘收起时清空。
+static NSMutableSet<NSString *> *gLDDAskAsked = nil;
+/// 等待键盘停稳再问：同一块布局只排一条等待链。
+static __weak UIView *gLDDAskWaitLayout = nil;
+static NSTimeInterval gLDDAskWaitAt = 0;
+static NSInteger gLDDAskWaitTries = 0;
 
 static void LDDResetAskSession(void) {
-    gLDDAskDoneSig = nil;
-    gLDDAskDoneAt = 0;
-    gLDDAskKey = nil;
+    gLDDAskAsked = nil;
+    gLDDAskSig = nil;
     gLDDAskLayout = nil;
+    gLDDAskPresenting = NO;
+    gLDDAskWaitLayout = nil;
+    gLDDAskWaitTries = 0;
     UIAlertController *a = gLDDAskAlert;
     gLDDAskAlert = nil;
     if (!a) return;
     dispatch_async(dispatch_get_main_queue(), ^{
         if (a.presentingViewController) [a dismissViewControllerAnimated:NO completion:nil];
     });
+}
+
+static BOOL LDDAskAlreadyAsked(NSString *sig) {
+    if (!sig.length) return NO;
+    if (!gLDDAskAsked) gLDDAskAsked = [NSMutableSet set];
+    return [gLDDAskAsked containsObject:sig];
 }
 
 static void LDDAutoCaptureAsk(UIView *layout) {
@@ -2235,33 +2301,48 @@ static void LDDAutoCaptureAsk(UIView *layout) {
     // 有些入口（键盘外观变化 / 状态切换）拿不到具体布局，这里自己找一块：
     // 优先「最上层」的那块，和真正抓取时的选择保持一致。
     UIView *target = layout;
-    if (!target || !target.window || target.hidden) {
-        NSArray<UIView *> *vis = LDDVisibleKeyboardLayouts();
-        for (UIView *v in vis) {
-            if (LDDLayoutIsTopmost(v)) { target = v; break; }
-        }
-        if (!target) target = vis.firstObject;
+    if (!target || !target.window || target.hidden || target.alpha <= 0.05) {
+        target = LDDTopmostLayout();
     }
-    if (!target || !target.window || target.hidden) return;
+    if (!target || !target.window || target.hidden || target.alpha <= 0.05) return;
+
+    // 键盘还在滑入 / 换高度动画里：这时读到的深浅色、键数都可能是上一帧的，
+    // 弹出来文案是错的（甚至会因为深浅色不同连弹两个框）。等它停稳再问。
+    if (!LDDLayoutHasSettled(target)) {
+        NSTimeInterval t = [NSDate date].timeIntervalSince1970;
+        if (gLDDAskWaitLayout == target && t - gLDDAskWaitAt < 0.5) return;   // 已排过一条链
+        if (gLDDAskWaitTries >= 8) {
+            gLDDAskWaitTries = 0;
+            LDDDiagLog(@"[capture] ask: layout still moving, ask anyway");
+        } else {
+            gLDDAskWaitTries += 1;
+            gLDDAskWaitLayout = target;
+            gLDDAskWaitAt = t;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.09 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{ LDDAutoCaptureAsk(target); });
+            return;
+        }
+    } else {
+        gLDDAskWaitTries = 0;
+        gLDDAskWaitLayout = nil;
+    }
 
     NSString *plane = LDDKeyplaneName(target);
     NSArray<NSDictionary *> *ps = LDDKeyplaneKeyRects(target);
     NSString *kind = LDDKeyboardKindForPlane(plane, ps);
-    NSString *appearance = @"light";
-    @try {
-        if (@available(iOS 12.0, *)) {
-            appearance = (target.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark) ? @"dark" : @"light";
-        }
-    } @catch (__unused NSException *e) {}
+    NSString *appearance = LDDAppearanceForLayout(target);
+    NSString *sig = [NSString stringWithFormat:@"%@|%@", plane ?: kind ?: @"", appearance];
 
-    NSString *sig = [NSString stringWithFormat:@"%@|%@", plane ?: @"", appearance];
+    // 这个键盘本次弹出已经问过了：静默返回（日志里也不再刷屏）
+    if (LDDAskAlreadyAsked(sig)) return;
+
+    // present 是异步的：这 1.5 秒内再进来，直接当成同一块，不叠第二个框
     NSTimeInterval now = [NSDate date].timeIntervalSince1970;
-    if (gLDDAskDoneSig && [gLDDAskDoneSig isEqualToString:sig] && now - gLDDAskDoneAt < 12.0) {
-        LDDDiagLog(@"[capture] ask skip, same keyboard already asked (%@)", sig);
-        return;
-    }
+    if (gLDDAskPresenting && now - gLDDAskPresentingAt < 1.5) return;
+
     if (![manager shouldAutoCapturePlane:plane appearance:appearance]) {
         LDDDiagLog(@"[capture] ask skip, already captured (%@)", sig);
+        [gLDDAskAsked addObject:sig];
         return;
     }
 
@@ -2274,31 +2355,32 @@ static void LDDAutoCaptureAsk(UIView *layout) {
                          kindLabel, [appearance isEqualToString:@"dark"] ? @"深色" : @"浅色",
                          ps.count >= 6 ? [NSString stringWithFormat:@" · %lu 个键", (unsigned long)ps.count] : @""];
 
-    UIViewController *host = LDDAlertHostViewController();
-    if (!host) {
-        // 键盘进程里没有可弹的 App 窗口：退化为直接抓，别让用户按了没反应
-        LDDDiagLog(@"[capture] ask skipped, no host window; capture directly");
-        LDDAutoCapturePerform(target, 0);
-        return;
-    }
-
     UIAlertController *existing = gLDDAskAlert;
-    if (existing && existing.presentingViewController) {
-        // 已经弹着：换成当前这一页的文案，点「抓取」时抓最新这块
+    if (existing) {
+        // 已经弹着：换成当前这一页的文案，点「是」时抓最新这块
         gLDDAskLayout = target;
-        gLDDAskKey = sig;
-        gLDDAskDoneSig = sig;
-        gLDDAskDoneAt = now;
+        gLDDAskSig = sig;
+        [gLDDAskAsked addObject:sig];
         existing.title = title;
         existing.message = message;
         LDDDiagLog(@"[capture] ask refreshed (%@ %@)", kindLabel, appearance);
         return;
     }
 
+    UIViewController *host = LDDAlertHostViewController();
+    if (!host) {
+        // 键盘进程里没有可弹的 App 窗口：退化为直接抓，别让用户按了没反应
+        LDDDiagLog(@"[capture] ask skipped, no host window; capture directly");
+        [gLDDAskAsked addObject:sig];
+        LDDAutoCapturePerform(target, 0);
+        return;
+    }
+
     gLDDAskLayout = target;
-    gLDDAskKey = sig;
-    gLDDAskDoneSig = sig;
-    gLDDAskDoneAt = now;
+    gLDDAskSig = sig;
+    [gLDDAskAsked addObject:sig];
+    gLDDAskPresenting = YES;
+    gLDDAskPresentingAt = now;
 
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:title
                                                                message:message
@@ -2306,52 +2388,55 @@ static void LDDAutoCaptureAsk(UIView *layout) {
     __weak UIAlertController *weakAC = ac;
     [ac addAction:[UIAlertAction actionWithTitle:@"是" style:UIAlertActionStyleDefault
                                         handler:^(__unused UIAlertAction *action) {
-        UIView *target = gLDDAskLayout;
-        NSString *key = gLDDAskKey;
+        UIView *fallback = gLDDAskLayout;
         gLDDAskAlert = nil;
         gLDDAskLayout = nil;
-        gLDDAskKey = nil;
-        if (!key) return;
-        NSArray<NSString *> *parts = [key componentsSeparatedByString:@"|"];
-        NSString *pl = parts.count ? parts[0] : @"";
-        NSString *ap = parts.count > 1 ? parts[1] : @"light";
-        LDDDiagLog(@"[capture] user confirmed, capture now");
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (![LDDThemeManager shared].captureEnabled) return;
-            UIView *live = target;
-            if (!live || !live.window) {
-                NSArray<UIView *> *visible = LDDVisibleKeyboardLayouts();
-                live = visible.count ? visible.firstObject : nil;
+        gLDDAskSig = nil;
+        gLDDAskPresenting = NO;
+        // 提示框收起有 0.3 秒动画，这期间键盘布局可能被重建；等它收干净再找，
+        // 找不到就交给抓取自己重试（以前这里 live 为空就静默 return，日志里
+        // 只剩一句 user confirmed，看起来就是「点了是没反应」）。
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.22 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            if (![LDDThemeManager shared].captureEnabled) {
+                LDDDiagLog(@"[capture] confirmed but switch turned off, abort");
+                return;
             }
-            if (live) LDDAutoCapturePerform(live, 0);
-            (void)pl; (void)ap;
+            UIView *live = LDDTopmostLayout();
+            if (!live) live = fallback;
+            LDDDiagLog(@"[capture] user confirmed, capture now (live=%d)", live ? 1 : 0);
+            LDDAutoCapturePerform(live, 0);
         });
     }]];
     [ac addAction:[UIAlertAction actionWithTitle:@"否" style:UIAlertActionStyleCancel
                                         handler:^(__unused UIAlertAction *action) {
-        NSString *key = gLDDAskKey;
+        NSString *key = gLDDAskSig;
         gLDDAskAlert = nil;
         gLDDAskLayout = nil;
-        gLDDAskKey = nil;
+        gLDDAskSig = nil;
+        gLDDAskPresenting = NO;
         NSArray<NSString *> *parts = [key componentsSeparatedByString:@"|"];
         NSString *pl = parts.count ? parts[0] : @"";
         NSString *ap = parts.count > 1 ? parts[1] : @"light";
         [[LDDThemeManager shared] noteAutoCapturePlane:pl appearance:ap];
         LDDDiagLog(@"[capture] user skipped");
     }]];
-    [host presentViewController:ac animated:YES completion:nil];
+    [host presentViewController:ac animated:YES completion:^{
+        gLDDAskPresenting = NO;
+    }];
     gLDDAskAlert = ac;
-    LDDDiagLog(@"[capture] ask shown (%@ %@)", kindLabel, appearance);
+    LDDDiagLog(@"[capture] ask shown (%@ %@) keys=%lu", kindLabel, appearance, (unsigned long)ps.count);
 
-    // 8 秒没人理就自己收掉，别让一个悬浮框一直挡着键盘
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8.0 * NSEC_PER_SEC)),
+    // 10 秒没人理就自己收掉，别让一个悬浮框一直挡着键盘
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(10.0 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         UIAlertController *a = weakAC;
         if (!a || gLDDAskAlert != a) return;
         if (a.presentingViewController) [a dismissViewControllerAnimated:YES completion:nil];
         gLDDAskAlert = nil;
         gLDDAskLayout = nil;
-        gLDDAskKey = nil;
+        gLDDAskSig = nil;
+        gLDDAskPresenting = NO;
         LDDDiagLog(@"[capture] ask timed out");
     });
 }
@@ -2397,8 +2482,11 @@ static void LDDCaptureEnableChanged(CFNotificationCenterRef center, void *observ
         LDDThemeManager *m = [LDDThemeManager shared];
         if (!m.captureEnabled) return;
         NSArray<UIView *> *vis = LDDVisibleKeyboardLayouts();
-        LDDDiagLog(@"[capture] switch on -> kick, visible layouts=%lu", (unsigned long)vis.count);
+        // 开关是全局偏好，所有注入进程都会收到这条通知。没有键盘的进程
+        // 直接安静退出 —— 以前每个守护进程都写一行 "visible layouts=0"，
+        // 一份日志里六十多行全是这句话。
         if (vis.count == 0) return;
+        LDDDiagLog(@"[capture] switch on -> kick, visible layouts=%lu", (unsigned long)vis.count);
         LDDAutoCaptureKick(vis.firstObject, @"switch-on");
     });
 }
@@ -2632,7 +2720,7 @@ static BOOL gLDDLoggedLayoutDump = NO;
         // 1.0.28：这里不再取 currentTheme（那会触发整轮皮肤扫描 + 图片解码）。
         // 启动阶段只读一个开关值，成本几乎为零；皮肤等键盘真出现时再加载。
         BOOL enabled = [LDDThemeManager shared].enabled;
-        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.39", enabled ? 1 : 0);
+        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.40", enabled ? 1 : 0);
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
                                         NULL, LDDPreferencesChanged,
                                         (__bridge CFStringRef)LDDThemeDidChangeNotification,
