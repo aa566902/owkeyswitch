@@ -15,6 +15,7 @@
 
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
+#import <unistd.h>
 #import "Core/LDDThemeManager.h"
 #import "Core/LDDTheme.h"
 
@@ -32,6 +33,7 @@ static char kLDDBGKey;                    // 底板背景图
 static char kLDDHostOrigColorKey;         // 底板原背景色
 
 static NSInteger gLDDApplyVersion = 1;
+static BOOL gLDDDidDumpHierarchy = NO;
 
 #pragma mark - 基础
 
@@ -43,6 +45,20 @@ static LDDTheme *LDDCurrentTheme(void) {
     return [LDDThemeManager shared].currentTheme;
 }
 
+/// 诊断：把键盘视图层级的所有类名写进日志，用于确认 iOS 16.2 真实键帽类名
+static void LDDDumpViewHierarchy(UIView *view, NSInteger depth, NSMutableArray<NSString *> *out, NSInteger *keycapCount) {
+    if (!view || depth > 10 || out.count > 250) return;
+    NSString *cls = NSStringFromClass([view class]);
+    [out addObject:[NSString stringWithFormat:@"%@%@", [@"" stringByPaddingToLength:depth * 2 withString:@" " startingAtIndex:0], cls]];
+    if ([cls rangeOfString:@"KBKey"].location != NSNotFound ||
+        [cls rangeOfString:@"KeyView"].location != NSNotFound) {
+        (*keycapCount)++;
+    }
+    for (UIView *sub in view.subviews) {
+        LDDDumpViewHierarchy(sub, depth + 1, out, keycapCount);
+    }
+}
+
 /// iOS 16 键帽类不止 UIKBKeyView 一个：还有 UIKBKeyView 的父类/子类变体
 /// （如 UIKBKeyViewBase 等）。认死单一类名会漏掉大量键帽。这里做动态识别：
 /// 类名含 "KBKey" 或 "KeyView" 的 UIView 都视为键帽候选。
@@ -52,6 +68,12 @@ static BOOL LDDIsKeyCapView(UIView *view) {
     if ([cls rangeOfString:@"KBKey"].location != NSNotFound) return YES;
     if ([cls rangeOfString:@"KeyView"].location != NSNotFound) return YES;
     return NO;
+}
+
+static void LDDCountKeyCaps(UIView *view, NSInteger *count) {
+    if (!view) return;
+    if (LDDIsKeyCapView(view)) (*count)++;
+    for (UIView *sub in view.subviews) LDDCountKeyCaps(sub, count);
 }
 
 #pragma mark - 按键名 / 字符
@@ -319,26 +341,69 @@ static void LDDApplyLayoutsRecursively(UIView *view, BOOL restore, LDDTheme *the
     }
 }
 
+/// 社区在 iOS 16 无根越狱上验证有效的兜底：直接改 UIInputSetHostView（键盘容器）
+/// 的背景色。即使键帽覆盖层未能命中，底板颜色也会立刻变化，作为可见反馈与
+/// hook/偏好链路的活体检测。
+static void LDDApplyHostViewBackground(UIView *view, UIColor *color, BOOL restore,
+                                       NSMutableSet *visited) {
+    if (!view || [visited containsObject:view]) return;
+    [visited addObject:view];
+    NSString *cls = NSStringFromClass([view class]);
+    if ([cls rangeOfString:@"UIInputSetHostView"].location != NSNotFound) {
+        if (restore) {
+            UIColor *orig = objc_getAssociatedObject(view, &kLDDHostOrigColorKey);
+            view.backgroundColor = orig ?: [UIColor clearColor];
+        } else {
+            UIColor *orig = objc_getAssociatedObject(view, &kLDDHostOrigColorKey);
+            if (!orig) {
+                objc_setAssociatedObject(view, &kLDDHostOrigColorKey,
+                                         view.backgroundColor ?: [UIColor clearColor],
+                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            if (color) view.backgroundColor = color;
+        }
+    }
+    for (UIView *sub in view.subviews) {
+        LDDApplyHostViewBackground(sub, color, restore, visited);
+    }
+}
+
 static void LDDRefreshKeyboards(BOOL force) {
     NSArray<UIWindow *> *windows = [UIApplication sharedApplication].windows;
 
-    if (!LDDIsEnabled()) {
+    BOOL enabled = LDDIsEnabled();
+    LDDTheme *theme = LDDCurrentTheme();
+    LDDDiagLog(@"[refresh] enabled=%d theme=%@ windows=%lu force=%d",
+               enabled, theme.name ?: @"(nil)", (unsigned long)windows.count, force);
+
+    if (!enabled) {
         // 关闭开关：立即清理覆盖层，恢复系统原生外观
         for (UIWindow *window in windows) {
             LDDRemoveOverridesInView(window);
             LDDApplyLayoutsRecursively(window, YES, nil);
+            NSMutableSet *visited = [NSMutableSet set];
+            LDDApplyHostViewBackground(window, nil, YES, visited);
         }
         return;
     }
 
-    LDDTheme *theme = LDDCurrentTheme();
     if (!theme) return;
 
     NSInteger version = gLDDApplyVersion;
+    NSInteger totalKeys = 0;
     for (UIWindow *window in windows) {
         LDDApplyRecursively(window, theme, version, force);
         LDDApplyLayoutsRecursively(window, NO, theme);
+        NSMutableSet *visited = [NSMutableSet set];
+        LDDApplyHostViewBackground(window, theme.keyboardBackground, NO, visited);
     }
+    // 统计本次实际命中的键帽数量（诊断用）
+    for (UIWindow *window in windows) {
+        for (UIView *sub in window.subviews) {
+            LDDCountKeyCaps(sub, &totalKeys);
+        }
+    }
+    LDDDiagLog(@"[refresh] keycaps matched=%ld", (long)totalKeys);
 }
 
 static void LDDPreferencesChanged(CFNotificationCenterRef center, void *observer,
@@ -422,8 +487,21 @@ static void LDDPreferencesChanged(CFNotificationCenterRef center, void *observer
 
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
+    LDDDiagLog(@"[hook] UIInputWindowController viewDidAppear, enabled=%d", LDDIsEnabled());
     dispatch_async(dispatch_get_main_queue(), ^{
         LDDRefreshKeyboards(YES);
+        // 只 dump 一次键盘视图层级，确认真实类名
+        if (!gLDDDidDumpHierarchy) {
+            gLDDDidDumpHierarchy = YES;
+            NSMutableArray *lines = [NSMutableArray array];
+            NSInteger keycaps = 0;
+            for (UIWindow *window in [UIApplication sharedApplication].windows) {
+                [lines addObject:[NSString stringWithFormat:@"WINDOW %@", NSStringFromClass([window class])]];
+                LDDDumpViewHierarchy(window, 0, lines, &keycaps);
+            }
+            LDDDiagLog(@"[dump] keycap-like classes=%ld\n%@", (long)keycaps,
+                       [lines componentsJoinedByString:@"\n"]);
+        }
     });
 }
 
@@ -433,9 +511,12 @@ static void LDDPreferencesChanged(CFNotificationCenterRef center, void *observer
 
 %ctor {
     @autoreleasepool {
+        LDDDiagLog(@"[ctor] tweak loaded in process, pid=%d", getpid());
         // 注意：不能在启动时因"键盘类尚未加载"而早退，否则 Darwin 通知
         // 无法注册，导致换肤必须注销才生效。通知注册与类是否加载无关。
         [LDDThemeManager shared];
+        LDDDiagLog(@"[ctor] manager ready, enabled=%d theme=%@",
+                   [LDDThemeManager shared].enabled, [LDDThemeManager shared].currentTheme.name ?: @"nil");
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
                                         NULL, LDDPreferencesChanged,
                                         (__bridge CFStringRef)LDDThemeDidChangeNotification,

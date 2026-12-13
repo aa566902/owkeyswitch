@@ -11,6 +11,9 @@ NS_ASSUME_NONNULL_BEGIN
 extern NSString *const LDDThemeDidChangeNotification;
 extern NSString *const LDDSwitchStateDidChangeNotification;
 
+/// 写诊断日志到 /tmp/lowkey_diag.log（沙盒内外均可写），用于定位不生效问题
+void LDDDiagLog(NSString *fmt, ...);
+
 @interface LDDThemeManager : NSObject
 
 @property (nonatomic, class, readonly) LDDThemeManager *shared;

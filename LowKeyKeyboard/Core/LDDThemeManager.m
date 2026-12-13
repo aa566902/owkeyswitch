@@ -16,50 +16,97 @@ static NSString *const kLDDEnabledKey = @"enabled";
 static NSString *const kLDDSelectedKey = @"selectedSkin";
 
 // =====================================================================
-//  跨进程偏好（关键修复 v1.0.2）
+//  跨进程偏好（v1.0.3 重写：多路径 + 诊断）
 // ---------------------------------------------------------------------
-//  旧版用 CFPreferencesCopyAppValue(key, "com.lowkey.keyboard") 读取。
-//  设置面板运行在 Preferences 进程，写入的是全局 domain；而 tweak 注入在
-//  微信等【沙盒 App】进程里，CFPreferences 会把非自身 domain 重定向到该
-//  App 的容器副本，导致永远读到 nil / NO —— 表现就是"开关明明开着，键盘
-//  却毫无变化"。
+//  根因复盘：设置面板运行在 Preferences 进程，tweak 注入在微信等沙盒 App。
+//  CFPreferences 在非自身 domain 会被沙盒重定向；写死单一绝对路径又可能在
+//  rootless 下因目录不存在而写入失败。任一环节断了都表现为"开关开着却无效"。
 //
-//  修复：设置面板与 tweak 统一读写【绝对 plist 路径】。该目录全局可读，
-//  不受沙盒 domain 重定向影响；同时保留 CFPreferences 双写作为兼容兜底。
+//  修复：
+//   1) 读写覆盖 rootful / rootless 两套可能路径，取第一个真正存在值的；
+//   2) CFPreferences 同时用 AppValue 与 AnyUser/AnyHost 两种方式兜底；
+//   3) 全程写诊断日志，便于确认 tweak 进程到底读到了什么。
 // =====================================================================
-static NSString *const kLDDSharedPrefsPath = @"/var/mobile/Library/Preferences/com.lowkey.keyboard.plist";
 
-static NSMutableDictionary *LDDReadSharedPrefs(void) {
-    NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:kLDDSharedPrefsPath];
-    return d ? [d mutableCopy] : [NSMutableDictionary dictionary];
+// 全局可写诊断日志（/tmp 沙盒内外均可写）。Tweak.xm 会写同一个文件。
+void LDDDiagLog(NSString *fmt, ...) {
+    va_list args; va_start(args, fmt);
+    NSString *msg = [[NSString alloc] initWithFormat:fmt arguments:args];
+    va_end(args);
+    NSString *proc = [NSProcessInfo processInfo].processName ?: @"?";
+    NSString *line = [NSString stringWithFormat:@"[%@] %@\n", proc, msg];
+    FILE *f = fopen("/tmp/lowkey_diag.log", "a");
+    if (f) {
+        fwrite(line.UTF8String, 1, line.length, f);
+        fclose(f);
+    }
+}
+
+static NSArray<NSString *> *LDDSharedPrefsPaths(void) {
+    static NSArray *paths;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        paths = @[
+            @"/var/mobile/Library/Preferences/com.lowkey.keyboard.plist",
+            @"/var/jb/var/mobile/Library/Preferences/com.lowkey.keyboard.plist",
+        ];
+    });
+    return paths;
+}
+
+static NSMutableDictionary *LDDReadSharedPrefsAtPath(NSString *path) {
+    NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:path];
+    return d ? [d mutableCopy] : nil;
 }
 
 static id LDDPreferencesCopy(NSString *key) {
-    // 1) 优先读共享文件（跨沙盒可靠）
-    id value = LDDReadSharedPrefs()[key];
-    if (value != nil) return value;
+    // 1) 遍历所有候选路径，取第一个真正含该 key 的值
+    for (NSString *path in LDDSharedPrefsPaths()) {
+        NSDictionary *d = LDDReadSharedPrefsAtPath(path);
+        id value = d[key];
+        if (value != nil) {
+            LDDDiagLog(@"[prefs] %@ <- %@ = %@", key, path, value);
+            return value;
+        }
+    }
 
-    // 2) 兜底：CFPreferences（兼容历史安装残留的值）
+    // 2) CFPreferences AppValue 兜底
     CFStringRef k = (__bridge CFStringRef)key;
     CFStringRef app = (__bridge CFStringRef)kLDDDomain;
     CFPreferencesAppSynchronize(app);
-    return CFBridgingRelease(CFPreferencesCopyAppValue(k, app));
+    id value = CFBridgingRelease(CFPreferencesCopyAppValue(k, app));
+    if (value != nil) {
+        LDDDiagLog(@"[prefs] %@ <- CFPreferencesAppValue = %@", key, value);
+        return value;
+    }
+
+    // 3) AnyUser/AnyHost 兜底（部分越狱环境需要）
+    id any = CFBridgingRelease(CFPreferencesCopyValue(k, app, kCFPreferencesAnyUser, kCFPreferencesAnyHost));
+    if (any != nil) {
+        LDDDiagLog(@"[prefs] %@ <- CFPreferencesAnyUser = %@", key, any);
+        return any;
+    }
+
+    LDDDiagLog(@"[prefs] %@ <- NOT FOUND (will use default)", key);
+    return nil;
 }
 
 static void LDDPreferencesSet(NSString *key, id value) {
-    // 1) 写共享文件（供沙盒 App 内的 tweak 读取）
-    NSMutableDictionary *prefs = LDDReadSharedPrefs();
-    if (value != nil) {
-        prefs[key] = value;
-    } else {
-        [prefs removeObjectForKey:key];
+    // 1) 写所有候选路径（找一个可写目录）
+    for (NSString *path in LDDSharedPrefsPaths()) {
+        NSMutableDictionary *prefs = LDDReadSharedPrefsAtPath(path);
+        if (!prefs) prefs = [NSMutableDictionary dictionary];
+        if (value != nil) prefs[key] = value;
+        else [prefs removeObjectForKey:key];
+        BOOL ok = [prefs writeToFile:path atomically:YES];
+        LDDDiagLog(@"[prefs] write %@=%@ to %@ -> %@", key, value, path, ok ? @"OK" : @"FAIL");
     }
-    [prefs writeToFile:kLDDSharedPrefsPath atomically:YES];
 
-    // 2) 双写 CFPreferences（保持与系统偏好面板语义一致）
+    // 2) 双写 CFPreferences（AppValue + AnyUser 兼容不同系统语义）
     CFStringRef k = (__bridge CFStringRef)key;
     CFStringRef app = (__bridge CFStringRef)kLDDDomain;
     CFPreferencesSetAppValue(k, (__bridge CFPropertyListRef)value, app);
+    CFPreferencesSetValue(k, (__bridge CFPropertyListRef)value, app, kCFPreferencesAnyUser, kCFPreferencesAnyHost);
     CFPreferencesAppSynchronize(app);
 }
 
