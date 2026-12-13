@@ -537,7 +537,8 @@ static void LDDApplyKeyboardBackground(id object, LDDTheme *theme) {
 static char kLDDKeyOverlayKey;
 static char kLDDKeyOverlaySigKey;
 
-static void LDDApplyKeyImageOverlay(UIView *layout, LDDTheme *theme) {
+static void LDDApplyKeyImageOverlay(id object, LDDTheme *theme) {
+    UIView *layout = (UIView *)object;
     if (!layout || !theme) return;
     UIView *overlay = objc_getAssociatedObject(layout, &kLDDKeyOverlayKey);
     if (theme.keyImages.count == 0) {
