@@ -105,54 +105,101 @@ fi
 
 echo "====== 校验 arm64e: chained fixups + PTR_ARM64E ======"
 # 核心指标：arm64e 进程（设置 / Preferences）在 iOS 15+ 只接受
-# LC_DYLD_CHAINED_FIXUPS，且每个段的 pointer_format 必须是 PTR_ARM64E 系列
+# LC_DYLD_CHAINED_FIXUPS，且段的 pointer_format 必须是 PTR_ARM64E 系列
 # （1=PTR_ARM64E、9=PTR_ARM64E_USERLAND、12=PTR_ARM64E_USERLAND24）。
-# LLVM 的 ld64.lld 只会写 PTR_64(2)，所以必须用 Xcode 的 Apple ld64 构建。
-shopt -s nullglob
-binaries=(.theos/obj*/LowKeyKeyboard.dylib .theos/obj*/*/LowKeyKeyboard.dylib .theos/obj*/*/*/LowKeyKeyboard.dylib)
-if [[ ${#binaries[@]} -eq 0 ]]; then
-  echo "提示：未找到 .theos/obj* 中间产物，跳过校验（打包已成功）。"
-else
-  for fat in "${binaries[@]}"; do
-    command -v lipo >/dev/null 2>&1 || continue
-    if lipo -info "$fat" 2>/dev/null | grep -q arm64e; then
-      thin="$(mktemp)"; lipo -thin arm64e "$fat" -output "$thin"
-      subtype="$(od -An -t x1 -j 8 -N 4 "$thin" | tr -d '[:space:]')"
-      echo "$(basename "$fat") arm64e cpusubtype = $subtype"
-      if [[ "$subtype" != "02000080" ]]; then
-        echo "错误：arm64e cpusubtype 不是 0x80000002（实际 $subtype）。" >&2
-        rm -f "$thin"; exit 1
-      fi
-      python3 - "$thin" <<'PYCHECK'
-import struct, sys
-d = open(sys.argv[1], 'rb').read()
-ncmds = struct.unpack_from('<I', d, 16)[0]
-off, lc = 32, None
-for _ in range(ncmds):
-    cmd, sz = struct.unpack_from('<II', d, off)
-    if cmd == 0x80000034:
-        lc = off
-    off += sz
-if lc is None:
-    sys.exit('错误：arm64e 切片没有 LC_DYLD_CHAINED_FIXUPS')
-dataoff = struct.unpack_from('<I', d, lc + 8)[0]
-so = struct.unpack_from('<I', d, dataoff + 4)[0]
-sii = dataoff + so
-count = struct.unpack_from('<I', d, sii)[0]
-fmts = set()
-for i in range(count):
-    o = struct.unpack_from('<I', d, sii + 4 + 4 * i)[0]
-    if o == 0:
-        continue
-    fmts.add(struct.unpack_from('<H', d, sii + o + 6)[0])
-print('  arm64e pointer_format =', sorted(fmts))
-if not fmts or not fmts <= {1, 9, 12}:
-    sys.exit('错误：pointer_format 必须是 1/9/12（PTR_ARM64E 系列），实际 %s' % sorted(fmts))
+# LLVM 的 ld64.lld 只会写 PTR_64_OFFSET(6)，所以必须用 Xcode 的 Apple ld64。
+# 这里直接查最终 deb 里的 dylib：Theos 中间产物是按架构分开的薄文件，
+# 用 lipo -thin 会失败，所以自己解析 fat 头取 arm64e 切片。
+python3 - packages_final/*.deb <<'PYCHECK'
+import glob, os, shutil, struct, subprocess, sys, tempfile
+
+CPU_ARM64 = 0x0100000C
+SUBTYPE_ARM64E = 0x80000002
+LC_DYLD_CHAINED_FIXUPS = 0x80000034
+LC_DYLD_INFO = {0x22, 0x80000022}
+ALLOWED = {1: 'PTR_ARM64E', 9: 'PTR_ARM64E_USERLAND', 12: 'PTR_ARM64E_USERLAND24'}
+
+
+def slices(data):
+    """返回 [(cputype, cpusubtype, bytes)]，兼容 thin 与 fat。"""
+    magic = data[:4]
+    if magic in (b'\xca\xfe\xba\xbe', b'\xca\xfe\xba\xbf'):
+        wide = magic == b'\xca\xfe\xba\xbf'
+        n = struct.unpack_from('>I', data, 4)[0]
+        out = []
+        for i in range(n):
+            if wide:
+                ct, cst, off, size = struct.unpack_from('>iiQQ', data, 8 + 32 * i)
+            else:
+                ct, cst, off, size = struct.unpack_from('>iiII', data, 8 + 20 * i)
+            out.append((ct, cst, data[off:off + size]))
+        return out
+    ct, cst = struct.unpack_from('<ii', data, 4)
+    return [(ct, cst, data)]
+
+
+def check_arm64e(blob, where):
+    ncmds = struct.unpack_from('<I', blob, 16)[0]
+    off, fix = 32, None
+    legacy = False
+    for _ in range(ncmds):
+        cmd, size = struct.unpack_from('<II', blob, off)
+        if cmd == LC_DYLD_CHAINED_FIXUPS:
+            fix = off
+        if cmd in LC_DYLD_INFO:
+            legacy = True
+        off += size
+    if legacy:
+        sys.exit('%s: 仍有 legacy LC_DYLD_INFO，arm64e 进程会拒绝加载该镜像' % where)
+    if fix is None:
+        sys.exit('%s: 缺少 LC_DYLD_CHAINED_FIXUPS' % where)
+    dataoff, datasize = struct.unpack_from('<II', blob, fix + 8)
+    b = blob[dataoff:dataoff + datasize]
+    version, starts = struct.unpack_from('<II', b, 0)
+    seg_count = struct.unpack_from('<I', b, starts)[0]
+    formats, pages = set(), 0
+    for i in range(seg_count):
+        rel = struct.unpack_from('<I', b, starts + 4 + 4 * i)[0]
+        if rel == 0:
+            continue
+        pos = starts + rel
+        fmt = struct.unpack_from('<H', b, pos + 6)[0]
+        formats.add(fmt)
+        pages += struct.unpack_from('<H', b, pos + 20)[0]
+    names = [ALLOWED.get(f, str(f)) for f in sorted(formats)]
+    print('  %s: fixups_version=%d pointer_format=%s pages=%d' % (where, version, names, pages))
+    if not formats or not formats <= set(ALLOWED):
+        sys.exit('%s: pointer_format 必须是 PTR_ARM64E 系列 %s，实际 %s'
+                 % (where, sorted(ALLOWED), sorted(formats)))
+    if pages == 0:
+        sys.exit('%s: 链没有任何页，fixup 表为空' % where)
+
+
+ok = False
+for deb in sys.argv[1:]:
+    tmp = tempfile.mkdtemp()
+    try:
+        subprocess.run(['dpkg-deb', '-x', deb, tmp], check=True)
+        paths = glob.glob(os.path.join(tmp, '**', 'LowKeyKeyboard.dylib'), recursive=True)
+        if not paths:
+            sys.exit('%s: 包内没有 LowKeyKeyboard.dylib' % os.path.basename(deb))
+        data = open(paths[0], 'rb').read()
+        found = False
+        for ctype, csub, blob in slices(data):
+            if ctype != CPU_ARM64 or (csub & 0xFFFFFFFF) != SUBTYPE_ARM64E:
+                continue
+            found = True
+            check_arm64e(blob, '%s arm64e' % os.path.basename(deb))
+            ok = True
+        if not found:
+            print('  %s: 只有 arm64 切片（该包不可能注入设置进程）' % os.path.basename(deb))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+if not ok:
+    sys.exit('两个包都没有合格的 arm64e 切片，拒绝交付')
+print('  ✓ arm64e 切片格式合格')
 PYCHECK
-      rm -f "$thin"
-    fi
-  done
-fi
 
 echo "====== 入口 plist 与架构自检 ======"
 for deb in packages_final/*.deb; do
