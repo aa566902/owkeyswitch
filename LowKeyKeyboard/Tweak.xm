@@ -1706,10 +1706,14 @@ static NSArray<NSDictionary *> *LDDRefineItemsToCaps(NSArray<NSDictionary *> *it
         while (x1 < wx1 && LDDCapColCov(buf, stride, x1 + 1, y0, y1) >= kCov) x1++;
 
         CGFloat capW = (CGFloat)(x1 - x0 + 1), capH = (CGFloat)(y1 - y0 + 1);
+        // 量到窗口边上说明这一段的另一头还在外面（多半是两键连成一片被窗口截断），
+        // 不能拿这种半截数据去摆格子。
+        BOOL touched = (x0 <= wx0 || x1 >= wx1 || y0 <= wy0 || y1 >= wy1);
         // 键帽永远比格子小一圈，量出来比格子还大就说明两键连成一片了
         // （空格和「中英」之间只有 1pt 缝，最容易并进去）。宁可这颗不居中，
         // 也不能让一张图里装两颗键。
-        if (capW < cellPx.size.width * 0.55 || capW > cellPx.size.width * 1.12 + 3.0 ||
+        if (touched ||
+            capW < cellPx.size.width * 0.55 || capW > cellPx.size.width * 1.12 + 3.0 ||
             capH < cellPx.size.height * 0.55 || capH > cellPx.size.height * 1.12 + 3.0) {
             missed++;
             [out addObject:item];
