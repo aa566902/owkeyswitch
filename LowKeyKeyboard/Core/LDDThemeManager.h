@@ -17,6 +17,8 @@ extern NSString *const LDDSwitchStateDidChangeNotification;
 extern "C" {
 #endif
 void LDDDiagLog(NSString *fmt, ...);
+/// 换肤/开关变化后调用，让本进程重新读取偏好（不做 I/O 缓存）
+void LDDInvalidatePrefsCache(void);
 #ifdef __cplusplus
 }
 #endif

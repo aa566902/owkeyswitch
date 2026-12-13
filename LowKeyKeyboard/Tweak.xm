@@ -16,6 +16,7 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <unistd.h>
+#import <mach-o/dyld.h>
 #import "Core/LDDThemeManager.h"
 #import "Core/LDDTheme.h"
 
@@ -77,6 +78,59 @@ static void LDDCountKeyCaps(UIView *view, NSInteger *count) {
     if (!view) return;
     if (LDDIsKeyCapView(view)) (*count)++;
     for (UIView *sub in view.subviews) LDDCountKeyCaps(sub, count);
+}
+
+#pragma mark - 弱引用注册表（iOS 16.2 关键）
+
+// iOS 16 起系统键盘改为「进程外渲染」：App 进程里只剩
+// UIInputSetHostView -> _UIRemoteKeyboardPlaceholderView 占位视图，
+// 真正的 UIKeyboardLayoutStar / UIKBKeyView 在键盘进程（kbd）里。
+// 而 kbd 不是 UIApplication 应用，拿不到 UIApplication.windows，
+// 所以必须自己登记见过的键盘视图，刷新时直接按登记表来。
+static NSHashTable *LDDKeyViewRegistry(void) {
+    static NSHashTable *table;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        table = [NSHashTable weakObjectsHashTable];
+    });
+    return table;
+}
+
+static NSHashTable *LDDLayoutRegistry(void) {
+    static NSHashTable *table;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        table = [NSHashTable weakObjectsHashTable];
+    });
+    return table;
+}
+
+/// 安全获取 App 窗口列表：kbd / 守护进程里 UIApplication 可能不存在。
+static NSArray<UIWindow *> *LDDAppWindows(void) {
+    Class appCls = NSClassFromString(@"UIApplication");
+    if (!appCls || ![appCls respondsToSelector:@selector(sharedApplication)]) return @[];
+    @try {
+        id app = [appCls performSelector:@selector(sharedApplication)];
+        if (!app) return @[];
+        NSArray *windows = [app valueForKey:@"windows"];
+        if ([windows isKindOfClass:[NSArray class]]) return windows;
+    } @catch (__unused NSException *e) {}
+    return @[];
+}
+
+/// 登记键盘布局视图（UIKeyboardLayoutStar 等）
+static void LDDRegisterLayout(UIView *view) {
+    if (!view) return;
+    NSString *cls = NSStringFromClass([view class]);
+    if ([cls rangeOfString:@"KeyboardLayout" options:NSCaseInsensitiveSearch].location == NSNotFound) return;
+    [LDDLayoutRegistry() addObject:view];
+}
+
+/// 递归登记某个子树里的全部键帽
+static void LDDRegisterKeyViewsIn(UIView *view) {
+    if (!view) return;
+    if (LDDIsKeyCapView(view)) [LDDKeyViewRegistry() addObject:view];
+    for (UIView *sub in view.subviews) LDDRegisterKeyViewsIn(sub);
 }
 
 #pragma mark - 按键名 / 字符
@@ -410,13 +464,26 @@ static void LDDApplyHostViewBackground(UIView *view, UIColor *color, BOOL restor
     }
 }
 
+static void LDDRemoveOverrideForKeyView(UIView *view) {
+    if (!view) return;
+    UIView *cover = objc_getAssociatedObject(view, &kLDDBackgroundImageViewKey);
+    [cover removeFromSuperview];
+    objc_setAssociatedObject(view, &kLDDBackgroundImageViewKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    UILabel *label = objc_getAssociatedObject(view, &kLDDGlyphLabelKey);
+    [label removeFromSuperview];
+    objc_setAssociatedObject(view, &kLDDGlyphLabelKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(view, &kLDDAppliedVersionKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
 static void LDDRefreshKeyboards(BOOL force) {
-    NSArray<UIWindow *> *windows = [UIApplication sharedApplication].windows;
+    NSArray<UIWindow *> *windows = LDDAppWindows();
 
     BOOL enabled = LDDIsEnabled();
     LDDTheme *theme = LDDCurrentTheme();
-    LDDDiagLog(@"[refresh] enabled=%d theme=%@ windows=%lu force=%d",
-               enabled, theme.name ?: @"(nil)", (unsigned long)windows.count, force);
+    LDDDiagLog(@"[refresh] enabled=%d theme=%@ windows=%lu force=%d keys=%lu layouts=%lu",
+               enabled, theme.name ?: @"(nil)", (unsigned long)windows.count, force,
+               (unsigned long)LDDKeyViewRegistry().allObjects.count,
+               (unsigned long)LDDLayoutRegistry().allObjects.count);
 
     if (!enabled) {
         // 关闭开关：立即清理覆盖层，恢复系统原生外观
@@ -426,6 +493,13 @@ static void LDDRefreshKeyboards(BOOL force) {
             NSMutableSet *visited = [NSMutableSet set];
             LDDApplyHostViewBackground(window, nil, YES, visited);
         }
+        for (UIView *keyView in [LDDKeyViewRegistry() allObjects]) {
+            LDDRemoveOverrideForKeyView(keyView);
+            objc_setAssociatedObject(keyView, &kLDDAppliedVersionKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        for (UIView *layout in [LDDLayoutRegistry() allObjects]) {
+            LDDRestoreKeyboardBackground(layout);
+        }
         return;
     }
 
@@ -433,40 +507,94 @@ static void LDDRefreshKeyboards(BOOL force) {
 
     NSInteger version = gLDDApplyVersion;
     NSInteger totalKeys = 0;
+
+    // 1) App 进程：常规窗口遍历（按钮、宿主视图等）
     for (UIWindow *window in windows) {
         LDDApplyRecursively(window, theme, version, force);
         LDDApplyLayoutsRecursively(window, NO, theme);
         NSMutableSet *visited = [NSMutableSet set];
         LDDApplyHostViewBackground(window, theme.keyboardBackground, NO, visited);
     }
-    // 统计本次实际命中的键帽数量（诊断用）
-    for (UIWindow *window in windows) {
-        for (UIView *sub in window.subviews) {
-            LDDCountKeyCaps(sub, &totalKeys);
+
+    // 2) 键盘进程：按登记表直接应用（这里是 iOS 16 键盘真正所在处）
+    for (UIView *keyView in [LDDKeyViewRegistry() allObjects]) {
+        if (![keyView isKindOfClass:[UIView class]]) continue;
+        if (!keyView.window) continue;   // 已退场的键帽不再处理
+        NSNumber *applied = objc_getAssociatedObject(keyView, &kLDDAppliedVersionKey);
+        if (force || applied.integerValue != version) {
+            LDDApplyStyleToKeyView(keyView, theme);
+            objc_setAssociatedObject(keyView, &kLDDAppliedVersionKey, @(version),
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
+        totalKeys++;
     }
-    LDDDiagLog(@"[refresh] keycaps matched=%ld", (long)totalKeys);
+    for (UIView *layout in [LDDLayoutRegistry() allObjects]) {
+        if (![layout isKindOfClass:[UIView class]]) continue;
+        LDDApplyKeyboardBackground(layout, theme);
+    }
+
+    LDDDiagLog(@"[refresh] keycaps matched=%ld (registry=%lu)",
+               (long)totalKeys, (unsigned long)LDDKeyViewRegistry().allObjects.count);
 }
 
 static void LDDPreferencesChanged(CFNotificationCenterRef center, void *observer,
                                   CFStringRef name, const void *object, CFDictionaryRef userInfo) {
     gLDDApplyVersion += 1;
+    LDDInvalidatePrefsCache();
     dispatch_async(dispatch_get_main_queue(), ^{
+        [[LDDThemeManager shared] reloadThemes];
         LDDRefreshKeyboards(YES);
     });
 }
 
 #pragma mark - Hooks
 
-%hook UIKBKeyView
+static BOOL gLDDLoggedKeyHook = NO;
+static BOOL gLDDLoggedLayoutDump = NO;
+
+// 键帽容器：比逐个 UIKBKeyView 更可靠。iOS 16 的键帽可能由子类实现
+// layoutSubviews，基类 hook 不一定被调用；从 keyplane 往下整棵子树刷一遍，
+// 类名识别用启发式，能覆盖不同版本的真实类名差异。
+%hook UIKBKeyplaneView
 
 - (void)layoutSubviews {
     %orig;
-    if (!LDDIsEnabled()) return;
-    LDDTheme *theme = LDDCurrentTheme();
-    if (!theme) return;
-    LDDApplyStyleToKeyView(self, theme);
-    objc_setAssociatedObject(self, &kLDDAppliedVersionKey, @(gLDDApplyVersion), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    @try {
+        LDDRegisterKeyViewsIn((UIView *)self);
+        if (!gLDDLoggedKeyHook) {
+            gLDDLoggedKeyHook = YES;
+            LDDDiagLog(@"[hook] UIKBKeyplaneView layoutSubviews first fired");
+        }
+        if (!LDDIsEnabled()) return;
+        LDDTheme *theme = LDDCurrentTheme();
+        if (!theme) return;
+        LDDApplyRecursively((UIView *)self, theme, gLDDApplyVersion, NO);
+    } @catch (__unused NSException *e) {}
+}
+
+%end
+
+%hook UIKBKeyView
+
+- (void)didMoveToWindow {
+    %orig;
+    [LDDKeyViewRegistry() addObject:self];
+}
+
+- (void)layoutSubviews {
+    %orig;
+    [LDDKeyViewRegistry() addObject:self];
+    if (!gLDDLoggedKeyHook) {
+        gLDDLoggedKeyHook = YES;
+        LDDDiagLog(@"[hook] UIKBKeyView layoutSubviews first fired (this process owns keyboard views)");
+    }
+    @try {
+        if (!LDDIsEnabled()) return;
+        LDDTheme *theme = LDDCurrentTheme();
+        if (!theme) return;
+        LDDApplyStyleToKeyView(self, theme);
+        objc_setAssociatedObject(self, &kLDDAppliedVersionKey, @(gLDDApplyVersion), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } @catch (__unused NSException *e) {}
 }
 
 - (void)setHighlighted:(BOOL)highlighted {
@@ -487,9 +615,21 @@ static void LDDPreferencesChanged(CFNotificationCenterRef center, void *observer
 
 - (void)layoutSubviews {
     %orig;
-    if (!LDDIsEnabled()) return;
-    LDDApplyKeyboardBackground(self, LDDCurrentTheme());
-    LDDApplyRecursively(self, LDDCurrentTheme(), gLDDApplyVersion, NO);
+    LDDRegisterLayout((UIView *)self);
+    if (!gLDDLoggedLayoutDump) {
+        gLDDLoggedLayoutDump = YES;
+        NSMutableArray *lines = [NSMutableArray array];
+        NSInteger keycaps = 0;
+        LDDDumpViewHierarchy((UIView *)self, 0, lines, &keycaps);
+        LDDDiagLog(@"[dump] keyboard layout tree, keycap-like=%ld, total lines=%lu\n%@",
+                   (long)keycaps, (unsigned long)lines.count,
+                   [lines componentsJoinedByString:@"\n"]);
+    }
+    @try {
+        if (!LDDIsEnabled()) return;
+        LDDApplyKeyboardBackground(self, LDDCurrentTheme());
+        LDDApplyRecursively(self, LDDCurrentTheme(), gLDDApplyVersion, NO);
+    } @catch (__unused NSException *e) {}
 }
 
 %end
@@ -498,8 +638,11 @@ static void LDDPreferencesChanged(CFNotificationCenterRef center, void *observer
 
 - (void)layoutSubviews {
     %orig;
-    if (!LDDIsEnabled()) return;
-    LDDApplyKeyboardBackground(self, LDDCurrentTheme());
+    LDDRegisterLayout((UIView *)self);
+    @try {
+        if (!LDDIsEnabled()) return;
+        LDDApplyKeyboardBackground(self, LDDCurrentTheme());
+    } @catch (__unused NSException *e) {}
 }
 
 %end
@@ -531,13 +674,27 @@ static void LDDPreferencesChanged(CFNotificationCenterRef center, void *observer
     %orig;
     LDDDiagLog(@"[hook] UIInputWindowController viewDidAppear, enabled=%d", LDDIsEnabled());
     dispatch_async(dispatch_get_main_queue(), ^{
+        @try {
+            // 记录当前输入法标识：若是 com.tencent.xin.keyboard / com.baidu... 等
+            // 第三方输入法，键盘根本不是系统键盘，任何 UIKBKeyView 主题都不会生效。
+            Class c = NSClassFromString(@"UIKeyboardInputModeController");
+            if (c && [c respondsToSelector:@selector(sharedInputModeController)]) {
+                id ctrl = [c performSelector:@selector(sharedInputModeController)];
+                id mode = [ctrl valueForKey:@"currentInputMode"];
+                id ident = [mode valueForKey:@"identifier"];
+                LDDDiagLog(@"[diag] current inputMode=%@", ident ?: @"(nil)");
+            }
+            BOOL remote = NSClassFromString(@"_UIRemoteKeyboardPlaceholderView") != Nil;
+            if (remote) LDDDiagLog(@"[diag] keyboard is out-of-process (placeholder exists)");
+        } @catch (__unused NSException *e) {}
+
         LDDRefreshKeyboards(YES);
-        // 只 dump 一次键盘视图层级，确认真实类名
+        // 只 dump 一次 App 侧键盘视图层级，确认真实类名
         if (!gLDDDidDumpHierarchy) {
             gLDDDidDumpHierarchy = YES;
             NSMutableArray *lines = [NSMutableArray array];
             NSInteger keycaps = 0;
-            for (UIWindow *window in [UIApplication sharedApplication].windows) {
+            for (UIWindow *window in LDDAppWindows()) {
                 [lines addObject:[NSString stringWithFormat:@"WINDOW %@", NSStringFromClass([window class])]];
                 LDDDumpViewHierarchy(window, 0, lines, &keycaps);
             }
@@ -553,7 +710,14 @@ static void LDDPreferencesChanged(CFNotificationCenterRef center, void *observer
 
 %ctor {
     @autoreleasepool {
-        LDDDiagLog(@"[ctor] tweak loaded in process, pid=%d", getpid());
+        char exePath[1024] = {0};
+        uint32_t exeSize = sizeof(exePath);
+        _NSGetExecutablePath(exePath, &exeSize);
+        NSString *bundleID = [NSBundle mainBundle].bundleIdentifier ?: @"(nil)";
+        LDDDiagLog(@"[ctor] pid=%d exe=%s bundle=%@ uiapp=%d keyview=%d",
+                   getpid(), exePath, bundleID,
+                   NSClassFromString(@"UIApplication") ? 1 : 0,
+                   NSClassFromString(@"UIKBKeyView") ? 1 : 0);
         // 注意：不能在启动时因"键盘类尚未加载"而早退，否则 Darwin 通知
         // 无法注册，导致换肤必须注销才生效。通知注册与类是否加载无关。
         [LDDThemeManager shared];

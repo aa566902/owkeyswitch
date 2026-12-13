@@ -12,6 +12,18 @@
 	-->
 	<key>Filter</key>
 	<dict>
+		<!--
+		  v1.0.5：iOS 16 起系统键盘是「进程外渲染」。
+		  App 进程里只有 UIInputSetHostView + _UIRemoteKeyboardPlaceholderView，
+		  真正的 UIKeyboardLayoutStar / UIKBKeyView 在键盘进程 /usr/libexec/kbd 里，
+		  所以必须保证 kbd 也被注入 —— 这是此前"日志里只有 App、永远 0 个键帽"的根因。
+		-->
+		<key>Executables</key>
+		<array>
+			<string>kbd</string>
+			<string>SpringBoard</string>
+			<string>Preferences</string>
+		</array>
 		<key>Bundles</key>
 		<array>
 			<string>com.apple.UIKit</string>

@@ -1,7 +1,7 @@
 Package: com.lowkey.keyboard
 Name: 低调键盘
-Version: 1.0.4
-Description: iOS 16.0–17.x 原生键盘皮肤替换。内置多套皮肤，支持导入 ZIP 素材，兼容微信输入法 / 百度输入法皮肤包。仅重绘外观，不读取输入内容。1.0.4 关键修复：dylib 改为安装到 ElleKit 实际扫描的 /usr/lib/TweakInject（多巴胺下即 /var/jb/usr/lib/TweakInject），此前装在旧版 Substrate 目录导致 tweak 从未被注入、皮肤必然不生效；filter 补上真实 Bundles/Classes 条件（ElleKit 要求至少命中一项，空 Filter 等于不注入）；设置面板新增运行诊断。1.0.3：多路径偏好、底板兜底、诊断日志。1.0.2：绝对 plist 路径、短通知名、UIInputWindowController 入口。1.0.1：arm64+arm64e 双架构，修复设置入口不显示。
+Version: 1.0.5
+Description: iOS 16.0–17.x 原生键盘皮肤替换。内置多套皮肤，支持导入 ZIP 素材，兼容微信输入法 / 百度输入法皮肤包。仅重绘外观，不读取输入内容。1.0.5 关键修复：iOS 16 起系统键盘改为进程外渲染，键帽实际在 /usr/libexec/kbd 进程；此前 tweak 只作用于 App 进程，所以永远命中 0 个键帽。本版在 filter 中显式加入 kbd，并改为「弱引用登记键帽」的刷新方式（kbd 没有 UIApplication，拿不到 windows），换肤通知后直接重绘已登记的键帽；同时为守护进程补充 /var/jb/var/mobile 路径的皮肤与偏好读取，诊断日志多路径写入。1.0.4：修正 dylib 安装路径到 ElleKit 扫描的 /usr/lib/TweakInject 并补全 Filter。1.0.3：多路径偏好与诊断。1.0.2：绝对 plist 路径、短通知名。1.0.1：arm64+arm64e 双架构。
 Depiction: iOS 16.0–17.x 原生键盘皮肤，卡片式设置面板，实时预览，支持 ZIP 皮肤导入。
 Maintainer: 低调
 Author: 低调

@@ -432,9 +432,10 @@
 #pragma mark - 诊断
 
 - (NSArray<NSString *> *)lddDiagPaths {
-    return @[@"/tmp/lowkey_diag.log",
-             @"/var/jb/tmp/lowkey_diag.log",
-             @"/var/mobile/Library/Logs/lowkey_diag.log"];
+    return @[@"/var/jb/tmp/lowkey_diag.log",
+             @"/var/jb/var/mobile/Library/Logs/lowkey_diag.log",
+             @"/var/mobile/Library/Logs/lowkey_diag.log",
+             @"/tmp/lowkey_diag.log"];
 }
 
 /// 合并所有候选路径的日志（App 与设置面板可能分别写在不同路径）
@@ -455,8 +456,10 @@
     if (!content.length) {
         return @"还没有诊断记录。\n请先打开备忘录或微信弹出一次键盘，再回到本页查看。";
     }
-    NSMutableOrderedSet<NSString *> *appProcs = [NSMutableOrderedSet orderedSet];
-    BOOL ctorInApp = NO;
+    NSMutableOrderedSet<NSString *> *procs = [NSMutableOrderedSet orderedSet];
+    NSMutableOrderedSet<NSString *> *kbProcs = [NSMutableOrderedSet orderedSet];
+    BOOL keyHookFired = NO;
+    NSString *inputMode = nil;
     NSString *lastRefresh = nil;
     for (NSString *line in [content componentsSeparatedByString:@"\n"]) {
         if (![line hasPrefix:@"["]) continue;
@@ -464,19 +467,37 @@
         if (rb.location == NSNotFound) continue;
         NSString *proc = [line substringWithRange:NSMakeRange(1, rb.location - 1)];
         if ([proc isEqualToString:@"Preferences"]) continue; // 设置面板自身的日志不算
-        if ([line containsString:@"[ctor] tweak loaded"]) {
-            ctorInApp = YES;
-            [appProcs addObject:proc];
+        if ([line containsString:@"[ctor] pid="]) [procs addObject:proc];
+        if ([line containsString:@"/usr/libexec/kbd"] || [proc isEqualToString:@"kbd"]) {
+            [kbProcs addObject:proc];
+        }
+        if ([line containsString:@"UIKBKeyView layoutSubviews first fired"]) {
+            keyHookFired = YES;
+            [kbProcs addObject:proc];
+        }
+        if ([line containsString:@"[diag] current inputMode="]) {
+            NSRange r = [line rangeOfString:@"[diag] current inputMode="];
+            inputMode = [line substringFromIndex:NSMaxRange(r)];
         }
         if ([line containsString:@"[refresh]"]) lastRefresh = line;
     }
-    if (ctorInApp) {
-        NSMutableString *s = [NSMutableString stringWithFormat:@"✅ 已注入 %lu 个 App 进程", (unsigned long)appProcs.count];
-        if (appProcs.count) [s appendFormat:@"\n%@", [[appProcs array] componentsJoinedByString:@", "]];
-        if (lastRefresh.length) [s appendFormat:@"\n%@", lastRefresh];
-        return s;
+
+    NSMutableString *s = [NSMutableString string];
+    [s appendFormat:@"已注入进程 %lu 个", (unsigned long)procs.count];
+    if (procs.count) {
+        NSArray *arr = [procs array];
+        NSArray *tail = arr.count > 6 ? [arr subarrayWithRange:NSMakeRange(arr.count - 6, 6)] : arr;
+        [s appendFormat:@"（最近：%@）", [tail componentsJoinedByString:@", "]];
     }
-    return @"❌ 尚未检测到注入到 App。\n请先弹一次键盘再回到本页；若仍无记录，请点下方复制日志发给作者。";
+    if (kbProcs.count > 0) {
+        [s appendFormat:@"\n✅ 键盘进程已注入：%@", [[kbProcs array] componentsJoinedByString:@", "]];
+    } else {
+        [s appendString:@"\n⚠️ 未捕获到键盘进程(kbd)日志"];
+    }
+    if (keyHookFired) [s appendString:@"\n✅ 已接管键帽 UIKBKeyView"];
+    if (inputMode.length) [s appendFormat:@"\n当前输入法：%@", inputMode];
+    if (lastRefresh.length) [s appendFormat:@"\n%@", lastRefresh];
+    return s;
 }
 
 - (void)copyDiagTapped {

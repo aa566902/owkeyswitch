@@ -28,7 +28,9 @@ static NSString *const kLDDSelectedKey = @"selectedSkin";
 //   3) 全程写诊断日志，便于确认 tweak 进程到底读到了什么。
 // =====================================================================
 
-// 全局可写诊断日志（/tmp 沙盒内外均可写）。Tweak.xm 会写同一个文件。
+// 全局可写诊断日志。Tweak.xm 会写同一个文件。
+// 注意：iOS 16 的系统键盘在独立进程 kbd 中渲染，kbd 的沙盒比 App 更严，
+// 因此这里同时尝试多条路径（写成功哪条算哪条），设置页读取时也会全部扫一遍。
 void LDDDiagLog(NSString *fmt, ...) {
     va_list args; va_start(args, fmt);
     NSString *msg = [[NSString alloc] initWithFormat:fmt arguments:args];
@@ -36,40 +38,40 @@ void LDDDiagLog(NSString *fmt, ...) {
     NSString *proc = [NSProcessInfo processInfo].processName ?: @"?";
     NSString *line = [NSString stringWithFormat:@"[%@] %@\n", proc, msg];
 
-    // 多路径写入：tweak 注入到沙盒 App 后，/tmp 可能被沙盒重定向，
-    // 因此额外写 Dopamine 全进程可访问的 /var/jb/tmp 与全局 Logs 目录。
     static NSArray<NSString *> *paths;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        NSMutableArray *arr = [NSMutableArray arrayWithObject:@"/tmp/lowkey_diag.log"];
-        BOOL isDir = NO;
+        NSMutableArray *arr = [NSMutableArray array];
+        NSFileManager *fm = [NSFileManager defaultManager];
         // rootless：Dopamine 会给所有进程 /var/jb 的 sandbox extension
-        if ([[NSFileManager defaultManager] fileExistsAtPath:@"/var/jb"]) {
-            [[NSFileManager defaultManager] createDirectoryAtPath:@"/var/jb/tmp"
-                                      withIntermediateDirectories:YES
-                                                       attributes:nil
-                                                            error:NULL];
+        if ([fm fileExistsAtPath:@"/var/jb"]) {
+            [fm createDirectoryAtPath:@"/var/jb/tmp" withIntermediateDirectories:YES attributes:nil error:NULL];
             [arr addObject:@"/var/jb/tmp/lowkey_diag.log"];
+            // kbd 等守护进程通常只能沿 /var/jb 这个 bind mount 访问用户目录
+            [fm createDirectoryAtPath:@"/var/jb/var/mobile/Library/Logs"
+                withIntermediateDirectories:YES attributes:nil error:NULL];
+            [arr addObject:@"/var/jb/var/mobile/Library/Logs/lowkey_diag.log"];
         }
-        // rootful：全局 Logs 目录
-        if ([[NSFileManager defaultManager] fileExistsAtPath:@"/var/mobile/Library" isDirectory:&isDir] && isDir) {
-            [[NSFileManager defaultManager] createDirectoryAtPath:@"/var/mobile/Library/Logs"
-                                      withIntermediateDirectories:YES
-                                                       attributes:nil
-                                                            error:NULL];
-            [arr addObject:@"/var/mobile/Library/Logs/lowkey_diag.log"];
-        }
+        [fm createDirectoryAtPath:@"/var/mobile/Library/Logs"
+            withIntermediateDirectories:YES attributes:nil error:NULL];
+        [arr addObject:@"/var/mobile/Library/Logs/lowkey_diag.log"];
+        [arr addObject:@"/tmp/lowkey_diag.log"];
+        NSString *tmp = NSTemporaryDirectory();
+        if (tmp.length) [arr addObject:[tmp stringByAppendingPathComponent:@"lowkey_diag.log"]];
         paths = [arr copy];
     });
 
+    const char *utf8 = line.UTF8String;
+    size_t len = strlen(utf8);
+    BOOL wroteAny = NO;
     for (NSString *p in paths) {
         FILE *f = fopen(p.UTF8String, "a");
-        if (f) {
-            fwrite(line.UTF8String, 1, line.length, f);
-            fclose(f);
-            break; // 写成功一处即可，避免重复占空间（优先 /tmp）
-        }
+        if (!f) continue;
+        fwrite(utf8, 1, len, f);
+        fclose(f);
+        wroteAny = YES;
     }
+    (void)wroteAny;
 }
 
 static NSArray<NSString *> *LDDSharedPrefsPaths(void) {
@@ -82,6 +84,35 @@ static NSArray<NSString *> *LDDSharedPrefsPaths(void) {
         ];
     });
     return paths;
+}
+
+static id LDDPreferencesCopy(NSString *key);
+static void LDDPreferencesSet(NSString *key, id value);
+
+// ---------------------------------------------------------------------
+//  进程内偏好缓存：键盘每次 layoutSubviews 都会问一次 enabled/theme，
+//  若每次都读 plist 会造成明显卡顿（尤其 kbd 进程）。这里按"代"缓存，
+//  收到换肤通知时由 LDDInvalidatePrefsCache() 让缓存失效。
+// ---------------------------------------------------------------------
+static NSMutableDictionary<NSString *, id> *gLDDCache;
+static NSInteger gLDDCacheGeneration = -1;
+static NSInteger gLDDGeneration = 0;
+
+void LDDInvalidatePrefsCache(void) {
+    gLDDGeneration += 1;
+}
+
+static id LDDPreferencesCopyCached(NSString *key) {
+    if (!gLDDCache) gLDDCache = [NSMutableDictionary dictionary];
+    if (gLDDCacheGeneration != gLDDGeneration) {
+        [gLDDCache removeAllObjects];
+        gLDDCacheGeneration = gLDDGeneration;
+    }
+    id hit = gLDDCache[key];
+    if (hit) return hit;
+    id value = LDDPreferencesCopy(key);
+    if (value) gLDDCache[key] = value;
+    return value;
 }
 
 static NSMutableDictionary *LDDReadSharedPrefsAtPath(NSString *path) {
@@ -304,18 +335,48 @@ static NSString *LDDMatchImage(NSArray<NSString *> *files, NSArray<NSString *> *
 
 - (instancetype)init {
     if ((self = [super init])) {
-        _rootDirectory = @"/var/mobile/Library/LowKeyKeyboard";
         _mutableThemes = [NSMutableArray array];
     }
     return self;
+}
+
+/// 皮肤根目录候选：App 进程用 /var/mobile 正常路径；kbd 等被沙盒限制的
+/// 守护进程只能沿 Dopamine 的 /var/jb bind mount 访问同一个目录。
++ (NSArray<NSString *> *)rootDirectoryCandidates {
+    return @[@"/var/mobile/Library/LowKeyKeyboard",
+             @"/var/jb/var/mobile/Library/LowKeyKeyboard"];
+}
+
+- (NSString *)rootDirectory {
+    if (_rootDirectory) return _rootDirectory;
+    NSFileManager *fm = [NSFileManager defaultManager];
+    for (NSString *p in [LDDThemeManager rootDirectoryCandidates]) {
+        if ([fm isReadableFileAtPath:p]) { _rootDirectory = p; break; }
+    }
+    if (!_rootDirectory) _rootDirectory = [LDDThemeManager rootDirectoryCandidates].firstObject;
+    return _rootDirectory;
 }
 
 - (NSString *)skinsDirectory {
     return [self.rootDirectory stringByAppendingPathComponent:@"Skins"];
 }
 
+/// 所有可读取的皮肤目录（去重）
+- (NSArray<NSString *> *)readableSkinsDirectories {
+    NSMutableArray *result = [NSMutableArray array];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    for (NSString *root in [LDDThemeManager rootDirectoryCandidates]) {
+        NSString *skins = [root stringByAppendingPathComponent:@"Skins"];
+        if ([fm isReadableFileAtPath:skins] && ![result containsObject:skins]) {
+            [result addObject:skins];
+        }
+    }
+    if (result.count == 0) [result addObject:self.skinsDirectory];
+    return result;
+}
+
 - (BOOL)enabled {
-    id v = LDDPreferencesCopy(kLDDEnabledKey);
+    id v = LDDPreferencesCopyCached(kLDDEnabledKey);
     if ([v respondsToSelector:@selector(boolValue)]) return [v boolValue];
     return NO; // 默认关闭，需用户手动开启
 }
@@ -337,13 +398,18 @@ static NSString *LDDMatchImage(NSArray<NSString *> *files, NSArray<NSString *> *
     NSMutableArray *list = [NSMutableArray arrayWithArray:[LDDTheme builtinThemes]];
 
     NSFileManager *fm = [NSFileManager defaultManager];
-    NSArray<NSString *> *dirs = [fm contentsOfDirectoryAtPath:self.skinsDirectory error:NULL];
-    for (NSString *dir in dirs) {
-        NSString *full = [self.skinsDirectory stringByAppendingPathComponent:dir];
-        BOOL isDir = NO;
-        if (![fm fileExistsAtPath:full isDirectory:&isDir] || !isDir) continue;
-        LDDTheme *theme = [LDDTheme themeAtPath:full];
-        if (theme) [list addObject:theme];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    for (NSString *skinsDir in [self readableSkinsDirectories]) {
+        NSArray<NSString *> *dirs = [fm contentsOfDirectoryAtPath:skinsDir error:NULL];
+        for (NSString *dir in dirs) {
+            NSString *full = [skinsDir stringByAppendingPathComponent:dir];
+            BOOL isDir = NO;
+            if (![fm fileExistsAtPath:full isDirectory:&isDir] || !isDir) continue;
+            if ([seen containsObject:full]) continue;
+            [seen addObject:full];
+            LDDTheme *theme = [LDDTheme themeAtPath:full];
+            if (theme) [list addObject:theme];
+        }
     }
 
     [list sortUsingComparator:^NSComparisonResult(LDDTheme *a, LDDTheme *b) {
@@ -359,7 +425,7 @@ static NSString *LDDMatchImage(NSArray<NSString *> *files, NSArray<NSString *> *
 }
 
 - (nullable LDDTheme *)currentTheme {
-    NSString *selected = LDDPreferencesCopy(kLDDSelectedKey);
+    NSString *selected = LDDPreferencesCopyCached(kLDDSelectedKey);
     if (![selected isKindOfClass:[NSString class]] || selected.length == 0) {
         return self.themes.firstObject;
     }
