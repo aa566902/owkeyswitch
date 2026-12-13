@@ -12,7 +12,14 @@ extern NSString *const LDDThemeDidChangeNotification;
 extern NSString *const LDDSwitchStateDidChangeNotification;
 
 /// 写诊断日志到 /tmp/lowkey_diag.log（沙盒内外均可写），用于定位不生效问题
+/// 用 extern "C" 保证 .xm(ObjC++) 里调用时按 C 符号链接到 .m(ObjC) 的实现
+#ifdef __cplusplus
+extern "C" {
+#endif
 void LDDDiagLog(NSString *fmt, ...);
+#ifdef __cplusplus
+}
+#endif
 
 @interface LDDThemeManager : NSObject
 
