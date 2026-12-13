@@ -78,7 +78,5 @@ prefs arm64e cpusubtype = 02000080
 dpkg-deb: building package 'com.lowkeyswitch.tweak' in 'packages/com.lowkeyswitch.tweak_2.4.2_iphoneos-arm64.deb'.
 dpkg-deb: building package 'com.lowkeyswitch.tweak' in 'packages/com.lowkeyswitch.tweak_2.4.2_iphoneos-arm.deb'.
 ====== 完成 ======
--rw-r--r--  1 runner  staff    55K Dec 13 03:18 packages/com.lowkeyswitch.tweak_2.4.2_iphoneos-arm.deb
--rw-r--r--  1 runner  staff    55K Dec 13 03:18 packages/com.lowkeyswitch.tweak_2.4.2_iphoneos-arm64.deb
-To https://github.com/aa566902/owkeyswitch
- + bf1fd9c...ef2a24f HEAD -> ci (forced update)
+-rw-r--r--  1 runner  staff    55K Dec 13 03:41 packages/com.lowkeyswitch.tweak_2.4.2_iphoneos-arm.deb
+-rw-r--r--  1 runner  staff    55K Dec 13 03:41 packages/com.lowkeyswitch.tweak_2.4.2_iphoneos-arm64.deb
