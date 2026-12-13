@@ -100,6 +100,28 @@ static BOOL LDDIsKeyCapView(UIView *view) {
     if (![cls hasPrefix:@"UIKBKeyView"]) return NO;
     if ([cls rangeOfString:@"Keyplane" options:NSCaseInsensitiveSearch].location != NSNotFound) return NO;
 
+    // 按键预览气泡 / 放大镜 / 候选浮层：这些也是 UIKBKeyView，但尺寸会被
+    // transform 或 frame 放大，套上我们的覆盖层就会变成一大块黑底，
+    // 里面还显示内部布局名（Latin-Small-Letter-Small-Display）。
+    static NSArray<NSString *> *excludedWords;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        excludedWords = @[@"Popup", @"Popover", @"Magnifier", @"Callout", @"Prediction", @"Overlay"];
+    });
+    for (NSString *word in excludedWords) {
+        if ([cls rangeOfString:word options:NSCaseInsensitiveSearch].location != NSNotFound) return NO;
+    }
+    UIView *ancestor = view.superview;
+    for (NSInteger depth = 0; ancestor && depth < 4; depth++, ancestor = ancestor.superview) {
+        NSString *acls = NSStringFromClass([ancestor class]);
+        for (NSString *word in excludedWords) {
+            if ([acls rangeOfString:word options:NSCaseInsensitiveSearch].location != NSNotFound) return NO;
+        }
+    }
+    // 被缩放过的键帽（预览气泡常用 transform 放大）：bounds 没变但视觉很大
+    CATransform3D t = view.layer.transform;
+    if (fabs(t.m11 - 1.0) > 0.12 || fabs(t.m22 - 1.0) > 0.12) return NO;
+
     CGSize size = view.bounds.size;
     if (size.width < 16.0 || size.width > 280.0) return NO;
     if (size.height < 22.0 || size.height > 120.0) return NO;
@@ -201,6 +223,11 @@ static NSString *LDDGlyphForName(NSString *name) {
     if (m) return m;
     if ([n rangeOfString:@"Numbers"].location != NSNotFound) return @"123";
     if ([n rangeOfString:@"Letters"].location != NSNotFound) return @"ABC";
+    // 兜底前先排掉 iOS 内部布局名：Latin-Small-Letter-Small-Display、
+    // More-Key、Emoji-Key 之类。它们是键盘树里的节点名，不是给用户看的字符，
+    // 原样画到键帽上就是用户看到的「一行代码」。
+    if ([n rangeOfString:@"-"].location != NSNotFound) return nil;
+    if (n.length > 8) return nil;
     return n;
 }
 
@@ -308,7 +335,16 @@ static void LDDApplyStyleToKeyView(id object, LDDTheme *theme) {
     UIView *view = (UIView *)object;
     if (!view || !theme) return;
     if (gLDDInKeyStyle) return;
-    if (!LDDIsKeyCapView(view)) return;
+    if (!LDDIsKeyCapView(view)) {
+        // 视图已经不再是普通键帽（按键预览气泡、放大镜、被放大的临时层）：
+        // 必须把之前加的覆盖层藏掉。否则它的 autoresizingMask 会跟着放大，
+        // 变成压在键盘上的一大块纯色面板。
+        UIView *oldCover = objc_getAssociatedObject(view, &kLDDBackgroundImageViewKey);
+        if (oldCover) oldCover.hidden = YES;
+        UILabel *oldLabel = objc_getAssociatedObject(view, &kLDDGlyphLabelKey);
+        if (oldLabel) oldLabel.hidden = YES;
+        return;
+    }
 
     gLDDInKeyStyle = YES;
 
