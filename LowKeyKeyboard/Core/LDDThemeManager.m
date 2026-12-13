@@ -1655,7 +1655,13 @@ static NSDictionary *LDDJSONDictionaryAtPath(NSString *path) {
     [readme appendString:@"  数字键      1@3x.png  2@3x.png  …（九宫格同样是 1~9）\n"];
     [readme appendString:@"  功能键      空格@3x.png  删@3x.png  换行@3x.png  大小写@3x.png\n"];
     [readme appendString:@"              123@3x.png  表情@3x.png  中英@3x.png  符号@3x.png  语音@3x.png\n"];
-    [readme appendString:@"  同名重复    自动加 -2、-3 后缀\n\n"];
+    [readme appendString:@"  同名重复    自动加 -2、-3 后缀\n"];
+    [readme appendString:@"  表情键盘    emoji-1F600@3x.png …（按码点命名，避开 ZWJ 组合表情）\n\n"];
+    if ([kindSafe isEqualToString:@"emoji"]) {
+        [readme appendString:@"表情页说明：\n"];
+        [readme appendString:@"  自动翻页 + 逐类切换抓的，一个表情一张图，背景透明；\n"];
+        [readme appendString:@"  尺寸就是这个格子的尺寸（多为 40x40pt），换图保持同尺寸即可。\n\n"];
+    }
     [readme appendString:@"全键盘和九宫格怎么抓全：\n"];
     [readme appendString:@"  1. 系统键盘切到 26 键全键盘，点一次「抓取系统按键」；\n"];
     [readme appendString:@"  2. 切到九宫格（拼音 9 键），再点一次；\n"];
