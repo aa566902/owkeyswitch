@@ -630,9 +630,39 @@ static NSString *LDDMatchImage(NSArray<NSString *> *files, NSArray<NSString *> *
     return;
 }
 
+/// 1.0.54 生成的微信皮肤 skin.json 里只有 keys、没有任何颜色字段：
+/// 一旦逐键贴图没命中，键盘就一点变化都没有（1.0.54 的实测现象）。
+/// 1.0.55 起配色由适配器一起写出来，老皮肤在这里原地重建一次 ——
+/// 原始素材（style.ini / t26_pinyin.ini / 背景.png）都还在目录里，
+/// 重建后 fillMissingKeys 存在，之后每次都会直接跳过。
+static void LDDRepairLegacyWeChatSkin(NSString *dir) {
+    if (dir.length == 0) return;
+    NSString *jsonPath = [dir stringByAppendingPathComponent:@"skin.json"];
+    NSData *data = [NSData dataWithContentsOfFile:jsonPath];
+    if (data.length == 0) return;
+    id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+    if (![obj isKindOfClass:[NSDictionary class]]) return;
+    NSDictionary *old = obj;
+    if (old[@"fillMissingKeys"]) return;                                  // 已是新版
+    if (![LDDWeChatSkinAdapter isWeChatSkinAtDirectory:dir]) return;      // 不是微信皮肤
+
+    NSDictionary *fresh = [LDDWeChatSkinAdapter skinDictionaryForDirectory:dir
+                                                              suggestedName:old[@"name"]];
+    if (![fresh isKindOfClass:[NSDictionary class]]) return;
+    NSMutableDictionary *merged = [fresh mutableCopy];
+    if ([old[@"id"] isKindOfClass:[NSString class]]) merged[@"id"] = old[@"id"];
+    if ([old[@"name"] isKindOfClass:[NSString class]]) merged[@"name"] = old[@"name"];
+    NSData *out = [NSJSONSerialization dataWithJSONObject:merged
+                                                 options:NSJSONWritingPrettyPrinted
+                                                   error:NULL];
+    if ([out writeToFile:jsonPath atomically:YES]) {
+        NSLog(@"[wechat] repaired legacy skin: %@ (main=%@)", dir.lastPathComponent,
+              merged[@"key"][@"background"]);
+    }
+}
+
 - (void)reloadThemes {
-    [self ensureDirectories];
-    NSMutableArray *list = [NSMutableArray arrayWithArray:[LDDTheme builtinThemes]];
+    [self ensureDirectories];    NSMutableArray *list = [NSMutableArray arrayWithArray:[LDDTheme builtinThemes]];
 
     NSFileManager *fm = [NSFileManager defaultManager];
     NSMutableSet<NSString *> *seen = [NSMutableSet set];
@@ -656,6 +686,7 @@ static NSString *LDDMatchImage(NSArray<NSString *> *files, NSArray<NSString *> *
             // Skins 的「系统键盘_逐键_*」也一并忽略，避免列表里多出两套。
             if ([dir hasPrefix:@"系统键盘"]) continue;
             [seen addObject:full];
+            LDDRepairLegacyWeChatSkin(full);
             LDDTheme *theme = [LDDTheme themeAtPath:full];
             if (!theme) continue;
             if (theme.identifier.length && [seenIDs containsObject:theme.identifier]) continue;
@@ -746,6 +777,11 @@ static NSString *LDDCurrentInterfaceStyle(void) {
 - (BOOL)selectThemeWithIdentifier:(NSString *)identifier {
     if (![identifier isKindOfClass:[NSString class]] || identifier.length == 0) return NO;
     LDDPreferencesSet(kLDDSelectedKey, identifier);
+    // 选中一套皮肤（不是「原生」）= 用户明确要换肤。主开关这时还没开的话，
+    // 直接替他打开 —— 否则就是「导入了、打勾了、键盘一点反应没有」。
+    if (![identifier isEqualToString:@"lowkey.native"] && ![self enabled]) {
+        self.enabled = YES;
+    }
     LDDPostDarwinNotification(LDDThemeDidChangeNotification);
     return YES;
 }

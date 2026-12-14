@@ -75,6 +75,28 @@ static UIColor *LDDContrastingText(UIColor *bg) {
     return LDDColorIsDark(bg) ? [UIColor whiteColor] : [UIColor colorWithWhite:0.06 alpha:1.0];
 }
 
+/// UIColor -> "#RRGGBB"（skin.json 只认字符串色值）
+static NSString *LDDHexFromColor(UIColor *color) {
+    if (!color) return nil;
+    CGFloat r = 0, g = 0, b = 0, a = 1;
+    if (![color getRed:&r green:&g blue:&b alpha:&a]) return nil;
+    return [NSString stringWithFormat:@"#%02X%02X%02X",
+            (int)lround(r * 255.0), (int)lround(g * 255.0), (int)lround(b * 255.0)];
+}
+
+/// 提亮/压暗：amt > 0 向白靠，amt < 0 向黑靠
+static UIColor *LDDShiftColor(UIColor *color, CGFloat amt) {
+    if (!color) return nil;
+    CGFloat r = 0, g = 0, b = 0, a = 1;
+    if (![color getRed:&r green:&g blue:&b alpha:&a]) return color;
+    CGFloat target = amt >= 0 ? 1.0 : 0.0;
+    CGFloat k = fabs(amt);
+    return [UIColor colorWithRed:r + (target - r) * k
+                           green:g + (target - g) * k
+                            blue:b + (target - b) * k
+                           alpha:a];
+}
+
 #pragma mark - INI 解析
 
 /// 解析为 { sectionName: { key: value } }，忽略 ; 注释与行尾注释
@@ -329,6 +351,11 @@ static NSString *LDDResolveWeChatImage(NSString *token, NSString *dir) {
         [fm createDirectoryAtPath:keysDir withIntermediateDirectories:YES attributes:nil error:NULL];
 
         NSMutableDictionary<NSString *, NSString *> *keysMap = [NSMutableDictionary dictionary];
+        // 颜色方案：微信皮肤靠图，但系统键盘的字母键没有独立视图，逐键贴图
+        // 一旦有一环没对上（平面名/键名/几何），键盘就会「一点变化都没有」。
+        // 所以同时把整套配色写进 skin.json，让底色路径独立生效。
+        NSMutableDictionary<NSString *, NSNumber *> *letterVotes = [NSMutableDictionary dictionary];
+        UIColor *specialBg = nil, *returnBg = nil;
         NSInteger idx = 0;
 
         // 先 26 键全键盘（主），再九宫格（补）。九宫格同名键不覆盖 26 键。
@@ -386,6 +413,24 @@ static NSString *LDDResolveWeChatImage(NSString *token, NSString *dir) {
 
                 CGFloat corner = MIN(rect.size.width, rect.size.height) * 0.16;
 
+                // —— 顺手记下这套皮肤的配色（给「颜色方案」兜底用）
+                NSString *funLow = [d[@"FUNC"] lowercaseString] ?: @"";
+                BOOL isSpecial = [funLow containsString:@"shift"] || [funLow containsString:@"delete"] ||
+                                 [funLow containsString:@"123"] || [funLow containsString:@"symbol"] ||
+                                 [funLow containsString:@"emoji"] || [funLow containsString:@"globe"] ||
+                                 [secName containsString:@"SHIFT"] || [secName containsString:@"DEL"];
+                BOOL isReturn = [funLow containsString:@"return"] || [funLow containsString:@"send"] ||
+                                [funLow containsString:@"newline"] || [secName containsString:@"RETURN"] ||
+                                [secName containsString:@"SEND"];
+                if (isReturn) {
+                    if (!returnBg) returnBg = bg;
+                } else if (isSpecial) {
+                    if (!specialBg) specialBg = bg;
+                } else if (funLow.length == 0) {
+                    NSString *hex = LDDHexFromColor(bg);
+                    if (hex) letterVotes[hex] = @([letterVotes[hex] integerValue] + 1);
+                }
+
                 // —— 合成并保存
                 NSString *fileName = [NSString stringWithFormat:@"k%ld@3x.png", (long)idx];
                 NSString *full = [keysDir stringByAppendingPathComponent:fileName];
@@ -404,11 +449,13 @@ static NSString *LDDResolveWeChatImage(NSString *token, NSString *dir) {
 
         if (keysMap.count == 0) return nil;
 
-        // 底板：优先「背景.png」，其次 ui@3x.png
+        // —— 底板：优先「背景.png」，其次 ui@3x.png
         NSString *bgRel = nil;
+        NSString *bgSourcePath = nil;
         for (NSString *cand in @[ @"背景.png", @"ui@3x.png", @"background.png" ]) {
             NSString *src = [directory stringByAppendingPathComponent:cand];
             if ([fm fileExistsAtPath:src]) {
+                bgSourcePath = src;
                 NSString *dstName = @"bg@3x.png";
                 NSString *dst = [keysDir stringByAppendingPathComponent:dstName];
                 if ([fm copyItemAtPath:src toPath:dst error:NULL]) {
@@ -418,19 +465,68 @@ static NSString *LDDResolveWeChatImage(NSString *token, NSString *dir) {
             }
         }
 
+        // —— 配色汇总：取出现最多的字母键底色作为主色
+        NSString *mainHex = nil;
+        NSInteger bestVotes = 0;
+        for (NSString *hex in letterVotes) {
+            NSInteger v = [letterVotes[hex] integerValue];
+            if (v > bestVotes) { bestVotes = v; mainHex = hex; }
+        }
+        UIColor *mainBg = LDDColorFromToken(mainHex);
+        if (!mainBg) {
+            NSDictionary *norm = styles[@"STYLE_NORMAL"];
+            if (norm[@"BG"]) mainBg = LDDColorFromToken(norm[@"BG"]);
+        }
+        if (!mainBg) mainBg = [UIColor colorWithWhite:0.93 alpha:1.0];
+
+        UIColor *mainFg = LDDContrastingText(mainBg);
+        UIColor *mainPressed = LDDColorIsDark(mainBg) ? LDDShiftColor(mainBg, 0.14)
+                                                      : LDDShiftColor(mainBg, -0.10);
+        UIColor *specialKeyBg = specialBg ?: LDDShiftColor(mainBg, LDDColorIsDark(mainBg) ? -0.08 : -0.16);
+        UIColor *specialKeyFg = LDDContrastingText(specialKeyBg);
+        UIColor *returnKeyBg = returnBg ?: mainBg;
+        UIColor *returnKeyFg = LDDContrastingText(returnKeyBg);
+
+        // 键盘底板色：有背景图就取图的主色（图铺上去后基本看不见，只用于
+        // 图缺失/被裁掉的边缘），没有图就用 STYLE_NORMAL 的 BG。
+        UIColor *kbColor = bgSourcePath ? LDDDominantColorAtPath(bgSourcePath) : nil;
+        if (!kbColor) {
+            NSDictionary *norm = styles[@"STYLE_NORMAL"];
+            if (norm[@"BG"]) kbColor = LDDColorFromToken(norm[@"BG"]);
+        }
+        if (!kbColor) kbColor = LDDShiftColor(mainBg, -0.05);
+
         NSMutableDictionary *skin = [NSMutableDictionary dictionary];
         skin[@"id"] = [NSString stringWithFormat:@"wechat-%@", [[NSUUID UUID] UUIDString]];
         skin[@"name"] = (name.length ? name : @"微信皮肤");
         skin[@"author"] = @"微信输入法";
         skin[@"version"] = @"1.0";
-        skin[@"appearance"] = @"light";
-        skin[@"key"] = @{ @"cornerRadius": @6, @"borderWidth": @0 };
+        skin[@"appearance"] = LDDColorIsDark(kbColor) ? @"dark" : @"light";
+        skin[@"key"] = @{ @"background": LDDHexFromColor(mainBg) ?: @"#F2F2F2",
+                          @"pressed": LDDHexFromColor(mainPressed) ?: @"#DDDDDD",
+                          @"text": LDDHexFromColor(mainFg) ?: @"#111111",
+                          @"cornerRadius": @6,
+                          @"borderWidth": @0 };
+        skin[@"specialKey"] = @{ @"background": LDDHexFromColor(specialKeyBg) ?: @"#B0B0B0",
+                                 @"text": LDDHexFromColor(specialKeyFg) ?: @"#111111",
+                                 @"cornerRadius": @6,
+                                 @"borderWidth": @0 };
+        skin[@"returnKey"] = @{ @"background": LDDHexFromColor(returnKeyBg) ?: @"#0A84FF",
+                                @"text": LDDHexFromColor(returnKeyFg) ?: @"#FFFFFF",
+                                @"cornerRadius": @6,
+                                @"borderWidth": @0 };
+        // 告诉渲染层：这套皮肤的每颗键都该有底色，贴图没命中时用颜色补上，
+        // 不能留着系统原生键帽（否则看起来就像「根本没生效」）。
+        skin[@"fillMissingKeys"] = @YES;
         skin[@"keys"] = keysMap;
-        if (bgRel) {
-            skin[@"keyboard"] = @{ @"backgroundImage": bgRel };
-        }
+        NSMutableDictionary *kb = [NSMutableDictionary dictionary];
+        kb[@"background"] = LDDHexFromColor(kbColor) ?: @"#EDEDED";
+        if (bgRel) kb[@"backgroundImage"] = bgRel;
+        skin[@"keyboard"] = kb;
 
-        NSLog(@"[wechat] adapted skin: %ld keys, bg=%@", (long)keysMap.count, bgRel ?: @"none");
+        NSLog(@"[wechat] adapted skin: %ld keys, bg=%@ main=%@ special=%@ return=%@",
+              (long)keysMap.count, bgRel ?: @"none",
+              LDDHexFromColor(mainBg), LDDHexFromColor(specialKeyBg), LDDHexFromColor(returnKeyBg));
         return skin;
     } @catch (NSException *e) {
         NSLog(@"[wechat] adapt failed: %@", e.reason);

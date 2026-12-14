@@ -64,6 +64,11 @@ NS_ASSUME_NONNULL_BEGIN
 /// 的数字行上，所以贴图时先按当前平面查，查不到才退回全局表。
 @property (nonatomic, strong, nullable) NSDictionary<NSString *, NSDictionary<NSString *, NSString *> *> *planeKeyImagePaths;
 
+/// 这套皮肤要求「每颗键都必须有皮肤外观」：逐键贴图没命中时，
+/// 用 keyStyle 的底色 + 字符补一块，绝不留系统原生键帽。
+/// 微信输入法这类只换图、不换系统控件的皮肤由适配器置位。
+@property (nonatomic, assign) BOOL fillMissingKeys;
+
 /// 按候选名依次查找逐键贴图（忽略大小写、@2x/@3x 后缀与扩展名）
 - (nullable UIImage *)keyImageForNames:(NSArray<NSString *> *)names;
 
