@@ -58,8 +58,6 @@ static NSString *const kLDDKeyGlowRadiusKey    = @"keyGlowRadius";
 static NSString *const kLDDKeyGlowRangeKey     = @"keyGlowRange";
 static NSString *const kLDDKeyAnimOnKey        = @"keyAnimOn";
 static NSString *const kLDDKeyAnimStrengthKey  = @"keyAnimStrength";
-static NSString *const kLDDHideLogoKey         = @"hideLogo";
-static NSString *const kLDDHideBackgroundKey   = @"hideBackground";
 static NSString *const kLDDAdaptKeyPrimeXKey   = @"adaptKeyPrimeX";
 // 选中皮肤的「自包含快照」（base64 JSON：skin.json + 所有引用图片）。
 // 为什么必须这么做：iOS 16 的系统键盘在独立进程 kbd 里渲染，kbd 的沙盒只放行
@@ -795,16 +793,6 @@ static BOOL LDDHexAlphaIsInvisible(NSString *hex) {
     LDDPostDarwinNotification(LDDThemeDidChangeNotification);
 }
 
-- (BOOL)hideLogo { return LDDReadBoolPref(kLDDHideLogoKey, NO); }
-- (void)setHideLogo:(BOOL)on {
-    LDDPreferencesSet(kLDDHideLogoKey, @(on));
-    LDDPostDarwinNotification(LDDThemeDidChangeNotification);
-}
-- (BOOL)hideBackground { return LDDReadBoolPref(kLDDHideBackgroundKey, NO); }
-- (void)setHideBackground:(BOOL)on {
-    LDDPreferencesSet(kLDDHideBackgroundKey, @(on));
-    LDDPostDarwinNotification(LDDThemeDidChangeNotification);
-}
 - (BOOL)adaptKeyPrimeX { return LDDReadBoolPref(kLDDAdaptKeyPrimeXKey, NO); }
 - (void)setAdaptKeyPrimeX:(BOOL)on {
     LDDPreferencesSet(kLDDAdaptKeyPrimeXKey, @(on));
