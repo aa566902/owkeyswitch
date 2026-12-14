@@ -45,6 +45,12 @@ static const NSInteger kLDDCaptureFormatValue = 3;
 // 系统表情包开关（1.0.44）。与「抓取系统键盘」完全独立：表情是从系统
 // emoji 字体直接渲染的，不依赖 keyplane，也不依赖用的是哪家输入法。
 static NSString *const kLDDEmojiPackEnabledKey = @"emojiPackEnabled";
+// 选中皮肤的「自包含快照」（base64 JSON：skin.json + 所有引用图片）。
+// 为什么必须这么做：iOS 16 的系统键盘在独立进程 kbd 里渲染，kbd 的沙盒只放行
+// /var/mobile/Library/Preferences（偏好 plist 能读，日志实测），但读不到我们自己的
+// Skins 目录。结果就是设置里 theme=微信输入法、kbd 里 theme=原生，键盘一点不变。
+// 把皮肤整包塞进 plist，kbd 就能在本地还原出一份可用皮肤。
+static NSString *const kLDDRuntimeSnapshotKey = @"runtimeTheme";
 
 // =====================================================================
 //  跨进程偏好（v1.0.3 重写：多路径 + 诊断）
@@ -266,6 +272,17 @@ static id LDDPreferencesCopy(NSString *key) {
     return LDDPreferencesCopyValue(key, NO);
 }
 
+/// 日志里打印偏好值：皮肤快照有 100KB+ base64，整段打进去会把诊断文件撑爆。
+static NSString *LDDLogSafeValue(id value) {
+    if ([value isKindOfClass:[NSString class]] && [(NSString *)value length] > 80) {
+        return [NSString stringWithFormat:@"<string %lu chars>", (unsigned long)[(NSString *)value length]];
+    }
+    if ([value isKindOfClass:[NSData class]] && [(NSData *)value length] > 80) {
+        return [NSString stringWithFormat:@"<data %lu bytes>", (unsigned long)[(NSData *)value length]];
+    }
+    return value ? [value description] : @"(nil)";
+}
+
 /// quiet=YES 时不写「读了哪个文件」的日志。开关值每次键盘布局回调都要确认，
 /// 写日志会把诊断文件刷满。
 static id LDDPreferencesCopyValue(NSString *key, BOOL quiet) {
@@ -278,7 +295,7 @@ static id LDDPreferencesCopyValue(NSString *key, BOOL quiet) {
     NSString *newestPath = LDDNewestPrefsPath(&newest);
     id value = newest[key];
     if (value != nil) {
-        if (!quiet) LDDDiagLog(@"[prefs] %@ <- %@ = %@", key, newestPath ?: @"(none)", value);
+        if (!quiet) LDDDiagLog(@"[prefs] %@ <- %@ = %@", key, newestPath ?: @"(none)", LDDLogSafeValue(value));
         return value;
     }
 
@@ -287,7 +304,7 @@ static id LDDPreferencesCopyValue(NSString *key, BOOL quiet) {
         if ([path isEqualToString:newestPath]) continue;
         id alt = [NSDictionary dictionaryWithContentsOfFile:path][key];
         if (alt != nil) {
-            if (!quiet) LDDDiagLog(@"[prefs] %@ <- %@ = %@", key, path, alt);
+            if (!quiet) LDDDiagLog(@"[prefs] %@ <- %@ = %@", key, path, LDDLogSafeValue(alt));
             return alt;
         }
     }
@@ -323,7 +340,7 @@ static void LDDPreferencesSet(NSString *key, id value) {
         NSString *dir = [path stringByDeletingLastPathComponent];
         [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:NULL];
         BOOL ok = [prefs writeToFile:path atomically:YES];
-        LDDDiagLog(@"[prefs] write %@=%@ to %@ -> %@", key, value, path, ok ? @"OK" : @"FAIL");
+        LDDDiagLog(@"[prefs] write %@=%@ to %@ -> %@", key, LDDLogSafeValue(value), path, ok ? @"OK" : @"FAIL");
     }
 
     // 关键：同一进程内写完立刻让缓存失效。
@@ -480,6 +497,11 @@ static NSString *LDDMatchImage(NSArray<NSString *> *files, NSArray<NSString *> *
 @interface LDDThemeManager ()
 @property (nonatomic, strong) NSMutableArray<LDDTheme *> *mutableThemes;
 @property (nonatomic, copy) NSString *rootDirectory;
+// 运行期快照：kbd 进程被沙盒限制，读不到 /var/mobile/Library/LowKeyKeyboard，
+// 于是「设置里明明选中了皮肤，键盘里却回退成原生」。这里把当前皮肤（skin.json
+// + 它引用的全部图片）打包成 base64 存进偏好 plist —— 这条通道 kbd 实测可读。
+@property (nonatomic, copy) NSString *snapshotCacheKey;
+@property (nonatomic, strong) LDDTheme *snapshotTheme;
 - (NSString *)keyCaptureRequestPath;
 - (NSString *)keyCaptureLastPath;
 - (NSString *)writableRootDirectory;
@@ -637,18 +659,36 @@ static NSString *LDDMatchImage(NSArray<NSString *> *files, NSArray<NSString *> *
 /// 重建后 fillMissingKeys 存在，之后每次都会直接跳过。
 static void LDDRepairLegacyWeChatSkin(NSString *dir) {
     if (dir.length == 0) return;
+    // 素材（t26_pinyin.ini / t9_pinyin.ini）不在，说明这份皮肤是早期版本
+    // 只搬了图、没留 ini 的残骸，没法重建 —— 只能让用户重新导入。
+    if (![LDDWeChatSkinAdapter isWeChatSkinAtDirectory:dir]) return;
+
     NSString *jsonPath = [dir stringByAppendingPathComponent:@"skin.json"];
+    NSDictionary *old = nil;
     NSData *data = [NSData dataWithContentsOfFile:jsonPath];
-    if (data.length == 0) return;
-    id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
-    if (![obj isKindOfClass:[NSDictionary class]]) return;
-    NSDictionary *old = obj;
-    if (old[@"fillMissingKeys"]) return;                                  // 已是新版
-    if (![LDDWeChatSkinAdapter isWeChatSkinAtDirectory:dir]) return;      // 不是微信皮肤
+    if (data.length) {
+        id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+        if ([obj isKindOfClass:[NSDictionary class]]) old = obj;
+    }
+
+    // 判断「完整」的标准不是 fillMissingKeys 这个标记，而是实际内容：
+    // 有键图映射 + 有键帽底色，才算真的能用。1.0.54 生成的 skin.json
+    // 两样都没有，装 1.0.55 后如果只认标记就会漏掉。
+    NSDictionary *oldKeys = [old[@"keys"] isKindOfClass:[NSDictionary class]] ? old[@"keys"] : nil;
+    NSDictionary *oldKeyStyle = [old[@"key"] isKindOfClass:[NSDictionary class]] ? old[@"key"] : nil;
+    BOOL hasKeys = oldKeys.count > 0;
+    BOOL hasColor = [oldKeyStyle[@"background"] isKindOfClass:[NSString class]] &&
+                    [oldKeyStyle[@"background"] length] > 0;
+    if (hasKeys && hasColor) return;
 
     NSDictionary *fresh = [LDDWeChatSkinAdapter skinDictionaryForDirectory:dir
                                                               suggestedName:old[@"name"]];
-    if (![fresh isKindOfClass:[NSDictionary class]]) return;
+    if (![fresh isKindOfClass:[NSDictionary class]]) {
+        LDDDiagLog(@"[repair] adapter nil: %@ (oldKeys=%lu oldColor=%d, ini=%d)",
+                   dir.lastPathComponent, (unsigned long)oldKeys.count, hasColor ? 1 : 0,
+                   [LDDWeChatSkinAdapter isWeChatSkinAtDirectory:dir] ? 1 : 0);
+        return;
+    }
     NSMutableDictionary *merged = [fresh mutableCopy];
     if ([old[@"id"] isKindOfClass:[NSString class]]) merged[@"id"] = old[@"id"];
     if ([old[@"name"] isKindOfClass:[NSString class]]) merged[@"name"] = old[@"name"];
@@ -656,13 +696,161 @@ static void LDDRepairLegacyWeChatSkin(NSString *dir) {
                                                  options:NSJSONWritingPrettyPrinted
                                                    error:NULL];
     if ([out writeToFile:jsonPath atomically:YES]) {
-        NSLog(@"[wechat] repaired legacy skin: %@ (main=%@)", dir.lastPathComponent,
-              merged[@"key"][@"background"]);
+        NSDictionary *nk = merged[@"keys"];
+        LDDDiagLog(@"[repair] rebuilt %@ keys=%lu main=%@ special=%@",
+                   dir.lastPathComponent, (unsigned long)nk.count,
+                   merged[@"key"][@"background"], merged[@"specialKey"][@"background"]);
+    } else {
+        LDDDiagLog(@"[repair] write failed: %@", jsonPath);
+    }
+}
+
+#pragma mark - 运行期皮肤快照（给 kbd 进程用）
+
+/// 只有设置面板进程需要生成快照；kbd / 微信等被注入进程只负责读。
+static BOOL LDDIsPreferencesProcess(void) {
+    static BOOL isPrefs;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSString *bid = [NSBundle mainBundle].bundleIdentifier ?: @"";
+        NSString *path = [NSBundle mainBundle].bundlePath ?: @"";
+        isPrefs = [bid isEqualToString:@"com.apple.Preferences"] ||
+                  [path rangeOfString:@"/Preferences.app/"].location != NSNotFound;
+    });
+    return isPrefs;
+}
+
+/// 把一套皮肤的 skin.json 连同它引用的全部图片打成 base64 JSON。
+/// 只打包「被引用到的」图，避免把整个素材目录（微信皮肤 190 个文件）搬进 plist。
+- (nullable NSString *)snapshotBase64ForTheme:(LDDTheme *)theme {
+    if (theme.path.length == 0) return nil;
+    NSString *jsonPath = [theme.path stringByAppendingPathComponent:@"skin.json"];
+    NSData *jsonData = [NSData dataWithContentsOfFile:jsonPath];
+    if (jsonData.length == 0) return nil;
+    id obj = [NSJSONSerialization JSONObjectWithData:jsonData options:0 error:NULL];
+    if (![obj isKindOfClass:[NSDictionary class]]) return nil;
+    NSMutableDictionary *skin = [obj mutableCopy];
+
+    NSMutableDictionary<NSString *, NSString *> *images = [NSMutableDictionary dictionary];
+    __block NSUInteger total = 0;
+    void (^pack)(id) = ^(id rel) {
+        if (![rel isKindOfClass:[NSString class]] || [(NSString *)rel length] == 0) return;
+        if (images[rel]) return;
+        if (total > 6 * 1024 * 1024) return;                 // 上限保护
+        NSString *full = [theme.path stringByAppendingPathComponent:rel];
+        NSData *d = [NSData dataWithContentsOfFile:full];
+        if (d.length == 0 || d.length > 3 * 1024 * 1024) return;
+        total += d.length;
+        images[rel] = [d base64EncodedStringWithOptions:0];
+    };
+    // keyboard.backgroundImage
+    id kb = skin[@"keyboard"];
+    if ([kb isKindOfClass:[NSDictionary class]]) pack(((NSDictionary *)kb)[@"backgroundImage"]);
+    // keys：值可能是 "路径"，也可能是 {image:"路径"}
+    void (^packMap)(id) = ^(id map) {
+        if (![map isKindOfClass:[NSDictionary class]]) return;
+        for (id k in (NSDictionary *)map) {
+            id v = ((NSDictionary *)map)[k];
+            if ([v isKindOfClass:[NSString class]]) pack(v);
+            else if ([v isKindOfClass:[NSDictionary class]]) pack(((NSDictionary *)v)[@"image"]);
+        }
+    };
+    packMap(skin[@"keys"]);
+    packMap(skin[@"planes"]);
+    id planes = skin[@"planes"];
+    if ([planes isKindOfClass:[NSDictionary class]]) {
+        for (id p in (NSDictionary *)planes) packMap(((NSDictionary *)planes)[p]);
+    }
+    if (images.count == 0) return nil;
+    skin[@"__images"] = images;
+    NSData *out = [NSJSONSerialization dataWithJSONObject:skin options:0 error:NULL];
+    if (out.length == 0) return nil;
+    return [out base64EncodedStringWithOptions:0];
+}
+
+/// kbd 侧：把 plist 里的快照还原成临时目录里的一套标准皮肤，再走正常解析。
+/// 临时目录一定可写，图片和 skin.json 都在本地，不再依赖沙盒没放行的 Skins 目录。
+- (nullable LDDTheme *)runtimeThemeFromSnapshot {
+    NSString *b64 = LDDPreferencesCopyCached(kLDDRuntimeSnapshotKey);
+    if (![b64 isKindOfClass:[NSString class]] || b64.length < 32) return nil;
+    if ([b64 isEqualToString:self.snapshotCacheKey] && self.snapshotTheme) return self.snapshotTheme;
+
+    NSData *json = [[NSData alloc] initWithBase64EncodedString:b64
+                                                      options:NSDataBase64DecodingIgnoreUnknownCharacters];
+    id obj = json.length ? [NSJSONSerialization JSONObjectWithData:json options:0 error:NULL] : nil;
+    if (![obj isKindOfClass:[NSDictionary class]]) return nil;
+    NSMutableDictionary *skin = [obj mutableCopy];
+    NSDictionary *images = skin[@"__images"];
+    if (![images isKindOfClass:[NSDictionary class]] || images.count == 0) return nil;
+
+    NSString *ident = skin[@"id"];
+    if (![ident isKindOfClass:[NSString class]] || ident.length == 0) ident = @"skin";
+    ident = [ident stringByReplacingOccurrencesOfString:@"/" withString:@"_"];
+
+    NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:
+                     [@"lowkey-runtime-" stringByAppendingString:ident]];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:NULL];
+
+    for (NSString *rel in images) {
+        NSString *full = [dir stringByAppendingPathComponent:rel];
+        [fm createDirectoryAtPath:[full stringByDeletingLastPathComponent]
+      withIntermediateDirectories:YES attributes:nil error:NULL];
+        NSData *d = [[NSData alloc] initWithBase64EncodedString:images[rel]
+                                                       options:NSDataBase64DecodingIgnoreUnknownCharacters];
+        if (d.length) [d writeToFile:full atomically:YES];
+    }
+
+    [skin removeObjectForKey:@"__images"];
+    NSData *plain = [NSJSONSerialization dataWithJSONObject:skin options:0 error:NULL];
+    [plain writeToFile:[dir stringByAppendingPathComponent:@"skin.json"] atomically:YES];
+
+    LDDTheme *t = [LDDTheme themeAtPath:dir];
+    if (!t) return nil;
+    self.snapshotCacheKey = b64;
+    self.snapshotTheme = t;
+    LDDDiagLog(@"[runtime] restored snapshot theme=%@ keys=%lu bg=%d images=%lu",
+               t.name, (unsigned long)t.keyImagePaths.count,
+               t.keyboardBackgroundImage ? 1 : 0, (unsigned long)images.count);
+    return t;
+}
+
+/// 设置面板进程：把当前选中的皮肤发布成快照，供 kbd 读取。
+- (void)publishRuntimeSnapshot {
+    if (!LDDIsPreferencesProcess()) return;
+    static BOOL publishing = NO;
+    if (publishing) return;          // reloadThemes <-> publish 互相调用时的防重入
+    publishing = YES;
+    @try {
+        LDDTheme *t = [self currentTheme];
+        if (!t) return;
+        // 快照自己还原出来的临时皮肤不能再打包回 plist（避免无限套娃）
+        if ([t.path hasPrefix:NSTemporaryDirectory()]) return;
+        if (t.systemDefault || t.path.length == 0) {
+            if (LDDPreferencesCopyCached(kLDDRuntimeSnapshotKey)) {
+                LDDPreferencesSet(kLDDRuntimeSnapshotKey, nil);
+                LDDDiagLog(@"[runtime] cleared snapshot (native selected)");
+            }
+            return;
+        }
+        NSString *b64 = [self snapshotBase64ForTheme:t];
+        if (b64.length == 0) {
+            LDDDiagLog(@"[runtime] publish skipped: no images for %@ (path=%@)", t.name, t.path);
+            return;
+        }
+        NSString *old = LDDPreferencesCopyCached(kLDDRuntimeSnapshotKey);
+        if ([old isEqualToString:b64]) return;              // 没变就不写，省 I/O
+        LDDPreferencesSet(kLDDRuntimeSnapshotKey, b64);
+        LDDDiagLog(@"[runtime] published snapshot %@ (%lu KB, keys=%lu)",
+                   t.name, (unsigned long)(b64.length / 1024), (unsigned long)t.keyImagePaths.count);
+    } @finally {
+        publishing = NO;
     }
 }
 
 - (void)reloadThemes {
-    [self ensureDirectories];    NSMutableArray *list = [NSMutableArray arrayWithArray:[LDDTheme builtinThemes]];
+    [self ensureDirectories];
+    NSMutableArray *list = [NSMutableArray arrayWithArray:[LDDTheme builtinThemes]];
 
     NSFileManager *fm = [NSFileManager defaultManager];
     NSMutableSet<NSString *> *seen = [NSMutableSet set];
@@ -715,6 +903,10 @@ static void LDDRepairLegacyWeChatSkin(NSString *dir) {
         [unique addObject:t];
     }
     self.mutableThemes = unique;
+
+    // 设置面板进程顺手发布一次运行期快照：kbd 读不到 Skins 目录，
+    // 只能靠这份塞在偏好 plist 里的自包含副本。
+    [self publishRuntimeSnapshot];
 }
 
 - (NSArray<LDDTheme *> *)themes {
@@ -760,7 +952,13 @@ static NSString *LDDCurrentInterfaceStyle(void) {
     for (LDDTheme *theme in self.themes) {
         if ([theme.identifier isEqualToString:selected]) { hit = theme; break; }
     }
-    if (!hit) return self.themes.firstObject;
+    if (!hit) {
+        // kbd 进程扫不到皮肤目录（沙盒只放行 Preferences），退到偏好 plist 里的
+        // 自包含快照。这一条是「设置里选了微信皮肤、键盘里却还是原生」的正解。
+        LDDTheme *snap = [self runtimeThemeFromSnapshot];
+        if (snap) return snap;
+        return self.themes.firstObject;
+    }
 
     // 抓取出来的皮肤按「浅色 / 深色」分成两套。系统切深浅时自动挑对应的那套，
     // 否则浅色截图贴到深色键盘上会一片白块。
@@ -782,6 +980,9 @@ static NSString *LDDCurrentInterfaceStyle(void) {
     if (![identifier isEqualToString:@"lowkey.native"] && ![self enabled]) {
         self.enabled = YES;
     }
+    // 立刻发布快照：kbd 收到换肤通知时就能拿到完整皮肤（含图片），
+    // 不用等下次打开设置页。
+    [self publishRuntimeSnapshot];
     LDDPostDarwinNotification(LDDThemeDidChangeNotification);
     return YES;
 }
@@ -819,8 +1020,23 @@ static NSString *LDDCurrentInterfaceStyle(void) {
     // 微信输入法私有皮肤（t26_pinyin.ini / t9_pinyin.ini）优先走专用适配器：
     // 它会把每个键位的键帽图取主色 + 自绘字符合成标准键帽，再生成 keys 映射，
     // 让系统键盘的字母键也能被逐键贴图覆盖（通用解析器认不出这套格式）。
-    NSDictionary *skinDict = [LDDWeChatSkinAdapter skinDictionaryForDirectory:skinRoot suggestedName:displayName];
+    BOOL isWeChat = [LDDWeChatSkinAdapter isWeChatSkinAtDirectory:skinRoot];
+    NSDictionary *skinDict = isWeChat
+        ? [LDDWeChatSkinAdapter skinDictionaryForDirectory:skinRoot suggestedName:displayName]
+        : nil;
     if (!skinDict) {
+        if (isWeChat) {
+            // 明确认出来了却解析失败：别再退回通用解析器生成一个「空皮肤」——
+            // 那样用户看到的是「导入成功、卡片打勾，但键盘一点不变」，更难查。
+            LDDDiagLog(@"[import] wechat skin recognized but adapter failed: %@", skinRoot);
+            [fm removeItemAtPath:temp error:NULL];
+            if (error) {
+                *error = [NSError errorWithDomain:@"com.lowkey.keyboard" code:12 userInfo:@{
+                    NSLocalizedDescriptionKey: @"识别为微信输入法皮肤，但解析失败（键位配置或素材不完整）"
+                }];
+            }
+            return nil;
+        }
         skinDict = [LDDThemeAdapter skinDictionaryForDirectory:skinRoot suggestedName:displayName];
     }
     if (!skinDict) {
