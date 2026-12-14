@@ -68,7 +68,11 @@ static BOOL gLDDDidDumpHierarchy = NO;
 static NSArray<NSDictionary *> *LDDKeyplaneKeyRects(UIView *layout);
 static NSArray<NSDictionary *> *LDDGeometryFromKeySubviews(UIView *layout);
 static void LDDStyleKeySubviewsDirectly(UIView *layout, LDDTheme *theme);
+static void LDDApplyGenericKeyStyleCoalesced(UIView *root);
+static UIView *LDDGenericKeyAtPoint(UIView *root, CGPoint p);
 static NSString *LDDKeyplaneName(UIView *layout);
+static id LDDKeyplaneObject(UIView *layout);
+static NSString *LDDKeyplaneNameFromObject(id plane);
 static NSArray<UIView *> *LDDVisibleKeyboardLayouts(void);
 static void LDDCollectLayoutsInView(UIView *view, NSMutableOrderedSet<UIView *> *out);
 static BOOL LDDIsLetterPlane(NSString *plane);
@@ -701,6 +705,7 @@ static void LDDApplyKeyboardBackground(id object, LDDTheme *theme) {
 // 位置把每张图铺在键盘上，这样没有视图的键也能显示自定义皮肤。
 static char kLDDKeyOverlayKey;
 static char kLDDKeyOverlaySigKey;
+static char kLDDKeyOverlayPreSigKey;
 
 /// 相对亮度（0 黑 ~ 1 白）。用来判断「底板色和键帽色是不是糊在一起」。
 static CGFloat LDDColorLuma(UIColor *color) {
@@ -766,191 +771,19 @@ static NSArray<UIColor *> *LDDColorListFromHexString(NSString *raw) {
     return out;
 }
 
-/// 隐藏设置 / 特别功能（对齐参考插件 hideLogo / hideBackground / adaptKeyPrimeX）
-static char kLDDHideOrigHiddenKey;
-static char kLDDHideOrigBgColorKey;
-static char kLDDHideOrigBgImagesKey;
-static NSHashTable *LDDWeakHiddenViews(void) {
-    static NSHashTable *t; static dispatch_once_t once;
-    dispatch_once(&once, ^{ t = [NSHashTable weakObjectsHashTable]; });
-    return t;
-}
-static NSHashTable *LDDWeakTouchedButtons(void) {
-    static NSHashTable *t; static dispatch_once_t once;
-    dispatch_once(&once, ^{ t = [NSHashTable weakObjectsHashTable]; });
-    return t;
-}
-static BOOL LDDInOurOverlay(UIView *v) {
-    for (UIView *p = v; p; p = p.superview) if (p.tag == 7799) return YES;
-    return NO;
-}
-static BOOL LDDAncestorClassHas(UIView *v, NSArray<NSString *> *keys, NSInteger maxDepth) {
-    UIView *p = v.superview;
-    NSInteger d = 0;
-    while (p && d++ < maxDepth) {
-        NSString *cls = NSStringFromClass([p class]) ?: @"";
-        for (NSString *k in keys) {
-            if ([cls rangeOfString:k options:NSCaseInsensitiveSearch].location != NSNotFound) return YES;
-        }
-        p = p.superview;
-    }
-    return NO;
-}
-static BOOL LDDLooksLikeLogoView(UIView *v) {
-    if (!v || LDDInOurOverlay(v)) return NO;
-    NSString *cls = NSStringFromClass([v class]) ?: @"";
-    NSString *ln = v.layer.name ?: @"";
-    NSString *accL = v.accessibilityLabel ?: @"";
-    NSString *accI = v.accessibilityIdentifier ?: @"";
-    NSString *all = [[NSString stringWithFormat:@"%@|%@|%@|%@", cls, ln, accL, accI] lowercaseString];
-    if ([all rangeOfString:@"logo"].location != NSNotFound ||
-        [all rangeOfString:@"brandmark"].location != NSNotFound ||
-        [all rangeOfString:@"watermark"].location != NSNotFound) return YES;
-    if ([v isKindOfClass:[UILabel class]]) {
-        NSString *txt = [[(UILabel *)v text] ?: @"" lowercaseString];
-        if ([txt isEqualToString:@"微信输入法"] || [txt isEqualToString:@"微信键盘"] ||
-            [txt isEqualToString:@"wetype"]) {
-            // 候选词里可能出现「微信」，只隐藏键盘/工具栏里的品牌字样
-            if (!LDDAncestorClassHas(v, @[@"Candidate", @"Prediction", @"Suggestion"], 8)) return YES;
-        }
-    }
-    return NO;
-}
-static BOOL LDDIsToolbarArea(UIView *v) {
-    if (!v) return NO;
-    UIView *p = v;
-    NSInteger d = 0;
-    while (p && d++ < 12) {
-        NSString *cls = NSStringFromClass([p class]) ?: @"";
-        if ([cls rangeOfString:@"KeyboardLayout"].location != NSNotFound) return NO;
-        if ([cls rangeOfString:@"Candidate"].location != NSNotFound ||
-            [cls rangeOfString:@"Prediction"].location != NSNotFound ||
-            [cls rangeOfString:@"Suggestion"].location != NSNotFound ||
-            [cls rangeOfString:@"Toolbar"].location != NSNotFound ||
-            [cls rangeOfString:@"Accessory"].location != NSNotFound ||
-            [cls rangeOfString:@"UIInputView"].location != NSNotFound) return YES;
-        p = p.superview;
-    }
-    return NO;
-}
-static BOOL LDDLooksLikeToolbarBackground(UIView *v) {
-    if (!v || LDDInOurOverlay(v)) return NO;
-    if (!LDDIsToolbarArea(v)) return NO;
-    NSString *ln = [v.layer.name ?: @"" lowercaseString];
-    if ([ln isEqualToString:@"bg"] || [ln isEqualToString:@"normal"] || [ln isEqualToString:@"highlight"] ||
-        [ln rangeOfString:@"bg"].location != NSNotFound || [ln rangeOfString:@"background"].location != NSNotFound)
-        return YES;
-    NSString *cn = [NSStringFromClass([v class]) lowercaseString] ?: @"";
-    if ([cn rangeOfString:@"background"].location != NSNotFound) return YES;
-    return NO;
-}
-static void LDDHideView(UIView *v) {
-    if (!v || LDDInOurOverlay(v)) return;
-    if (!objc_getAssociatedObject(v, &kLDDHideOrigHiddenKey)) {
-        objc_setAssociatedObject(v, &kLDDHideOrigHiddenKey, @(v.hidden), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    v.hidden = YES;
-    [LDDWeakHiddenViews() addObject:v];
-}
-static void LDDRestoreTouchedButton(UIButton *b) {
-    if (!b) return;
-    NSMutableDictionary *imgs = objc_getAssociatedObject(b, &kLDDHideOrigBgImagesKey);
-    if (imgs) {
-        for (NSNumber *st in imgs.allKeys) {
-            [b setBackgroundImage:imgs[st] forState:(UIControlState)st.unsignedIntegerValue];
-        }
-        objc_setAssociatedObject(b, &kLDDHideOrigBgImagesKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    UIColor *bg = objc_getAssociatedObject(b, &kLDDHideOrigBgColorKey);
-    if (bg) {
-        b.backgroundColor = bg;
-        objc_setAssociatedObject(b, &kLDDHideOrigBgColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-}
-static void LDDRestoreHiddenViews(void) {
-    for (UIView *v in [LDDWeakHiddenViews().allObjects copy]) {
-        NSNumber *orig = objc_getAssociatedObject(v, &kLDDHideOrigHiddenKey);
-        if (orig) v.hidden = orig.boolValue;
-        objc_setAssociatedObject(v, &kLDDHideOrigHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    for (UIButton *b in [LDDWeakTouchedButtons().allObjects copy]) {
-        LDDRestoreTouchedButton(b);
-    }
-}
-static void LDDRemoveButtonBackground(UIButton *b) {
-    if (!b || LDDInOurOverlay(b)) return;
-    BOOL changed = NO;
-    NSMutableDictionary *imgs = [NSMutableDictionary dictionary];
-    NSArray<NSNumber *> *states = @[@(UIControlStateNormal), @(UIControlStateHighlighted),
-                                    @(UIControlStateSelected), @(UIControlStateDisabled)];
-    for (NSNumber *st in states) {
-        UIImage *img = [b backgroundImageForState:(UIControlState)st.unsignedIntegerValue];
-        if (img) { imgs[st] = img; changed = YES; }
-    }
-    if (imgs.count) {
-        if (!objc_getAssociatedObject(b, &kLDDHideOrigBgImagesKey))
-            objc_setAssociatedObject(b, &kLDDHideOrigBgImagesKey, imgs, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        for (NSNumber *st in imgs.allKeys)
-            [b setBackgroundImage:nil forState:(UIControlState)st.unsignedIntegerValue];
-    }
-    UIColor *bg = b.backgroundColor;
-    if (bg && ![bg isEqual:[UIColor clearColor]] && CGColorGetAlpha(bg.CGColor) > 0.001) {
-        if (!objc_getAssociatedObject(b, &kLDDHideOrigBgColorKey))
-            objc_setAssociatedObject(b, &kLDDHideOrigBgColorKey, bg, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        b.backgroundColor = [UIColor clearColor];
-        changed = YES;
-    }
-    if (changed) [LDDWeakTouchedButtons() addObject:b];
-}
-static void LDDApplyHideTweaks(UIView *layout) {
+/// 特别功能：适配 KeyPrimeX。参考插件开启时通过 Darwin 通知唤醒 KeyPrimeX。
+/// 只做一次状态边沿判断，不扫描视图树，开销可忽略。
+static void LDDApplyKeyPrimeXIfNeeded(void) {
     LDDThemeManager *m = [LDDThemeManager shared];
-    if (!m.hideLogo && !m.hideBackground) {
-        LDDRestoreHiddenViews();
-    } else {
-        static NSString *lastSig; static NSTimeInterval lastTime;
-        NSTimeInterval now = [NSDate date].timeIntervalSince1970;
-        NSString *sig = [NSString stringWithFormat:@"%d|%d", m.hideLogo, m.hideBackground];
-        if (lastSig && [sig isEqualToString:lastSig] && now - lastTime < 0.25) {
-            // 节流：同状态短期内不重复扫整棵窗口树
-        } else {
-            lastSig = sig; lastTime = now;
-            if (!m.hideLogo || !m.hideBackground) LDDRestoreHiddenViews();
-            NSMutableArray<UIView *> *roots = [NSMutableArray array];
-            for (UIWindow *w in LDDAppWindows()) if (w) [roots addObject:w];
-            if (layout.window) [roots addObject:layout.window];
-            else if (layout) [roots addObject:layout];
-            NSMutableSet<UIView *> *seen = [NSMutableSet set];
-            NSInteger guard = 0;
-            for (UIView *root in roots) {
-                NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:root];
-                NSUInteger qi = 0;
-                while (qi < q.count && guard++ < 6000) {
-                    UIView *v = q[qi++];
-                    if ([seen containsObject:v]) continue;
-                    [seen addObject:v];
-                    if (v.tag == 7799) continue;
-                    if (m.hideLogo && LDDLooksLikeLogoView(v)) { LDDHideView(v); continue; }
-                    if (m.hideBackground && LDDLooksLikeToolbarBackground(v)) { LDDHideView(v); continue; }
-                    if (m.hideBackground && [v isKindOfClass:[UIButton class]] && LDDIsToolbarArea(v)) {
-                        LDDRemoveButtonBackground((UIButton *)v);
-                    }
-                    for (UIView *sub in v.subviews) [q addObject:sub];
-                }
-            }
-        }
-    }
-    // 特别功能：适配 KeyPrimeX。参考插件在开启时把 com.binglan.keyprimex.core.show
-    // 通过 Darwin 通知广播给 KeyPrimeX，让它重新布局/显示剪贴板入口。
     static NSInteger lastKPX = -1;
     NSInteger kpx = m.adaptKeyPrimeX ? 1 : 0;
-    if (kpx != lastKPX) {
-        lastKPX = kpx;
-        if (kpx == 1) {
-            CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
-                                                 CFSTR("com.binglan.keyprimex.core.show"),
-                                                 NULL, NULL, YES);
-            LDDDiagLog(@"[global] adaptKeyPrimeX on -> posted com.binglan.keyprimex.core.show");
-        }
+    if (kpx == lastKPX) return;
+    lastKPX = kpx;
+    if (kpx == 1) {
+        CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                             CFSTR("com.binglan.keyprimex.core.show"),
+                                             NULL, NULL, YES);
+        LDDDiagLog(@"[global] adaptKeyPrimeX on -> posted com.binglan.keyprimex.core.show");
     }
 }
 
@@ -1091,130 +924,234 @@ static void LDDApplyGlobalKeyStyle(UIView *cellView, LDDTheme *theme) {
     cellView.layer.shadowPath = NULL;
 }
 
-/// 候选栏文字颜色：类名里带 Candidate / Prediction 的子树，按顺序循环上色
+/// 候选栏文字颜色（1.0.73：改为「登记缓存 + UILabel setter 即时上色」）。
+/// 旧实现每次全窗口 BFS 最多 8000 个节点、还做 O(n²) 的 removeObjectAtIndex:0，
+/// 开了候选色之后每次布局/刷新都扫全树，是键盘卡顿的主要来源之一；
+/// 而且只识别系统 UIKeyboardCandidateView 的类名，微信输入法等自定义候选栏根本命中不了。
 static char kLDDOrigCandidateColorKey;
 static char kLDDOrigCandidateAttrKey;
+static char kLDDCandidateMarkedKey;
 static NSInteger gLDDCandHitViews = 0;
 static NSInteger gLDDCandLabels = 0;
+static BOOL gLDDInCandidateApply = NO;
 
-static void LDDApplyCandidateColorInView(UIView *view, NSArray<UIColor *> *colors, BOOL restore,
-                                         NSInteger depth, NSInteger *labelIndex) {
-    if (!view || depth > 12) return;
-    // 1.0.67：不只认 UILabel。iOS 16/17 候选栏有的版本用 UILabel，有的用
-    // UITextField/自定义文本视图承载 attributedText；统一按「有没有 attributedText /
-    // textColor / text」来处理，空文本的占位 label 不再消耗颜色序号（否则循环配色会错位）。
-    BOOL isLabel = [view isKindOfClass:[UILabel class]];
-    BOOL hasAttr = [view respondsToSelector:@selector(attributedText)] &&
-                   [view respondsToSelector:@selector(setAttributedText:)];
-    BOOL hasColor = [view respondsToSelector:@selector(textColor)] &&
-                    [view respondsToSelector:@selector(setTextColor:)];
-    if (isLabel || hasAttr || hasColor) {
-        @try {
-            NSAttributedString *curAttr = nil;
-            if (hasAttr) {
-                id a = [view valueForKey:@"attributedText"];
-                if ([a isKindOfClass:[NSAttributedString class]]) curAttr = a;
-            }
-            if (restore) {
-                NSAttributedString *origAttr = objc_getAssociatedObject(view, &kLDDOrigCandidateAttrKey);
-                if (origAttr && hasAttr) {
-                    [view setValue:origAttr forKey:@"attributedText"];
-                    objc_setAssociatedObject(view, &kLDDOrigCandidateAttrKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                }
-                UIColor *orig = objc_getAssociatedObject(view, &kLDDOrigCandidateColorKey);
-                if (orig && hasColor) {
-                    [view setValue:orig forKey:@"textColor"];
-                    objc_setAssociatedObject(view, &kLDDOrigCandidateColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                }
-            } else if (colors.count) {
-                NSString *plain = nil;
-                if ([view respondsToSelector:@selector(text)]) {
-                    id t = [view valueForKey:@"text"];
-                    if ([t isKindOfClass:[NSString class]]) plain = t;
-                }
-                if (curAttr.length > 0 || plain.length > 0) {
-                    UIColor *color = colors[(NSUInteger)(*labelIndex) % colors.count];
-                    if (curAttr.length) {
-                        // 候选词是 attributedText 时，颜色属性优先于 textColor，必须改属性
-                        if (!objc_getAssociatedObject(view, &kLDDOrigCandidateAttrKey)) {
-                            objc_setAssociatedObject(view, &kLDDOrigCandidateAttrKey, curAttr,
-                                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                        }
-                        NSMutableAttributedString *m = [curAttr mutableCopy];
-                        if (m.length) {
-                            [m addAttribute:NSForegroundColorAttributeName value:color
-                                      range:NSMakeRange(0, m.length)];
-                            [view setValue:m forKey:@"attributedText"];
-                        }
-                    } else if (hasColor) {
-                        UIColor *oldColor = [view valueForKey:@"textColor"];
-                        if (!objc_getAssociatedObject(view, &kLDDOrigCandidateColorKey)) {
-                            objc_setAssociatedObject(view, &kLDDOrigCandidateColorKey,
-                                                     oldColor ?: [UIColor labelColor],
-                                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                        }
-                        if (!oldColor || ![oldColor isEqual:color]) [view setValue:color forKey:@"textColor"];
-                    }
-                    gLDDCandLabels++;
-                    (*labelIndex)++;
-                }
-            }
-        } @catch (__unused NSException *e) {}
-    }
-    for (UIView *sub in view.subviews) {
-        LDDApplyCandidateColorInView(sub, colors, restore, depth + 1, labelIndex);
-    }
+static NSHashTable *LDDCandidateLabelRegistry(void) {
+    static NSHashTable *t; static dispatch_once_t once;
+    dispatch_once(&once, ^{ t = [NSHashTable weakObjectsHashTable]; });
+    return t;
 }
 
-/// 在所有窗口里找候选栏（iOS 16 候选栏可能挂在独立窗口，不在键盘 layout 树里）
-static void LDDApplyCandidateTextColor(UIView *layout, NSArray<UIColor *> *colors, BOOL restore) {
-    NSInteger labelIndex = 0;
-    NSInteger guard = 0;
-    NSInteger windowsScanned = 0;
+static BOOL LDDClassLooksLikeCandidate(NSString *s) {
+    if (!s.length) return NO;
+    static NSArray<NSString *> *keys;
+    static dispatch_once_t once; dispatch_once(&once, ^{ keys = @[@"candidate",@"prediction",@"suggestion",@"typedstring",@"typebar"]; });
+    NSString *low = s.lowercaseString;
+    for (NSString *k in keys) if ([low rangeOfString:k].location != NSNotFound) return YES;
+    return NO;
+}
+
+static BOOL LDDAncestorLooksLikeCandidate(UIView *v, UIView **outRoot) {
+    UIView *p = v; NSInteger d = 0;
+    while (p && d++ < 10) {
+        NSString *cn = NSStringFromClass([p class]);
+        if (LDDClassLooksLikeCandidate(cn) ||
+            (p.layer.name.length && LDDClassLooksLikeCandidate(p.layer.name)) ||
+            (p.accessibilityIdentifier.length && LDDClassLooksLikeCandidate(p.accessibilityIdentifier))) {
+            if (outRoot) *outRoot = p;
+            return YES;
+        }
+        p = p.superview;
+    }
+    return NO;
+}
+
+static BOOL LDDIsInKeyboardTree(UIView *v) {
+    UIView *p = v; NSInteger d = 0;
+    while (p && d++ < 14) {
+        NSString *low = (NSStringFromClass([p class]) ?: @"").lowercaseString;
+        if ([low rangeOfString:@"keyboard"].location != NSNotFound ||
+            [low rangeOfString:@"candidate"].location != NSNotFound ||
+            [low rangeOfString:@"prediction"].location != NSNotFound ||
+            [low rangeOfString:@"suggestion"].location != NSNotFound ||
+            [low rangeOfString:@"inputview"].location != NSNotFound ||
+            [low rangeOfString:@"uiinput"].location != NSNotFound ||
+            [low rangeOfString:@"uikb"].location != NSNotFound) return YES;
+        p = p.superview;
+    }
+    return NO;
+}
+
+/// 第三方输入法（微信输入法 / 搜狗等）候选条类名五花八门，用几何位置兜底：
+/// 位于键盘视图树里、且处在最上方候选条区域（或候选条容器本身）的 UILabel。
+static BOOL LDDLabelLooksLikeCandidateStrip(UILabel *lab) {
+    if (!lab || lab.hidden || lab.alpha < 0.05 || !lab.window) return NO;
+    if (!LDDIsInKeyboardTree(lab)) return NO;
+    UIView *p = lab.superview; NSInteger d = 0;
+    while (p && d++ < 8) {
+        NSString *low = (NSStringFromClass([p class]) ?: @"").lowercaseString;
+        // 键帽/按键内部的 label 不是候选词
+        if ([low rangeOfString:@"keycap"].location != NSNotFound ||
+            [low rangeOfString:@"keyview"].location != NSNotFound ||
+            [low rangeOfString:@"keybutton"].location != NSNotFound ||
+            [low rangeOfString:@"keylabel"].location != NSNotFound ||
+            [low rangeOfString:@"uikb"].location != NSNotFound ||
+            ([low rangeOfString:@"key"].location != NSNotFound &&
+             [low rangeOfString:@"keyboard"].location == NSNotFound)) return NO;
+        p = p.superview;
+    }
+    UIView *container = nil; p = lab.superview; d = 0;
+    while (p && d++ < 10) {
+        CGSize sz = p.bounds.size;
+        if (sz.width >= 200.0 && sz.height >= 20.0) { container = p; break; }
+        p = p.superview;
+    }
+    if (!container) return NO;
+    CGRect r = [lab convertRect:lab.bounds toView:container];
+    if (r.size.height <= 0.0 || r.size.width <= 0.0) return NO;
+    // 候选条本身一般很矮（<= 86pt）：容器内的 label 都属于候选条
+    if (container.bounds.size.height <= 86.0 && container.bounds.size.width >= 220.0) return YES;
+    // 更大的键盘容器：只取顶部候选条区域（避开按键区）
+    if (CGRectGetMidY(r) <= 64.0 && r.origin.y >= -8.0) return YES;
+    return NO;
+}
+
+static void LDDCollectCandidateLabels(UIView *root, NSMutableArray<UILabel *> *out, NSInteger depth) {
+    if (!root || depth > 10 || out.count > 80) return;
+    if ([root isKindOfClass:[UILabel class]]) {
+        UILabel *lab = (UILabel *)root;
+        if (lab.attributedText.length > 0 || lab.text.length > 0) [out addObject:lab];
+    }
+    for (UIView *sub in root.subviews) LDDCollectCandidateLabels(sub, out, depth + 1);
+}
+
+static void LDDApplyCandidateColorToLabel(UILabel *lab, NSArray<UIColor *> *colors, NSUInteger idx) {
+    if (!lab || colors.count == 0) return;
+    UIColor *color = colors[idx % colors.count];
+    BOOL oldGuard = gLDDInCandidateApply;
+    gLDDInCandidateApply = YES;
+    @try {
+        NSAttributedString *curAttr = lab.attributedText;
+        if (curAttr.length > 0) {
+            NSAttributedString *origAttr = objc_getAssociatedObject(lab, &kLDDOrigCandidateAttrKey);
+            if (!origAttr || (curAttr.string.length && ![origAttr.string isEqualToString:curAttr.string])) {
+                objc_setAssociatedObject(lab, &kLDDOrigCandidateAttrKey, curAttr,
+                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            NSMutableAttributedString *m = [curAttr mutableCopy];
+            if (m.length) {
+                [m addAttribute:NSForegroundColorAttributeName value:color range:NSMakeRange(0, m.length)];
+                if (![lab.attributedText isEqualToAttributedString:m]) lab.attributedText = m;
+            }
+        } else if (lab.text.length > 0) {
+            UIColor *oldColor = lab.textColor;
+            if (!objc_getAssociatedObject(lab, &kLDDOrigCandidateColorKey)) {
+                objc_setAssociatedObject(lab, &kLDDOrigCandidateColorKey,
+                                         oldColor ?: [UIColor labelColor],
+                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            if (!oldColor || ![oldColor isEqual:color]) lab.textColor = color;
+        }
+    } @catch (__unused NSException *e) {}
+    gLDDInCandidateApply = oldGuard;
+}
+
+static void LDDRestoreCandidateColors(void) {
+    if (gLDDInCandidateApply) return;
+    gLDDInCandidateApply = YES;
+    @try {
+        for (id obj in [LDDCandidateLabelRegistry().allObjects copy]) {
+            if (![obj isKindOfClass:[UILabel class]]) continue;
+            UILabel *lab = (UILabel *)obj;
+            NSAttributedString *origAttr = objc_getAssociatedObject(lab, &kLDDOrigCandidateAttrKey);
+            if (origAttr) {
+                lab.attributedText = origAttr;
+                objc_setAssociatedObject(lab, &kLDDOrigCandidateAttrKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            UIColor *orig = objc_getAssociatedObject(lab, &kLDDOrigCandidateColorKey);
+            if (orig) {
+                lab.textColor = orig;
+                objc_setAssociatedObject(lab, &kLDDOrigCandidateColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            objc_setAssociatedObject(lab, &kLDDCandidateMarkedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        [LDDCandidateLabelRegistry() removeAllObjects];
+    } @catch (__unused NSException *e) {}
+    gLDDInCandidateApply = NO;
+}
+
+static NSArray<UILabel *> *LDDSortedCandidateLabels(NSArray<UILabel *> *src) {
+    NSMutableArray<UILabel *> *arr = [NSMutableArray array];
+    for (UILabel *l in src) {
+        if ([l isKindOfClass:[UILabel class]] && l.window &&
+            (l.text.length > 0 || l.attributedText.length > 0)) [arr addObject:l];
+    }
+    [arr sortUsingComparator:^NSComparisonResult(UILabel *a, UILabel *b) {
+        CGRect ra = [a convertRect:a.bounds toView:a.window];
+        CGRect rb = [b convertRect:b.bounds toView:b.window];
+        if (fabs(CGRectGetMidY(ra) - CGRectGetMidY(rb)) > 12.0)
+            return ra.origin.y < rb.origin.y ? NSOrderedAscending : NSOrderedDescending;
+        if (fabs(ra.origin.x - rb.origin.x) < 0.5) return NSOrderedSame;
+        return ra.origin.x < rb.origin.x ? NSOrderedAscending : NSOrderedDescending;
+    }];
+    return arr;
+}
+
+static void LDDApplyColorsToCandidateLabels(NSArray<UILabel *> *raw, NSArray<UIColor *> *colors) {
+    NSArray<UILabel *> *sorted = LDDSortedCandidateLabels(raw);
+    NSUInteger idx = 0;
+    for (UILabel *lab in sorted) {
+        objc_setAssociatedObject(lab, &kLDDCandidateMarkedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [LDDCandidateLabelRegistry() addObject:lab];
+        LDDApplyCandidateColorToLabel(lab, colors, idx++);
+    }
+    gLDDCandLabels += (NSInteger)sorted.count;
+}
+
+/// 扫描窗口树找候选栏（限频、异步、O(n)），只有发现新候选栏时才跑。
+static void LDDApplyCandidateColorScan(void) {
+    LDDThemeManager *gm = [LDDThemeManager shared];
+    if (!LDDIsEnabled() || !gm.candidateColorEnabled) {
+        LDDRestoreCandidateColors();
+        return;
+    }
+    NSArray<UIColor *> *colors = LDDColorListFromHexString(gm.candidateColorHex);
+    if (colors.count == 0) colors = @[[UIColor labelColor]];
     gLDDCandHitViews = 0;
     gLDDCandLabels = 0;
-    NSMutableOrderedSet<NSString *> *hitClasses = [NSMutableOrderedSet orderedSet];
+    NSMutableArray<UILabel *> *found = [NSMutableArray array];
+    NSMutableSet<UILabel *> *seen = [NSMutableSet set];
     for (UIWindow *win in LDDAppWindows()) {
         if (!win) continue;
-        windowsScanned++;
-        NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:win];
-        while (queue.count && guard++ < 8000) {
-            UIView *v = queue.firstObject;
-            [queue removeObjectAtIndex:0];
+        NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:win];
+        NSInteger guard = 0;
+        while (stack.count && guard++ < 3500) {
+            UIView *v = stack.lastObject;
+            [stack removeLastObject];
             NSString *cls = NSStringFromClass([v class]) ?: @"";
-            BOOL hit = [cls rangeOfString:@"Candidate" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-                       [cls rangeOfString:@"Prediction" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-                       [cls rangeOfString:@"Suggestion" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-                       [cls rangeOfString:@"TypedString" options:NSCaseInsensitiveSearch].location != NSNotFound;
-            if (hit) {
+            if (LDDClassLooksLikeCandidate(cls) ||
+                (v.layer.name.length && LDDClassLooksLikeCandidate(v.layer.name))) {
                 gLDDCandHitViews++;
-                if (hitClasses.count < 6) [hitClasses addObject:cls];
-                LDDApplyCandidateColorInView(v, colors, restore, 0, &labelIndex);
+                NSMutableArray<UILabel *> *sub = [NSMutableArray array];
+                LDDCollectCandidateLabels(v, sub, 0);
+                for (UILabel *l in sub) if (![seen containsObject:l]) { [seen addObject:l]; [found addObject:l]; }
                 continue;
             }
-            for (UIView *sub in v.subviews) [queue addObject:sub];
+            if ([v isKindOfClass:[UILabel class]]) {
+                UILabel *lab = (UILabel *)v;
+                if ((objc_getAssociatedObject(lab, &kLDDCandidateMarkedKey) ||
+                     LDDLabelLooksLikeCandidateStrip(lab)) &&
+                    (lab.text.length > 0 || lab.attributedText.length > 0)) {
+                    if (![seen containsObject:lab]) { [seen addObject:lab]; [found addObject:lab]; }
+                }
+            }
+            NSArray<UIView *> *subs = v.subviews;
+            for (NSInteger i = (NSInteger)subs.count - 1; i >= 0; i--) [stack addObject:subs[i]];
         }
     }
-    if (!restore) {
-        LDDDiagLog(@"[global] candidate pass: windows=%ld hitViews=%ld labels=%ld colors=%lu hits=%@",
-                   (long)windowsScanned, (long)gLDDCandHitViews, (long)gLDDCandLabels,
-                   (unsigned long)colors.count,
-                   hitClasses.count ? [hitClasses.array componentsJoinedByString:@","] : @"-");
-    }
+    LDDApplyColorsToCandidateLabels(found, colors);
 }
 
-static void LDDApplyCandidateColorPass(void) {
-    LDDThemeManager *gm = [LDDThemeManager shared];
-    if (gm.candidateColorEnabled) {
-        NSArray<UIColor *> *colors = LDDColorListFromHexString(gm.candidateColorHex);
-        if (colors.count == 0) colors = @[[UIColor labelColor]];
-        LDDApplyCandidateTextColor(nil, colors, NO);
-    } else {
-        LDDApplyCandidateTextColor(nil, nil, YES);
-    }
-}
-
-/// 候选栏自己刷新时只重涂它这棵子树，避免每次全窗口扫描
+/// 候选栏自己刷新/布局时只重涂它这棵子树（很小，开销可忽略）。
 static void LDDApplyCandidateColorInSubtree(UIView *view) {
     if (!view || !LDDIsEnabled()) return;
     @try {
@@ -1222,11 +1159,77 @@ static void LDDApplyCandidateColorInSubtree(UIView *view) {
         if (!gm.candidateColorEnabled) return;
         NSArray<UIColor *> *colors = LDDColorListFromHexString(gm.candidateColorHex);
         if (colors.count == 0) colors = @[[UIColor labelColor]];
-        NSInteger idx = 0;
-        gLDDCandLabels = 0;
-        LDDApplyCandidateColorInView(view, colors, NO, 0, &idx);
-        LDDDiagLog(@"[global] candidate subtree %@ labels=%ld", NSStringFromClass([view class]), (long)gLDDCandLabels);
+        NSMutableArray<UILabel *> *sub = [NSMutableArray array];
+        LDDCollectCandidateLabels(view, sub, 0);
+        LDDApplyColorsToCandidateLabels(sub, colors);
     } @catch (__unused NSException *e) {}
+}
+
+/// 候选 label 文本更新（UILabel setter 钩子调用）：已登记或位于候选区域的直接重涂，
+/// 不需要全窗口扫描；非候选 label 在这里快速返回。
+static void LDDHandleCandidateLabelMaybe(UILabel *lab) {
+    if (!lab || gLDDInCandidateApply) return;
+    LDDThemeManager *gm = [LDDThemeManager shared];
+    if (!LDDIsEnabled() || !gm.candidateColorEnabled) return;
+    if (!lab.window) return;
+    if (lab.attributedText.length == 0 && lab.text.length == 0) return;
+    BOOL marked = objc_getAssociatedObject(lab, &kLDDCandidateMarkedKey) != nil;
+    BOOL cand = marked || LDDAncestorLooksLikeCandidate(lab, NULL) || LDDLabelLooksLikeCandidateStrip(lab);
+    if (!cand) return;
+    NSArray<UIColor *> *colors = LDDColorListFromHexString(gm.candidateColorHex);
+    if (colors.count == 0) colors = @[[UIColor labelColor]];
+    objc_setAssociatedObject(lab, &kLDDCandidateMarkedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [LDDCandidateLabelRegistry() addObject:lab];
+    // 计算它在这组候选词里的横向序号，多个颜色依次循环
+    NSMutableArray<UILabel *> *group = [NSMutableArray array];
+    for (id obj in [LDDCandidateLabelRegistry().allObjects copy]) {
+        if ([obj isKindOfClass:[UILabel class]]) [group addObject:obj];
+    }
+    if (![group containsObject:lab]) [group addObject:lab];
+    NSArray<UILabel *> *sorted = LDDSortedCandidateLabels(group);
+    NSUInteger idx = 0;
+    for (NSUInteger i = 0; i < sorted.count; i++) if (sorted[i] == lab) { idx = i; break; }
+    LDDApplyCandidateColorToLabel(lab, colors, idx);
+}
+
+/// 1.0.73：合并 + 限频。布局回调里调用它只做极轻的调度；真正扫描最多 0.35s 一次，
+/// 且放到主队列异步执行，不阻塞键盘首帧。
+static void LDDApplyCandidateColorIfNeeded(BOOL force) {
+    LDDThemeManager *gm = [LDDThemeManager shared];
+    static BOOL wasOn = NO;
+    if (!LDDIsEnabled() || !gm.candidateColorEnabled) {
+        if (wasOn) {
+            wasOn = NO;
+            LDDRestoreCandidateColors();
+        }
+        return;
+    }
+    wasOn = YES;
+    if (gLDDInCandidateApply) return;
+    static BOOL scheduled = NO;
+    static NSTimeInterval lastScan = 0;
+    NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+    if (scheduled) return;
+    if (!force && now - lastScan < 0.35) return;
+    if (force && now - lastScan < 0.05) return;
+    lastScan = now;
+    scheduled = YES;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        scheduled = NO;
+        @autoreleasepool { LDDApplyCandidateColorScan(); }
+    });
+}
+
+/// 兼容旧调用：restore=YES 还原，否则立即扫描一次。
+static void LDDApplyCandidateTextColor(UIView *layout, NSArray<UIColor *> *colors, BOOL restore) {
+    if (restore) { LDDRestoreCandidateColors(); return; }
+    LDDApplyCandidateColorScan();
+}
+
+static void LDDApplyCandidateColorPass(void) {
+    LDDThemeManager *gm = [LDDThemeManager shared];
+    if (gm.candidateColorEnabled) LDDApplyCandidateColorScan();
+    else LDDRestoreCandidateColors();
 }
 
 static char kLDDKeyAnimGestureKey;
@@ -1249,17 +1252,27 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other 
 - (void)ldd_handleKeyPressGesture:(UILongPressGestureRecognizer *)gesture {
     LDDThemeManager *m = [LDDThemeManager shared];
     UIView *overlay = objc_getAssociatedObject(self, &kLDDKeyOverlayKey);
-    if (!overlay || overlay.hidden) return;
+    BOOL useOverlay = (overlay && !overlay.hidden);
+    if (!useOverlay) {
+        NSString *cls = NSStringFromClass([self class]) ?: @"";
+        if ([cls rangeOfString:@"KeyboardLayout"].location != NSNotFound) return;
+        if ([cls rangeOfString:@"LayoutStar"].location != NSNotFound) return;
+    }
     if (!m.keyAnimEnabled && !m.keyGlowEnabled) return;
     CGFloat bounceRange = MAX(0.0, MIN(2.0, m.keyAnimStrength));
     CGFloat glowRange = MAX(0.0, MIN(3.0, m.keyGlowRange));
 
     if (gesture.state == UIGestureRecognizerStateBegan ||
         gesture.state == UIGestureRecognizerStateChanged) {
-        CGPoint p = [gesture locationInView:overlay];
         UIView *hit = nil;
-        for (UIView *cell in overlay.subviews) {
-            if (CGRectContainsPoint(cell.frame, p)) { hit = cell; break; }
+        if (useOverlay) {
+            CGPoint p = [gesture locationInView:overlay];
+            for (UIView *cell in overlay.subviews) {
+                if (CGRectContainsPoint(cell.frame, p)) { hit = cell; break; }
+            }
+        } else {
+            CGPoint p = [gesture locationInView:self];
+            hit = LDDGenericKeyAtPoint(self, p);
         }
         UIView *prev = objc_getAssociatedObject(self, &kLDDAnimatingCellKey);
         if (prev && prev != hit) {
@@ -1304,23 +1317,216 @@ static void LDDInstallKeyAnimGesture(UIView *layout) {
     [layout addGestureRecognizer:g];
 }
 
-/// 候选字颜色：候选栏会把 label 换掉，每次刷新/候选视图布局时按需重涂
-static void LDDApplyCandidateColorIfNeeded(BOOL force) {
-    static NSString *lastSig = nil;
-    static NSTimeInterval lastTime = 0;
-    LDDThemeManager *gm = [LDDThemeManager shared];
-    NSString *sig = [NSString stringWithFormat:@"%d|%@", gm.candidateColorEnabled, gm.candidateColorHex ?: @""];
-    NSTimeInterval now = [NSDate date].timeIntervalSince1970;
-    if (!force && lastSig && [sig isEqualToString:lastSig] && now - lastTime < 0.25) return;
-    lastSig = sig;
-    lastTime = now;
-    if (gm.candidateColorEnabled) {
-        NSArray<UIColor *> *colors = LDDColorListFromHexString(gm.candidateColorHex);
-        if (colors.count == 0) colors = @[[UIColor labelColor]];
-        LDDApplyCandidateTextColor(nil, colors, NO);
-    } else {
-        LDDApplyCandidateTextColor(nil, nil, YES);
+/// =====================================================================
+/// 1.0.73：通用键盘按键样式（第三方键盘 / 微信输入法）
+/// ---------------------------------------------------------------------
+/// 原生系统键盘的键帽是 UIKBKeyView，走上面的 overlay 网格；
+/// 微信输入法等三方键盘自绘按键（UIButton/自定义 Key 视图），
+/// 参考插件正是通过通用 UIView 钩子在它们的 layer 上写圆角/边框/动效。
+/// 这里在 UIInputView（键盘根容器）布局后做一次限频扫描，按几何+类名识别按键，
+/// 把神秘功能的圆角/边框/光效/动效直接作用在真实按键视图上。
+/// =====================================================================
+static char kLDDGenericOrigKey;
+static char kLDDGenericTokenKey;
+static NSHashTable *LDDGenericStyledViews(void) {
+    static NSHashTable *t; static dispatch_once_t once;
+    dispatch_once(&once, ^{ t = [NSHashTable weakObjectsHashTable]; });
+    return t;
+}
+
+static NSMutableDictionary *LDDGenericSaveOrig(UIView *v) {
+    if (!v) return nil;
+    NSMutableDictionary *d = objc_getAssociatedObject(v, &kLDDGenericOrigKey);
+    if (d) return d;
+    d = [NSMutableDictionary dictionary];
+    d[@"cr"] = @(v.layer.cornerRadius);
+    d[@"mb"] = @(v.layer.masksToBounds);
+    d[@"bw"] = @(v.layer.borderWidth);
+    UIColor *bc = v.layer.borderColor ? [UIColor colorWithCGColor:v.layer.borderColor] : nil;
+    d[@"bc"] = bc ?: [UIColor clearColor];
+    objc_setAssociatedObject(v, &kLDDGenericOrigKey, d, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return d;
+}
+
+static void LDDGenericRestoreView(UIView *v) {
+    if (!v) return;
+    NSDictionary *d = objc_getAssociatedObject(v, &kLDDGenericOrigKey);
+    if (d) {
+        v.layer.cornerRadius = [d[@"cr"] doubleValue];
+        v.layer.masksToBounds = [d[@"mb"] boolValue];
+        v.layer.borderWidth = [d[@"bw"] doubleValue];
+        UIColor *bc = d[@"bc"];
+        v.layer.borderColor = bc ? bc.CGColor : [UIColor clearColor].CGColor;
     }
+    objc_setAssociatedObject(v, &kLDDGenericOrigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(v, &kLDDGenericTokenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static void LDDRestoreGenericStyles(void) {
+    for (UIView *v in [LDDGenericStyledViews().allObjects copy]) LDDGenericRestoreView(v);
+    [LDDGenericStyledViews() removeAllObjects];
+}
+
+static BOOL LDDGenericViewLooksLikeKey(UIView *v, UIView *root) {
+    if (!v || v == root || v.hidden || v.alpha < 0.05) return NO;
+    if (v.tag == 7799) return NO;
+    CGSize s = v.bounds.size;
+    if (s.width < 20.0 || s.height < 24.0) return NO;
+    if (s.width > root.bounds.size.width * 0.72 || s.height > 96.0) return NO;
+    CGRect r = [v convertRect:v.bounds toView:root];
+    if (r.size.width < 18.0 || r.size.height < 22.0) return NO;
+    CGFloat midRel = CGRectGetMidY(r) / MAX(1.0, root.bounds.size.height);
+    if (midRel < 0.34) return NO;   // 候选条 / 顶部工具栏区域
+    NSString *low = (NSStringFromClass([v class]) ?: @"").lowercaseString;
+    if ([low rangeOfString:@"candidate"].location != NSNotFound ||
+        [low rangeOfString:@"prediction"].location != NSNotFound ||
+        [low rangeOfString:@"suggestion"].location != NSNotFound ||
+        [low rangeOfString:@"toolbar"].location != NSNotFound) return NO;
+    for (UIView *p = v.superview; p && p != root; p = p.superview) {
+        if ([p isKindOfClass:[UIScrollView class]]) return NO;
+    }
+    BOOL clsKey = [low rangeOfString:@"key"].location != NSNotFound &&
+                  [low rangeOfString:@"keyboard"].location == NSNotFound &&
+                  [low rangeOfString:@"keyplane"].location == NSNotFound;
+    BOOL control = [v isKindOfClass:[UIControl class]];
+    BOOL hasBg = v.backgroundColor && CGColorGetAlpha(v.backgroundColor.CGColor) > 0.02;
+    BOOL hasImg = v.layer.contents != NULL;
+    if (!(clsKey || (control && (hasBg || hasImg)) || (hasBg && v.subviews.count <= 2))) return NO;
+    return YES;
+}
+
+static void LDDCollectGenericKeys(UIView *v, UIView *root, NSMutableArray<UIView *> *out,
+                                  NSInteger depth, NSInteger *guard) {
+    if (!v || depth > 9 || ++(*guard) > 700 || out.count > 90) return;
+    if (v != root && LDDGenericViewLooksLikeKey(v, root)) {
+        [out addObject:v];
+        return;
+    }
+    for (UIView *sub in v.subviews) LDDCollectGenericKeys(sub, root, out, depth + 1, guard);
+}
+
+static void LDDApplyGenericStyleToView(UIView *v, LDDThemeManager *m, NSUInteger sig) {
+    if (!v) return;
+    NSNumber *tok = objc_getAssociatedObject(v, &kLDDGenericTokenKey);
+    if (tok && tok.unsignedIntegerValue == sig &&
+        objc_getAssociatedObject(v, &kLDDGenericOrigKey)) return;
+    LDDGenericSaveOrig(v);
+    [LDDGenericStyledViews() addObject:v];
+    for (UIView *sub in v.subviews) {
+        if (objc_getAssociatedObject(sub, &kLDDGenericOrigKey)) LDDGenericRestoreView(sub);
+    }
+    NSDictionary *d = objc_getAssociatedObject(v, &kLDDGenericOrigKey);
+    v.layer.cornerRadius = [d[@"cr"] doubleValue];
+    v.layer.masksToBounds = [d[@"mb"] boolValue];
+    v.layer.borderWidth = [d[@"bw"] doubleValue];
+    UIColor *obc = d[@"bc"];
+    v.layer.borderColor = obc ? obc.CGColor : [UIColor clearColor].CGColor;
+
+    CGFloat maxR = MIN(v.bounds.size.width, v.bounds.size.height) / 2.0;
+    CGFloat r = 0.0;
+    if (m.keyRadiusEnabled) {
+        r = MIN(MAX(0.0, m.keyRadius), maxR);
+        v.layer.cornerRadius = r;
+        v.layer.masksToBounds = YES;
+        for (UIView *sub in v.subviews) {
+            if ([sub isKindOfClass:[UIImageView class]] || sub.backgroundColor) {
+                LDDGenericSaveOrig(sub);
+                [LDDGenericStyledViews() addObject:sub];
+                sub.layer.cornerRadius = r;
+                sub.layer.masksToBounds = YES;
+            }
+        }
+    }
+    if (m.keyBorderEnabled) {
+        UIColor *bc = LDDColorFromHexString(m.keyBorderColorHex) ?: [UIColor blackColor];
+        v.layer.borderWidth = MAX(0.0, MIN(6.0, m.keyBorderWidth));
+        v.layer.borderColor = bc.CGColor;
+    } else {
+        v.layer.borderWidth = 0.0;
+    }
+    objc_setAssociatedObject(v, &kLDDGenericTokenKey, @(sig), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static void LDDApplyGenericKeyStylesNow(UIView *root) {
+    if (!root) return;
+    LDDThemeManager *m = [LDDThemeManager shared];
+    BOOL any = LDDIsEnabled() && (m.keyBorderEnabled || m.keyRadiusEnabled || m.keyGlowEnabled || m.keyAnimEnabled);
+    if (!any) {
+        if (LDDGenericStyledViews().allObjects.count) LDDRestoreGenericStyles();
+        return;
+    }
+    if (root.bounds.size.width < 150.0 || root.bounds.size.height < 100.0) return;
+    {
+        NSMutableArray<UIView *> *probe = [NSMutableArray arrayWithObject:root];
+        NSUInteger pq = 0; NSInteger pg = 0;
+        while (pq < probe.count && pg++ < 250) {
+            UIView *v = probe[pq++];
+            NSString *cn = NSStringFromClass([v class]) ?: @"";
+            if ([cn hasPrefix:@"UIKBKeyView"] || [cn rangeOfString:@"UIKeyboardLayout"].location != NSNotFound) return;
+            for (UIView *sub in v.subviews) [probe addObject:sub];
+        }
+    }
+    LDDInstallKeyAnimGesture(root);
+    NSMutableArray<UIView *> *keys = [NSMutableArray array];
+    NSInteger guard = 0;
+    LDDCollectGenericKeys(root, root, keys, 0, &guard);
+    if (keys.count == 0) return;
+    NSUInteger base = 1469598103934665603ULL;
+#define LDD_GMIX(v) do { base ^= (NSUInteger)(v); base *= 1099511628211ULL; } while (0)
+    LDD_GMIX(m.keyRadiusEnabled); LDD_GMIX((long)llround(m.keyRadius * 100.0));
+    LDD_GMIX(m.keyBorderEnabled); LDD_GMIX((long)llround(m.keyBorderWidth * 100.0));
+    LDD_GMIX(m.keyBorderColorHex.hash);
+#undef LDD_GMIX
+    for (UIView *k in keys) {
+        NSUInteger sig = base;
+        sig ^= (NSUInteger)(long)(k.bounds.size.width * 10.0 + 0.5);
+        sig *= 1099511628211ULL;
+        sig ^= (NSUInteger)(long)(k.bounds.size.height * 10.0 + 0.5);
+        LDDApplyGenericStyleToView(k, m, sig);
+    }
+}
+
+static void LDDApplyGenericKeyStyleCoalesced(UIView *root) {
+    if (!root) return;
+    LDDThemeManager *m = [LDDThemeManager shared];
+    BOOL any = LDDIsEnabled() && (m.keyBorderEnabled || m.keyRadiusEnabled || m.keyGlowEnabled || m.keyAnimEnabled);
+    if (!any) {
+        if (LDDGenericStyledViews().allObjects.count) LDDRestoreGenericStyles();
+        return;
+    }
+    static BOOL scheduled = NO;
+    static UIView *pendingRoot = nil;
+    pendingRoot = root;
+    if (scheduled) return;
+    scheduled = YES;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        scheduled = NO;
+        UIView *r = pendingRoot;
+        pendingRoot = nil;
+        if (!r) return;
+        @autoreleasepool { LDDApplyGenericKeyStylesNow(r); }
+    });
+}
+
+/// 触摸点下找一颗通用按键（取尺寸最小的命中）
+static UIView *LDDGenericKeyAtPoint(UIView *root, CGPoint p) {
+    if (!root) return nil;
+    UIView *best = nil;
+    NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:root];
+    NSInteger guard = 0;
+    while (stack.count && guard++ < 500) {
+        UIView *v = stack.lastObject;
+        [stack removeLastObject];
+        if (v != root) {
+            CGRect r = [v convertRect:v.bounds toView:root];
+            if (CGRectContainsPoint(r, p) && LDDGenericViewLooksLikeKey(v, root)) {
+                if (!best || (v.bounds.size.width * v.bounds.size.height <
+                              best.bounds.size.width * best.bounds.size.height)) best = v;
+            }
+        }
+        for (UIView *sub in v.subviews) [stack addObject:sub];
+    }
+    return best;
 }
 
 static void LDDApplyKeyImageOverlay(id object, LDDTheme *theme) {
@@ -1342,8 +1548,8 @@ static void LDDApplyKeyImageOverlay(id object, LDDTheme *theme) {
         LDDDiagLog(@"[error] install key anim gesture failed: %@", e);
     }
     @try {
+        LDDApplyKeyPrimeXIfNeeded();
         LDDApplyCandidateColorIfNeeded(NO);
-        LDDApplyHideTweaks(layout);
     } @catch (NSException *e) {
         LDDDiagLog(@"[error] candidate color pass failed: %@", e);
     }
@@ -1364,11 +1570,42 @@ static void LDDApplyKeyImageOverlay(id object, LDDTheme *theme) {
         return;
     }
 
+    // 1.0.73：先做一次极便宜的预签名判断。旧代码每次 layoutSubviews / 每 2 秒
+    // 定时刷新都会先完整解析 keyplane 几何（遍历子树 + KVC 几百次），即使画面
+    // 完全没变；开神秘功能后键盘弹出/打字明显卡顿，主要就是这里白算。
+    id planeObj = LDDKeyplaneObject(layout);
+    NSString *planeName = LDDKeyplaneNameFromObject(planeObj);
+    NSUInteger pre = 1469598103934665603ULL;
+#define LDD_PREMIX(v) do { pre ^= (NSUInteger)(v); pre *= 1099511628211ULL; } while (0)
+    LDD_PREMIX((long)llround(layout.bounds.size.width * 10.0));
+    LDD_PREMIX((long)llround(layout.bounds.size.height * 10.0));
+    LDD_PREMIX(planeName.hash);
+    LDD_PREMIX(globalVisual);
+    LDD_PREMIX(hasSkin);
+    LDD_PREMIX(skinActive ? theme.identifier.hash : 0);
+    LDD_PREMIX(gm.keyBorderEnabled);
+    LDD_PREMIX((long)llround(gm.keyBorderWidth * 100.0));
+    LDD_PREMIX(gm.keyBorderColorHex.hash);
+    LDD_PREMIX(gm.keyRadiusEnabled);
+    LDD_PREMIX((long)llround(gm.keyRadius * 100.0));
+    LDD_PREMIX(gm.keyGlowEnabled);
+    LDD_PREMIX((long)llround(gm.keyGlowRange * 100.0));
+    LDD_PREMIX(gm.keyAnimEnabled);
+    LDD_PREMIX((long)llround(gm.keyAnimStrength * 100.0));
+#undef LDD_PREMIX
+    NSNumber *preCached = objc_getAssociatedObject(layout, &kLDDKeyOverlayPreSigKey);
+    if (overlay && preCached && preCached.unsignedIntegerValue == pre) {
+        overlay.hidden = NO;
+        if (overlay.superview && overlay.superview.subviews.lastObject != overlay) {
+            [overlay.superview bringSubviewToFront:overlay];
+        }
+        return;
+    }
+
     NSArray<NSDictionary *> *geo = LDDKeyplaneKeyRects(layout);
     // iOS 16 的字母键多数没有独立 frame，只读得到零星几颗。补齐成整张 26 键
     // 网格，否则皮肤只盖住那几颗键，其余还是原生键帽，看起来就是「叠了一层」。
     if (geo.count < 30) geo = LDDComplete26GridGeometry(layout, geo);
-    NSString *planeName = LDDKeyplaneName(layout);
     // 仍然不够（原生键盘一个锚点都没有 / 原生皮肤没有几何）：用标准 26 键比例兜底
     if (geo.count < 30 && (LDDIsLetterPlane(planeName) || (!skinActive && globalVisual))) {
         NSArray<NSDictionary *> *fallback = LDDDefaultGridGeometry(layout);
@@ -1441,6 +1678,7 @@ static void LDDApplyKeyImageOverlay(id object, LDDTheme *theme) {
     if (!CGRectEqualToRect(overlay.frame, layout.bounds)) overlay.frame = layout.bounds;
 
     if ([objc_getAssociatedObject(layout, &kLDDKeyOverlaySigKey) isEqual:sig]) {
+        objc_setAssociatedObject(layout, &kLDDKeyOverlayPreSigKey, @(pre), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         overlay.hidden = NO;
         // 键盘重排时 keyplane 视图可能被重新插到上层，overlay 要保持在最上面
         if (overlay.superview && overlay.superview.subviews.lastObject != overlay) {
@@ -1602,6 +1840,7 @@ static void LDDApplyKeyImageOverlay(id object, LDDTheme *theme) {
     // overlay 永远置于 layout 最上层，避免被 keyplane 位图盖住
     if (overlay.superview) [overlay.superview bringSubviewToFront:overlay];
     overlay.layer.zPosition = 1000.0;
+    objc_setAssociatedObject(layout, &kLDDKeyOverlayPreSigKey, @(pre), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     LDDDiagLog(@"[overlay] key images drawn=%ld of %lu keys, global=%d (border=%d r=%.1f radius=%d %.1f glow=%d %.1f anim=%d %.2f)",
                (long)drawn, (unsigned long)geo.count, globalVisual,
                gm.keyBorderEnabled, gm.keyBorderWidth,
@@ -1637,8 +1876,7 @@ static void LDDRestoreKeyboardBackground(id object) {
     bgView.hidden = YES;
     UIView *overlay = objc_getAssociatedObject(layout, &kLDDKeyOverlayKey);
     overlay.hidden = YES;
-    LDDApplyCandidateTextColor(nil, nil, YES);
-    LDDRestoreHiddenViews();
+    LDDApplyCandidateColorIfNeeded(NO);
     LDDRestoreDockBackground(layout);
 }
 
@@ -1749,9 +1987,15 @@ static void LDDRefreshKeyboardsCoalesced(void) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         scheduled = NO;
-        LDDRefreshKeyboards(YES);
+        LDDRefreshKeyboards(NO);
     });
 }
+
+/// 1.0.73：记录上一次应用到的主题状态，原生模式下只有真正从皮肤切换回来
+/// 时才需要整树清理；平时打字/刷新只做「无变化直接返回」的轻量 overlay 检查。
+static NSString *gLDDLastAppliedThemeId = nil;
+static BOOL gLDDLastAppliedSystemDefault = NO;
+static BOOL gLDDLastAppliedEnabled = NO;
 
 static void LDDRefreshKeyboards(BOOL force) {
     NSArray<UIWindow *> *windows = LDDAppWindows();
@@ -1778,38 +2022,49 @@ static void LDDRefreshKeyboards(BOOL force) {
             LDDRestoreKeyboardBackground(layout);
         }
         LDDApplyCandidateTextColor(nil, nil, YES);
+        gLDDLastAppliedEnabled = NO;
+        gLDDLastAppliedSystemDefault = NO;
+        gLDDLastAppliedThemeId = nil;
         return;
     }
 
     if (!theme || theme.systemDefault) {
         // 选中「原生」：只清理皮肤层（背景 / 键帽贴图 / 配色），
         // 「神秘功能」里的边框 / 圆角 / 光效 / 动效 / 候选字颜色照样生效。
-        for (UIWindow *window in windows) {
-            LDDRemoveOverridesInView(window);
-            LDDApplyLayoutsRecursively(window, YES, nil);
-            NSMutableSet *visited = [NSMutableSet set];
-            LDDApplyHostViewBackground(window, nil, YES, visited);
-        }
-        for (UIView *keyView in [LDDKeyViewRegistry() allObjects]) {
-            LDDRemoveOverrideForKeyView(keyView);
-        }
-        for (UIView *layout in [LDDLayoutRegistry() allObjects]) {
-            LDDRestoreKeyboardBackground(layout);
+        // 1.0.73：清理只在「从皮肤切回原生 / 首次启用」时做一次。
+        // 以前每次打字 setKeyboardState 和每 2 秒脉冲都会先拆 overlay 再重建，
+        // 开任意神秘功能后呼出键盘、打字全都卡在反复重建 30+ 个覆盖格上。
+        NSString *themeId = theme.identifier ?: @"native";
+        BOOL needCleanup = !(gLDDLastAppliedEnabled && gLDDLastAppliedSystemDefault &&
+                             gLDDLastAppliedThemeId && [gLDDLastAppliedThemeId isEqualToString:themeId]);
+        if (needCleanup) {
+            for (UIWindow *window in windows) {
+                LDDRemoveOverridesInView(window);
+                LDDApplyLayoutsRecursively(window, YES, nil);
+                NSMutableSet *visited = [NSMutableSet set];
+                LDDApplyHostViewBackground(window, nil, YES, visited);
+            }
+            for (UIView *keyView in [LDDKeyViewRegistry() allObjects]) {
+                LDDRemoveOverrideForKeyView(keyView);
+            }
+            for (UIView *layout in [LDDLayoutRegistry() allObjects]) {
+                LDDRestoreKeyboardBackground(layout);
+            }
         }
         // 1.0.68：还原完立刻把全局微调贴回「刚才同一批窗口里找到的布局」。
-        // 1.0.67 这里重新走 LDDVisibleKeyboardLayouts()，它要求窗口可见且
-        // 布局尺寸 >=200x100，键盘刚弹出/过渡中/挂在特殊窗口时全部被过滤掉，
-        // 于是刚画好的 overlay 又被 LDDRestoreKeyboardBackground 隐藏、再也
-        // 没被显示出来 —— 表现就是「原生皮肤打开神秘功能完全没反应」。
         NSMutableOrderedSet<UIView *> *layouts = [NSMutableOrderedSet orderedSet];
-        for (UIWindow *window in windows) {
-            LDDCollectLayoutsInView(window, layouts);
+        if (needCleanup) {
+            for (UIWindow *window in windows) {
+                LDDCollectLayoutsInView(window, layouts);
+            }
         }
         for (id obj in [LDDLayoutRegistry() allObjects]) {
             if ([obj isKindOfClass:[UIView class]]) [layouts addObject:obj];
         }
-        for (UIView *layout in LDDVisibleKeyboardLayouts()) {
-            [layouts addObject:layout];
+        if (needCleanup) {
+            for (UIView *layout in LDDVisibleKeyboardLayouts()) {
+                [layouts addObject:layout];
+            }
         }
         for (UIView *layout in layouts) {
             @try {
@@ -1819,14 +2074,20 @@ static void LDDRefreshKeyboards(BOOL force) {
                 LDDDiagLog(@"[error] systemDefault apply %@: %@", NSStringFromClass([layout class]), e);
             }
         }
-        LDDDiagLog(@"[global] systemDefault pass: windows=%lu layouts=%lu registry=%lu",
+        LDDDiagLog(@"[global] systemDefault pass: windows=%lu layouts=%lu registry=%lu cleanup=%d",
                    (unsigned long)windows.count, (unsigned long)layouts.count,
-                   (unsigned long)[LDDLayoutRegistry() allObjects].count);
-        LDDApplyCandidateColorIfNeeded(YES);
+                   (unsigned long)[LDDLayoutRegistry() allObjects].count, needCleanup);
+        gLDDLastAppliedEnabled = YES;
+        gLDDLastAppliedSystemDefault = YES;
+        gLDDLastAppliedThemeId = [themeId copy];
+        if (force) LDDApplyCandidateColorIfNeeded(NO);
         return;
     }
 
     if (!theme) return;
+    gLDDLastAppliedEnabled = YES;
+    gLDDLastAppliedSystemDefault = NO;
+    gLDDLastAppliedThemeId = [theme.identifier ?: @"theme" copy];
 
     NSInteger version = gLDDApplyVersion;
     NSInteger totalKeys = 0;
@@ -1850,9 +2111,12 @@ static void LDDRefreshKeyboards(BOOL force) {
     }
 
     // 2) App 进程：常规窗口遍历（设置面板里的小键盘预览等）
-    for (UIWindow *window in windows) {
-        LDDApplyLayoutsRecursively(window, NO, theme);
-        LDDApplyRecursively(window, theme, version, force);
+    // 只有强制刷新（切换皮肤/开关）才全树遍历；2 秒脉冲只走上面登记表。
+    if (force) {
+        for (UIWindow *window in windows) {
+            LDDApplyLayoutsRecursively(window, NO, theme);
+            LDDApplyRecursively(window, theme, version, force);
+        }
     }
 
     LDDDiagLog(@"[refresh] keycaps matched=%ld (registry=%lu)",
@@ -1892,7 +2156,7 @@ static void LDDStartRefreshPulse(void) {
             timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
             dispatch_source_set_timer(timer,
                                       dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)),
-                                      (uint64_t)(2.0 * NSEC_PER_SEC), (uint64_t)(0.3 * NSEC_PER_SEC));
+                                      (uint64_t)(3.0 * NSEC_PER_SEC), (uint64_t)(0.5 * NSEC_PER_SEC));
             dispatch_source_set_event_handler(timer, ^{
                 if (!LDDIsEnabled()) return;
                 LDDRefreshKeyboards(NO);
@@ -2169,14 +2433,16 @@ static id LDDKeyplaneObject(UIView *layout) {
 
 /// 当前键盘平面的名字（如 Chinese-Pinyin-QWERTY / Numbers-And-Punctuation）。
 /// 抓取时用它给 planes/ 子目录命名，全键盘、九宫格才不会互相覆盖。
-static NSString *LDDKeyplaneName(UIView *layout) {
-    id plane = LDDKeyplaneObject(layout);
+static NSString *LDDKeyplaneNameFromObject(id plane) {
     if (!plane) return @"";
     @try {
         id n = [plane valueForKey:@"name"];
         if ([n isKindOfClass:[NSString class]] && [n length]) return n;
     } @catch (__unused NSException *e) {}
     return @"";
+}
+static NSString *LDDKeyplaneName(UIView *layout) {
+    return LDDKeyplaneNameFromObject(LDDKeyplaneObject(layout));
 }
 
 /// 判断这一页属于哪种键盘：qwerty / nine（九宫格）/ numbers / symbols / emoji。
@@ -4996,8 +5262,105 @@ static void LDDCaptureEnableChanged(CFNotificationCenterRef center, void *observ
 static BOOL gLDDLoggedKeyHook = NO;
 static BOOL gLDDLoggedLayoutDump = NO;
 
+/// 1.0.73：当前进程是否可能是键盘进程 / 第三方输入法扩展。
+/// 避免通用按键扫描在普通 App 里被每个子视图插入反复触发。
+static BOOL LDDProcessMayHaveCustomKeyboard(void) {
+    static int cached = -1;
+    if (cached < 0) {
+        char p[1024] = {0};
+        uint32_t sz = sizeof(p);
+        _NSGetExecutablePath(p, &sz);
+        NSString *bid = ([NSBundle mainBundle].bundleIdentifier ?: @"").lowercaseString;
+        NSString *proc = ([NSProcessInfo processInfo].processName ?: @"").lowercaseString;
+        NSString *exe = [[NSString stringWithUTF8String:p] ?: @"" lowercaseString];
+        NSString *all = [NSString stringWithFormat:@"%@|%@|%@", bid, proc, exe];
+        cached = ([all rangeOfString:@"keyboard"].location != NSNotFound ||
+                  [all rangeOfString:@"wetype"].location != NSNotFound ||
+                  [all rangeOfString:@"kbd"].location != NSNotFound ||
+                  [all rangeOfString:@"input"].location != NSNotFound ||
+                  [all rangeOfString:@"ime"].location != NSNotFound) ? 1 : 0;
+    }
+    return cached == 1;
+}
+
 /// 1.0.68：窗口实例登记。kbd 进程里 UIApplication.windows 是 0，
 // 靠这里兜住所有 UIWindow，刷新时才能从窗口树里扫到键盘布局/候选栏。
+/// 1.0.73：候选字上色钩子。
+/// 参考插件通过 UILabel 的 setText:/setAttributedText:/setTextColor: 捕获候选词刷新，
+/// 这里做同样的事：微信输入法等三方键盘的候选词也是 UILabel，更新时立即上色，
+/// 不再依赖系统专属的 UIKeyboardCandidateView 类名。
+%hook UILabel
+- (void)setText:(NSString *)text {
+    %orig;
+    if (gLDDInCandidateApply) return;
+    LDDHandleCandidateLabelMaybe(self);
+}
+- (void)setAttributedText:(NSAttributedString *)attributedText {
+    %orig;
+    if (gLDDInCandidateApply) return;
+    LDDHandleCandidateLabelMaybe(self);
+}
+- (void)setTextColor:(UIColor *)textColor {
+    %orig;
+    if (gLDDInCandidateApply) return;
+    objc_setAssociatedObject(self, &kLDDOrigCandidateColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    LDDHandleCandidateLabelMaybe(self);
+}
+%end
+
+%hook UIView
+- (void)didAddSubview:(UIView *)subview {
+    %orig;
+    if (gLDDInCandidateApply) return;
+    if ([subview isKindOfClass:[UILabel class]]) {
+        LDDHandleCandidateLabelMaybe((UILabel *)subview);
+    } else if (subview.layer.name.length && LDDClassLooksLikeCandidate(subview.layer.name)) {
+        LDDApplyCandidateColorIfNeeded(NO);
+    }
+    // 第三方键盘的自定义按键可能是后加进来的：找到所在的键盘根容器刷新一次
+    LDDThemeManager *gm = [LDDThemeManager shared];
+    if (LDDProcessMayHaveCustomKeyboard() && LDDIsEnabled() &&
+        (gm.keyBorderEnabled || gm.keyRadiusEnabled || gm.keyGlowEnabled || gm.keyAnimEnabled)) {
+        UIView *p = subview.superview;
+        NSInteger d = 0;
+        while (p && d++ < 10) {
+            NSString *low = (NSStringFromClass([p class]) ?: @"").lowercaseString;
+            if ([low rangeOfString:@"inputview"].location != NSNotFound ||
+                [low rangeOfString:@"keyboard"].location != NSNotFound) {
+                if ([low rangeOfString:@"layout"].location != NSNotFound) break;
+                LDDApplyGenericKeyStyleCoalesced(p);
+                break;
+            }
+            p = p.superview;
+        }
+    }
+}
+%end
+
+%hook UIInputView
+- (void)layoutSubviews {
+    %orig;
+    LDDApplyCandidateColorIfNeeded(NO);
+    LDDApplyGenericKeyStyleCoalesced((UIView *)self);
+}
+- (void)didMoveToWindow {
+    %orig;
+    LDDApplyCandidateColorIfNeeded(NO);
+    LDDApplyGenericKeyStyleCoalesced((UIView *)self);
+}
+%end
+
+%hook UIInputViewController
+- (void)viewDidLayoutSubviews {
+    %orig;
+    UIView *v = self.view;
+    if (v) {
+        LDDApplyCandidateColorIfNeeded(NO);
+        LDDApplyGenericKeyStyleCoalesced(v);
+    }
+}
+%end
+
 %hook UIWindow
 - (instancetype)initWithFrame:(CGRect)frame {
     id w = %orig;
@@ -5355,7 +5718,7 @@ static NSString *LDDIMPImageName(Class cls, SEL sel) {
         // 1.0.28：这里不再取 currentTheme（那会触发整轮皮肤扫描 + 图片解码）。
         // 启动阶段只读一个开关值，成本几乎为零；皮肤等键盘真出现时再加载。
         BOOL enabled = [LDDThemeManager shared].enabled;
-        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.71", enabled ? 1 : 0);
+        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.73", enabled ? 1 : 0);
         if (LDDProcessIsKbd() || [bundleID isEqualToString:@"com.apple.kbd"]) {
             // 键盘渲染进程：登录窗口/布局都要靠 hook 登记，进来就开始自检刷新
             LDDStartRefreshPulse();
