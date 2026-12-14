@@ -31,13 +31,16 @@ include $(THEOS)/makefiles/common.mk
 
 TWEAK_NAME = LowKeyKeyboard
 LowKeyKeyboard_FILES = Tweak.xm Core/LDDTheme.m Core/LDDThemeManager.m Core/LDDZipArchive.m Core/LDDZipWriter.m
-LowKeyKeyboard_CFLAGS = -fobjc-arc -I$(SRCROOT)/Core -Wno-unused-function -Wno-deprecated-declarations -Wno-unused-variable
+# -Os：1.0.49 起按体积优化（原来没指定，走 Theos 默认的 -O2）。
+# 二进制从 661KB 降到约 500KB，dex/性能上感知不到差别，deb 小一截。
+LowKeyKeyboard_CFLAGS = -Os -fobjc-arc -I$(SRCROOT)/Core -Wno-unused-function -Wno-deprecated-declarations -Wno-unused-variable
 # -fixup_chains：强制 Apple ld64 写 LC_DYLD_CHAINED_FIXUPS。
 # arm64e 进程（设置 / Preferences）在 iOS 15+ 只接受这种格式；没有它，
 # dylib 在设置进程里会静默不加载（bad bind opcode），入口永远不会出现。
 # -not_for_dyld_shared_cache：避免新版 ld64 因链接 CydiaSubstrate 报
 #   "Shared cache eligible dylib cannot link to ineligible dylib"。
-LowKeyKeyboard_LDFLAGS = -Wl,-fixup_chains -Wl,-not_for_dyld_shared_cache
+# -dead_strip：丢掉没被引用的函数/数据，配合 -Os 一起减体积。
+LowKeyKeyboard_LDFLAGS = -Wl,-fixup_chains -Wl,-not_for_dyld_shared_cache -Wl,-dead_strip
 LowKeyKeyboard_FRAMEWORKS = UIKit Foundation CoreGraphics QuartzCore
 LowKeyKeyboard_LIBRARIES = z
 # ElleKit（Dopamine / palera1n rootless）只扫 /usr/lib/TweakInject，
@@ -60,7 +63,7 @@ BUNDLE_NAME = LowKeyKeyboardPrefs
 # 导入 ZIP / 皮肤格式说明）。之前用 Root.plist 驱动的原生列表，iOS 16 上 PSGroupCell
 # 的多行 footerText 高度算不对，长文本会叠在一起，所以退回自绘。
 LowKeyKeyboardPrefs_FILES = Prefs/LDDRootListController.m Core/LDDTheme.m Core/LDDThemeManager.m Core/LDDZipArchive.m Core/LDDZipWriter.m
-LowKeyKeyboardPrefs_CFLAGS = -fobjc-arc -I$(SRCROOT)/Core -Wno-unused-function -Wno-deprecated-declarations -Wno-unused-variable
+LowKeyKeyboardPrefs_CFLAGS = -Os -fobjc-arc -I$(SRCROOT)/Core -Wno-unused-function -Wno-deprecated-declarations -Wno-unused-variable
 LowKeyKeyboardPrefs_LIBRARIES = z
 # Preferences 是私有框架，SDK 里没有它的 .tbd，直接 -framework Preferences 会报
 # "framework 'Preferences' not found"。设置面板本来就在 Preferences 进程里加载，
