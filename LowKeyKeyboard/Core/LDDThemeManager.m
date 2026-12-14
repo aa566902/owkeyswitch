@@ -45,6 +45,18 @@ static const NSInteger kLDDCaptureFormatValue = 3;
 // 系统表情包开关（1.0.44）。与「抓取系统键盘」完全独立：表情是从系统
 // emoji 字体直接渲染的，不依赖 keyplane，也不依赖用的是哪家输入法。
 static NSString *const kLDDEmojiPackEnabledKey = @"emojiPackEnabled";
+// 按键外观微调（1.0.63）：全部默认关闭，写在偏好里，与皮肤无关
+static NSString *const kLDDCandColorOnKey      = @"candColorOn";
+static NSString *const kLDDCandColorKey        = @"candColor";
+static NSString *const kLDDKeyBorderOnKey      = @"keyBorderOn";
+static NSString *const kLDDKeyBorderColorKey   = @"keyBorderColor";
+static NSString *const kLDDKeyBorderWidthKey   = @"keyBorderWidth";
+static NSString *const kLDDKeyRadiusOnKey      = @"keyRadiusOn";
+static NSString *const kLDDKeyRadiusKey        = @"keyRadius";
+static NSString *const kLDDKeyGlowOnKey        = @"keyGlowOn";
+static NSString *const kLDDKeyGlowRadiusKey    = @"keyGlowRadius";
+static NSString *const kLDDKeyAnimOnKey        = @"keyAnimOn";
+static NSString *const kLDDKeyAnimStrengthKey  = @"keyAnimStrength";
 // 选中皮肤的「自包含快照」（base64 JSON：skin.json + 所有引用图片）。
 // 为什么必须这么做：iOS 16 的系统键盘在独立进程 kbd 里渲染，kbd 的沙盒只放行
 // /var/mobile/Library/Preferences（偏好 plist 能读，日志实测），但读不到我们自己的
@@ -638,6 +650,95 @@ static NSString *LDDMatchImage(NSArray<NSString *> *files, NSArray<NSString *> *
         if ([plane isEqualToString:@"Apple-Emoji"]) return YES;
     }
     return NO;
+}
+
+#pragma mark - 按键外观微调（1.0.63，全部默认关闭）
+
+static BOOL LDDReadBoolPref(NSString *key, BOOL fallback) {
+    id v = LDDPreferencesCopyValue(key, YES);
+    return [v respondsToSelector:@selector(boolValue)] ? [v boolValue] : fallback;
+}
+
+static CGFloat LDDReadFloatPref(NSString *key, CGFloat fallback) {
+    id v = LDDPreferencesCopyValue(key, YES);
+    return [v respondsToSelector:@selector(doubleValue)] ? (CGFloat)[v doubleValue] : fallback;
+}
+
+static NSString *LDDReadStringPref(NSString *key, NSString *fallback) {
+    id v = LDDPreferencesCopyValue(key, YES);
+    return ([v isKindOfClass:[NSString class]] && [v length]) ? v : fallback;
+}
+
+- (BOOL)candidateColorEnabled { return LDDReadBoolPref(kLDDCandColorOnKey, NO); }
+- (void)setCandidateColorEnabled:(BOOL)on {
+    LDDPreferencesSet(kLDDCandColorOnKey, @(on));
+    LDDPostDarwinNotification(LDDThemeDidChangeNotification);
+}
+- (NSString *)candidateColorHex { return LDDReadStringPref(kLDDCandColorKey, @"#1C1C1E"); }
+- (void)setCandidateColorHex:(NSString *)hex {
+    LDDPreferencesSet(kLDDCandColorKey, hex.length ? hex : @"#1C1C1E");
+    LDDPostDarwinNotification(LDDThemeDidChangeNotification);
+}
+
+- (BOOL)keyBorderEnabled { return LDDReadBoolPref(kLDDKeyBorderOnKey, NO); }
+- (void)setKeyBorderEnabled:(BOOL)on {
+    LDDPreferencesSet(kLDDKeyBorderOnKey, @(on));
+    LDDPostDarwinNotification(LDDThemeDidChangeNotification);
+}
+- (NSString *)keyBorderColorHex { return LDDReadStringPref(kLDDKeyBorderColorKey, @"#000000"); }
+- (void)setKeyBorderColorHex:(NSString *)hex {
+    LDDPreferencesSet(kLDDKeyBorderColorKey, hex.length ? hex : @"#000000");
+    LDDPostDarwinNotification(LDDThemeDidChangeNotification);
+}
+- (CGFloat)keyBorderWidth {
+    CGFloat v = LDDReadFloatPref(kLDDKeyBorderWidthKey, 1.0);
+    return MAX(0.5, MIN(4.0, v));
+}
+- (void)setKeyBorderWidth:(CGFloat)w {
+    LDDPreferencesSet(kLDDKeyBorderWidthKey, @(MAX(0.5, MIN(4.0, w))));
+    LDDPostDarwinNotification(LDDThemeDidChangeNotification);
+}
+
+- (BOOL)keyRadiusEnabled { return LDDReadBoolPref(kLDDKeyRadiusOnKey, NO); }
+- (void)setKeyRadiusEnabled:(BOOL)on {
+    LDDPreferencesSet(kLDDKeyRadiusOnKey, @(on));
+    LDDPostDarwinNotification(LDDThemeDidChangeNotification);
+}
+- (CGFloat)keyRadius {
+    CGFloat v = LDDReadFloatPref(kLDDKeyRadiusKey, 6.0);
+    return MAX(0.0, MIN(24.0, v));
+}
+- (void)setKeyRadius:(CGFloat)r {
+    LDDPreferencesSet(kLDDKeyRadiusKey, @(MAX(0.0, MIN(24.0, r))));
+    LDDPostDarwinNotification(LDDThemeDidChangeNotification);
+}
+
+- (BOOL)keyGlowEnabled { return LDDReadBoolPref(kLDDKeyGlowOnKey, NO); }
+- (void)setKeyGlowEnabled:(BOOL)on {
+    LDDPreferencesSet(kLDDKeyGlowOnKey, @(on));
+    LDDPostDarwinNotification(LDDThemeDidChangeNotification);
+}
+- (CGFloat)keyGlowRadius {
+    CGFloat v = LDDReadFloatPref(kLDDKeyGlowRadiusKey, 6.0);
+    return MAX(0.0, MIN(20.0, v));
+}
+- (void)setKeyGlowRadius:(CGFloat)r {
+    LDDPreferencesSet(kLDDKeyGlowRadiusKey, @(MAX(0.0, MIN(20.0, r))));
+    LDDPostDarwinNotification(LDDThemeDidChangeNotification);
+}
+
+- (BOOL)keyAnimEnabled { return LDDReadBoolPref(kLDDKeyAnimOnKey, NO); }
+- (void)setKeyAnimEnabled:(BOOL)on {
+    LDDPreferencesSet(kLDDKeyAnimOnKey, @(on));
+    LDDPostDarwinNotification(LDDThemeDidChangeNotification);
+}
+- (CGFloat)keyAnimStrength {
+    CGFloat v = LDDReadFloatPref(kLDDKeyAnimStrengthKey, 0.6);
+    return MAX(0.0, MIN(1.0, v));
+}
+- (void)setKeyAnimStrength:(CGFloat)s {
+    LDDPreferencesSet(kLDDKeyAnimStrengthKey, @(MAX(0.0, MIN(1.0, s))));
+    LDDPostDarwinNotification(LDDThemeDidChangeNotification);
 }
 
 - (void)ensureDirectories {    NSFileManager *fm = [NSFileManager defaultManager];

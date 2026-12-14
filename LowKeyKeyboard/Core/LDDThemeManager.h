@@ -131,6 +131,30 @@ void LDDInvalidatePrefsCache(void);
 /// 记下抓取失败的原因（写给设置面板显示，避免"点了没反应"）
 - (void)noteSystemKeyCaptureFailure:(nullable NSString *)reason;
 
+#pragma mark - 按键外观微调（全局，全部默认关闭）
+// 写在偏好里，和皮肤无关；键盘渲染时叠在皮肤之上。
+
+/// 候选字颜色
+@property (nonatomic, assign) BOOL candidateColorEnabled;
+@property (nonatomic, copy) NSString *candidateColorHex;     // 默认 #1C1C1E
+
+/// 按键边框
+@property (nonatomic, assign) BOOL keyBorderEnabled;
+@property (nonatomic, copy) NSString *keyBorderColorHex;     // 默认 #000000
+@property (nonatomic, assign) CGFloat keyBorderWidth;        // 0.5 ~ 4，默认 1
+
+/// 按键圆角
+@property (nonatomic, assign) BOOL keyRadiusEnabled;
+@property (nonatomic, assign) CGFloat keyRadius;             // 0 ~ 24，默认 6
+
+/// 按键光效（外发光）
+@property (nonatomic, assign) BOOL keyGlowEnabled;
+@property (nonatomic, assign) CGFloat keyGlowRadius;         // 0 ~ 20，默认 6
+
+/// 按键动效（按下缩放）
+@property (nonatomic, assign) BOOL keyAnimEnabled;
+@property (nonatomic, assign) CGFloat keyAnimStrength;       // 0 ~ 1，默认 0.6
+
 @end
 
 NS_ASSUME_NONNULL_END
