@@ -391,12 +391,18 @@ static const CGFloat kLDDDeleteWidth = 74.0;
 /// 收进「更多功能」二级页面的卡片（导入素材 / 抓取 / 表情包 / 词库 / 诊断）
 @property (nonatomic, strong) NSMutableArray<UIView *> *toolViews;
 - (UIView *)buildToolsEntryCard;
+- (UIView *)buildMysteryEntryCard;
+- (UIView *)entryCardWithTitle:(NSString *)titleText desc:(NSString *)descText icon:(NSString *)iconName action:(SEL)action;
 - (void)openToolsTapped;
+- (void)openMysteryTapped;
+- (void)pushToolsPageWithTitle:(NSString *)title views:(NSArray<UIView *> *)views;
 // 按键调节（1.0.63）
 @property (nonatomic, strong) NSMutableDictionary<NSNumber *, UILabel *> *tweakValueLabels;
 @property (nonatomic, strong) NSMutableDictionary<NSNumber *, UIView *> *tweakDetailViews;
 @property (nonatomic, strong) NSMutableDictionary<NSNumber *, UIButton *> *tweakColorButtons;
 @property (nonatomic, assign) NSInteger activeColorTag;
+/// 「神秘功能」二级页面的卡片（5 组按键调节）
+@property (nonatomic, strong) NSArray<UIView *> *mysteryViews;
 - (UIView *)buildKeyTweakCard;
 - (void)tweakSwitchChanged:(UISwitch *)sender;
 - (void)tweakSliderChanged:(UISlider *)sender;
@@ -436,13 +442,14 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
 /// 抓取系统表情包 / 词库 / 运行诊断 都在这里，首页只留皮肤选择。
 @interface LDDToolsController : UIViewController
 @property (nonatomic, strong) NSArray<UIView *> *views;
+@property (nonatomic, copy) NSString *pageTitle;
 @end
 
 @implementation LDDToolsController
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"更多功能";
+    self.title = self.pageTitle.length ? self.pageTitle : @"更多功能";
     self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
 
     UIScrollView *scrollView = [[UIScrollView alloc] initWithFrame:CGRectZero];
@@ -853,26 +860,29 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
 
 #pragma mark - 二级页面入口
 
-- (UIView *)buildToolsEntryCard {
+- (UIView *)entryCardWithTitle:(NSString *)titleText
+                           desc:(NSString *)descText
+                           icon:(NSString *)iconName
+                         action:(SEL)action {
     UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
     btn.translatesAutoresizingMaskIntoConstraints = NO;
     btn.backgroundColor = [UIColor secondarySystemBackgroundColor];
     btn.layer.cornerRadius = 16;
     if (@available(iOS 13.0, *)) btn.layer.cornerCurve = kCACornerCurveContinuous;
 
-    UIImageView *icon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"square.grid.2x2"]];
+    UIImageView *icon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:iconName]];
     icon.translatesAutoresizingMaskIntoConstraints = NO;
     icon.tintColor = [UIColor systemBlueColor];
     icon.contentMode = UIViewContentModeScaleAspectFit;
     [btn addSubview:icon];
 
-    UILabel *title = [self labelWithText:@"更多功能"
+    UILabel *title = [self labelWithText:titleText
                                     font:[UIFont systemFontOfSize:15.5 weight:UIFontWeightSemibold]
                                    color:[UIColor labelColor]];
     title.translatesAutoresizingMaskIntoConstraints = NO;
     [btn addSubview:title];
 
-    UILabel *desc = [self labelWithText:@"按键调节 · 导入素材 · 抓取皮肤 · 词库 · 诊断"
+    UILabel *desc = [self labelWithText:descText
                                    font:[UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular]
                                   color:[UIColor secondaryLabelColor]];
     desc.translatesAutoresizingMaskIntoConstraints = NO;
@@ -907,13 +917,36 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
         [chevron.heightAnchor constraintEqualToConstant:16],
     ]];
 
-    [btn addTarget:self action:@selector(openToolsTapped) forControlEvents:UIControlEventTouchUpInside];
+    [btn addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
     return btn;
 }
 
+- (UIView *)buildToolsEntryCard {
+    return [self entryCardWithTitle:@"更多功能"
+                               desc:@"导入素材 · 抓取皮肤 · 表情包 · 词库 · 运行诊断"
+                               icon:@"square.grid.2x2"
+                             action:@selector(openToolsTapped)];
+}
+
+- (UIView *)buildMysteryEntryCard {
+    return [self entryCardWithTitle:@"神秘功能"
+                               desc:@"候选字颜色 · 边框 · 圆角 · 光效 · 动效"
+                               icon:@"sparkles"
+                             action:@selector(openMysteryTapped)];
+}
+
 - (void)openToolsTapped {
+    [self pushToolsPageWithTitle:@"更多功能" views:[self.toolViews copy]];
+}
+
+- (void)openMysteryTapped {
+    [self pushToolsPageWithTitle:@"神秘功能" views:[self.mysteryViews copy]];
+}
+
+- (void)pushToolsPageWithTitle:(NSString *)title views:(NSArray<UIView *> *)views {
     LDDToolsController *vc = [[LDDToolsController alloc] init];
-    vc.views = [self.toolViews copy];
+    vc.views = views;
+    vc.pageTitle = title;
     if (self.navigationController) {
         [self.navigationController pushViewController:vc animated:YES];
     } else {
@@ -927,8 +960,8 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
     // 导入 / 抓取 / 表情包 / 词库 / 诊断 全部收进二级页面，这里先收集
     NSMutableArray<UIView *> *toolViews = [NSMutableArray array];
     self.toolViews = toolViews;
-    // 按键调节放二级页面最上面，最常用
-    [toolViews addObject:[self buildKeyTweakCard]];
+    // 5 组按键调节单独放进「神秘功能」二级页面
+    self.mysteryViews = @[[self buildKeyTweakCard]];
     self.scrollView = [[UIScrollView alloc] initWithFrame:CGRectZero];
     self.scrollView.translatesAutoresizingMaskIntoConstraints = NO;
     self.scrollView.alwaysBounceVertical = YES;
@@ -1102,8 +1135,9 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
     [importButton addTarget:self action:@selector(importTapped) forControlEvents:UIControlEventTouchUpInside];
     [toolViews addObject:importButton];
 
-    // ── 二级页面入口：导入 / 抓取 / 表情包 / 词库 / 诊断 都收进去，首页只留皮肤
+    // ── 二级页面入口：首页只留皮肤选择
     [stack addArrangedSubview:[self buildToolsEntryCard]];
+    [stack addArrangedSubview:[self buildMysteryEntryCard]];
 
     // ── 抓取皮肤格式：把当前皮肤导出成一份可直接改的标准皮肤包
     UIButton *exportButton = [UIButton buttonWithType:UIButtonTypeSystem];
