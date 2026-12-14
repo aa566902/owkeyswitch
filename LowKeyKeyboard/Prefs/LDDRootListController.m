@@ -344,6 +344,8 @@ static const CGFloat kLDDDeleteWidth = 74.0;
 @property (nonatomic, strong) UILabel *lexiconStatusLabel;
 @property (nonatomic, strong) UIButton *lexiconInjectButton;
 @property (nonatomic, strong) UIButton *lexiconImportButton;
+/// 注入/移除结果提示，直接写进状态标签，不再弹窗（避免后台/非窗口态 present 崩溃）
+@property (nonatomic, copy) NSString *lexiconResultNote;
 /// 当前文件选择器用途：0=皮肤 ZIP，1=词库 txt
 @property (nonatomic, assign) NSInteger pickerMode;
 @property (nonatomic, strong) UISwitch *diagSwitch;
@@ -1392,9 +1394,11 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
     NSString *state = on
         ? (injected > 0 ? [NSString stringWithFormat:@"已启用 · 已注入 %ld 条", (long)injected] : @"已启用 · 尚未注入，点下面按钮写入系统候选")
         : @"未启用";
+    NSString *note = self.lexiconResultNote.length
+        ? [NSString stringWithFormat:@"%@\n", self.lexiconResultNote] : @"";
     self.lexiconStatusLabel.text = [NSString stringWithFormat:
-        @"%@。词库共 %ld 条（内置清华开放词库 5000 条，可导入自己的）。开启后用拼音打对应词会出现在系统候选栏；这是系统「自定义短语」机制，需打完整拼音才匹配，不会替换输入法。关闭即从系统词典移除本插件词条，不影响你自己的短语。",
-        state, (long)total];
+        @"%@%@。词库共 %ld 条（内置清华开放词库 5000 条，可导入自己的）。开启后用拼音打对应词会出现在系统候选栏；这是系统「自定义短语」机制，需打完整拼音才匹配，不会替换输入法。关闭即从系统词典移除本插件词条，不影响你自己的短语。",
+        note, state, (long)total];
     self.lexiconInjectButton.enabled = on;
     self.lexiconInjectButton.alpha = on ? 1.0 : 0.4;
 }
@@ -1406,12 +1410,16 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
         // 打开即注入（和表情包开关一致的行为）
         [self lexiconInjectTapped];
     } else {
-        [lex removeFromSystemDictionaryWithCompletion:^(BOOL success, NSString *message) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                [self refreshLexiconStatus];
-            });
-        }];
+        // 1.0.53：移除结果也只写状态标签，不弹窗。
+        self.lexiconResultNote = @"正在从系统词典移除…";
         [self refreshLexiconStatus];
+        __weak typeof(self) weakSelf = self;
+        [lex removeFromSystemDictionaryWithCompletion:^(BOOL success, NSString *message) {
+            __strong typeof(weakSelf) self2 = weakSelf;
+            if (!self2) return;
+            self2.lexiconResultNote = message.length ? message : @"已移除";
+            [self2 refreshLexiconStatus];
+        }];
     }
 }
 
@@ -1419,20 +1427,20 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
     LDDLexiconManager *lex = [LDDLexiconManager shared];
     self.lexiconInjectButton.enabled = NO;
     [self.lexiconInjectButton setTitle:@"  正在注入…" forState:UIControlStateNormal];
+    self.lexiconResultNote = @"正在写入系统词典…";
+    [self refreshLexiconStatus];
     __weak typeof(self) weakSelf = self;
     [lex injectIntoSystemDictionaryWithCompletion:^(BOOL success, NSInteger count, NSString *message) {
-        __strong typeof(weakSelf) self = weakSelf;
-        if (!self) return;
-        self.lexiconInjectButton.enabled = YES;
-        [self.lexiconInjectButton setTitle:@"  重新注入词库" forState:UIControlStateNormal];
-        [self refreshLexiconStatus];
-        if (message.length) {
-            UIAlertController *alert = [UIAlertController alertControllerWithTitle:success ? @"注入完成" : @"注入失败"
-                                                                           message:message
-                                                                    preferredStyle:UIAlertControllerStyleAlert];
-            [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
-            [self presentViewController:alert animated:YES completion:nil];
-        }
+        __strong typeof(weakSelf) self2 = weakSelf;
+        if (!self2) return;
+        self2.lexiconInjectButton.enabled = YES;
+        [self2.lexiconInjectButton setTitle:@"  重新注入词库" forState:UIControlStateNormal];
+        // 1.0.53 关键修复：不再 present UIAlertController。1.0.52 在后台线程
+        // 直接弹窗是 Preferences 闪退的直接原因；结果改成内联状态文字展示。
+        self2.lexiconResultNote = message.length ? message : (success ? @"注入完成" : @"注入失败");
+        [self2 refreshLexiconStatus];
+        UIImpactFeedbackGenerator *feedback = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+        [feedback impactOccurred];
     }];
 }
 
