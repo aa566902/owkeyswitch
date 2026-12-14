@@ -989,23 +989,36 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other 
         }
         UIView *prev = objc_getAssociatedObject(self, &kLDDAnimatingCellKey);
         if (prev && prev != hit) {
-            [UIView animateWithDuration:0.12 animations:^{
+            UIColor *origBorder = LDDColorFromHexString(m.keyBorderColorHex) ?: [UIColor blackColor];
+            [UIView animateWithDuration:0.14 animations:^{
                 prev.transform = CGAffineTransformIdentity;
-                prev.layer.shadowOpacity = 0.55;
+                prev.backgroundColor = [UIColor clearColor];
+                prev.layer.borderColor = origBorder.CGColor;
+                prev.layer.shadowOpacity = m.keyGlowEnabled ? 0.55 : 0.0;
+                prev.layer.shadowRadius = MAX(0.5, m.keyGlowRadius);
             }];
         }
         objc_setAssociatedObject(self, &kLDDAnimatingCellKey, hit, OBJC_ASSOCIATION_ASSIGN);
         if (hit) {
-            // 1.0.69：参考效果的按下动效是「键帽向上弹起、放大、彩色光晕变亮」，
-            // 不是缩小。放大后把 cell 提到最上层，才不会被相邻键的边框压住。
+            // 1.0.71：对齐参考录屏 —— 按下时键帽变成一颗「竖直拉长的白色胶囊」
+            // （纵向拉伸约 1.5 倍并向上抬起），周围彩色光晕变亮变大；松手弹簧还原。
             [overlay bringSubviewToFront:hit];
-            CGFloat scale = 1.0 + 0.09 * strength;
-            CGFloat lift = 7.0 * strength;
+            NSInteger idx = (NSInteger)hit.tag - 8000;
+            CGFloat hue = idx >= 0 ? fmod((CGFloat)idx * 0.1375 + 0.82, 1.0) : 0.82;
+            UIColor *accent = [UIColor colorWithHue:hue saturation:0.85 brightness:1.0 alpha:1.0];
+            hit.layer.masksToBounds = NO;
+            hit.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.97];
+            hit.layer.borderColor = accent.CGColor;
+            if (hit.layer.borderWidth <= 0) hit.layer.borderWidth = MAX(1.0, 1.2 * strength);
+            CGFloat sx = 1.0 + 0.05 * strength;
+            CGFloat sy = 1.0 + 0.52 * strength;
+            CGFloat lift = 5.0 * strength;
             CGAffineTransform t = CGAffineTransformMakeTranslation(0, -lift);
-            t = CGAffineTransformScale(t, scale, scale);
+            t = CGAffineTransformScale(t, sx, sy);
+            hit.layer.shadowColor = accent.CGColor;
             hit.layer.shadowOpacity = 1.0;
-            hit.layer.shadowRadius = MAX(hit.layer.shadowRadius, 4.0) + 4.0 * strength;
-            [UIView animateWithDuration:0.07 delay:0
+            hit.layer.shadowRadius = MAX(4.0, m.keyGlowRadius) + 5.0 * strength;
+            [UIView animateWithDuration:0.09 delay:0
                                 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
                              animations:^{ hit.transform = t; }
                              completion:nil];
@@ -1016,11 +1029,19 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other 
         UIView *prev = objc_getAssociatedObject(self, &kLDDAnimatingCellKey);
         objc_setAssociatedObject(self, &kLDDAnimatingCellKey, nil, OBJC_ASSOCIATION_ASSIGN);
         if (prev) {
-            [UIView animateWithDuration:0.18 delay:0 usingSpringWithDamping:0.58 initialSpringVelocity:0.7
+            UIColor *origBorder = LDDColorFromHexString(m.keyBorderColorHex) ?: [UIColor blackColor];
+            NSInteger idx = (NSInteger)prev.tag - 8000;
+            CGFloat hue = idx >= 0 ? fmod((CGFloat)idx * 0.1375 + 0.82, 1.0) : 0.82;
+            UIColor *accent = [UIColor colorWithHue:hue saturation:0.82 brightness:1.0 alpha:1.0];
+            [UIView animateWithDuration:0.20 delay:0 usingSpringWithDamping:0.56 initialSpringVelocity:0.8
                                 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
                              animations:^{
                                  prev.transform = CGAffineTransformIdentity;
-                                 prev.layer.shadowOpacity = 0.55;
+                                 prev.backgroundColor = [UIColor clearColor];
+                                 prev.layer.borderColor = origBorder.CGColor;
+                                 prev.layer.shadowColor = accent.CGColor;
+                                 prev.layer.shadowOpacity = m.keyGlowEnabled ? 0.55 : 0.0;
+                                 prev.layer.shadowRadius = MAX(0.5, m.keyGlowRadius);
                              }
                              completion:nil];
         }
@@ -5092,7 +5113,7 @@ static NSString *LDDIMPImageName(Class cls, SEL sel) {
         // 1.0.28：这里不再取 currentTheme（那会触发整轮皮肤扫描 + 图片解码）。
         // 启动阶段只读一个开关值，成本几乎为零；皮肤等键盘真出现时再加载。
         BOOL enabled = [LDDThemeManager shared].enabled;
-        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.70", enabled ? 1 : 0);
+        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.71", enabled ? 1 : 0);
         if (LDDProcessIsKbd() || [bundleID isEqualToString:@"com.apple.kbd"]) {
             // 键盘渲染进程：登录窗口/布局都要靠 hook 登记，进来就开始自检刷新
             LDDStartRefreshPulse();
