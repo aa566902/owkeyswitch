@@ -795,7 +795,7 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
         [emojiTitleRow.heightAnchor constraintGreaterThanOrEqualToConstant:32],
     ]];
 
-    self.emojiStatusLabel = [self labelWithText:@"打开开关就直接开始生成整套表情（iPhone 约 1400 个，约 10 秒）：透明背景、按码点命名，和当前输入法无关，微信 / 搜狗键盘上也能用。生成过之后可以点下面按钮重做。"
+    self.emojiStatusLabel = [self labelWithText:@"打开开关就直接开始生成整套表情（iPhone 约 1400 个，十秒到一分钟，取决于机型）：透明背景、按码点命名，和当前输入法无关，微信 / 搜狗键盘上也能用。生成过之后可以点下面按钮重做。"
                                           font:[UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular]
                                          color:[UIColor secondaryLabelColor]];
     self.emojiStatusLabel.numberOfLines = 4;
