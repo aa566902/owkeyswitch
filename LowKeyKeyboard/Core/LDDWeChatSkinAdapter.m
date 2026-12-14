@@ -338,6 +338,63 @@ static NSString *LDDResolveWeChatImage(NSString *token, NSString *dir) {
     return nil;
 }
 
+/// 在皮肤目录里递归找「底板图」。
+/// 微信皮肤的底图命名完全不统一：背景.png / bg.png / background@3x.png /
+/// assets/背景.png / 主题图/xxx.jpg 都有。以前只认根目录三个固定名字，
+/// 结果一半的皮肤「有键帽、没底图」，整块键盘只剩一个灰底，看起来像没生效。
+/// 这里按「尺寸够大 + 名字像底图」打分，取最高分那张。
+static NSString *LDDWeChatBackgroundPath(NSString *directory) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *best = nil;
+    double bestScore = 0;
+    NSMutableArray<NSString *> *queue = [NSMutableArray arrayWithObject:directory];
+    NSInteger guard = 0;
+    while (queue.count && guard++ < 300) {
+        NSString *dir = queue.firstObject;
+        [queue removeObjectAtIndex:0];
+        NSArray<NSString *> *items = [fm contentsOfDirectoryAtPath:dir error:NULL];
+        for (NSString *name in items) {
+            NSString *full = [dir stringByAppendingPathComponent:name];
+            BOOL isDir = NO;
+            if (![fm fileExistsAtPath:full isDirectory:&isDir]) continue;
+            NSString *low = name.lowercaseString;
+            if (isDir) {
+                // 跳过我们自己的输出目录和键帽目录，别把合成键帽当底图
+                if ([low isEqualToString:@"keys"] || [low isEqualToString:@"skins"]) continue;
+                if (queue.count < 80) [queue addObject:full];
+                continue;
+            }
+            if (!([low hasSuffix:@".png"] || [low hasSuffix:@".jpg"] || [low hasSuffix:@".jpeg"])) continue;
+            if ([low containsString:@"key"] || [low containsString:@"键帽"] || [low containsString:@"icon"]) continue;
+            UIImage *img = [UIImage imageWithContentsOfFile:full];
+            if (!img) continue;
+            CGSize size = img.size;
+            // 键帽图通常 ~35x46（@3x 也就 105x138），底图至少 200 起步
+            if (size.width < 150 || size.height < 150) continue;
+            double score = (double)size.width * (double)size.height;
+            if ([low containsString:@"背景"] || [low containsString:@"background"] ||
+                [low containsString:@"bg"] || [low containsString:@"底图"] ||
+                [low containsString:@"壁纸"] || [low containsString:@"wallpaper"] ||
+                [low containsString:@"theme"] || [low containsString:@"ui"]) {
+                score *= 4.0;
+            }
+            if (score > bestScore) { bestScore = score; best = full; }
+        }
+    }
+    return best;
+}
+
+/// 亮度（0 黑 ~ 1 白）。判断键帽和底板会不会糊成一片。
+static CGFloat LDDLumaOfColor(UIColor *color) {
+    CGFloat r = 0, g = 0, b = 0, a = 1;
+    if ([color getRed:&r green:&g blue:&b alpha:&a]) {
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    }
+    CGFloat w = 0;
+    if ([color getWhite:&w alpha:&a]) return w;
+    return 0.5;
+}
+
 + (nullable NSDictionary *)skinDictionaryForDirectory:(NSString *)directory
                                         suggestedName:(nullable NSString *)name {
     @try {
@@ -449,19 +506,15 @@ static NSString *LDDResolveWeChatImage(NSString *token, NSString *dir) {
 
         if (keysMap.count == 0) return nil;
 
-        // —— 底板：优先「背景.png」，其次 ui@3x.png
+        // —— 底板：全目录搜索（名字/尺寸打分），不再只认根目录那三个名字
         NSString *bgRel = nil;
-        NSString *bgSourcePath = nil;
-        for (NSString *cand in @[ @"背景.png", @"ui@3x.png", @"background.png" ]) {
-            NSString *src = [directory stringByAppendingPathComponent:cand];
-            if ([fm fileExistsAtPath:src]) {
-                bgSourcePath = src;
-                NSString *dstName = @"bg@3x.png";
-                NSString *dst = [keysDir stringByAppendingPathComponent:dstName];
-                if ([fm copyItemAtPath:src toPath:dst error:NULL]) {
-                    bgRel = [@"assets/keys/" stringByAppendingString:dstName];
-                }
-                break;
+        NSString *bgSourcePath = LDDWeChatBackgroundPath(directory);
+        if (bgSourcePath) {
+            NSString *dstName = @"bg@3x.png";
+            NSString *dst = [keysDir stringByAppendingPathComponent:dstName];
+            [fm removeItemAtPath:dst error:NULL];
+            if ([fm copyItemAtPath:bgSourcePath toPath:dst error:NULL]) {
+                bgRel = [@"assets/keys/" stringByAppendingString:dstName];
             }
         }
 
@@ -496,11 +549,23 @@ static NSString *LDDResolveWeChatImage(NSString *token, NSString *dir) {
         }
         if (!kbColor) kbColor = LDDShiftColor(mainBg, -0.05);
 
+        // 键帽和底板亮度太接近时（很多浅色皮肤「无键帽、只有字」的画法就是
+        // 这个色），铺到系统键盘上会糊成一整块纯色，用户看到的就是「没变化」。
+        // 有底图时不用管（图盖住底板），否则把底板往外推一点，让键帽立起来。
+        if (!bgRel) {
+            CGFloat capLuma = LDDLumaOfColor(mainBg);
+            CGFloat baseLuma = LDDLumaOfColor(kbColor);
+            if (fabs(capLuma - baseLuma) < 0.05) {
+                kbColor = LDDShiftColor(kbColor, baseLuma > 0.5 ? -0.07 : 0.07);
+            }
+        }
+
         NSMutableDictionary *skin = [NSMutableDictionary dictionary];
         skin[@"id"] = [NSString stringWithFormat:@"wechat-%@", [[NSUUID UUID] UUIDString]];
         skin[@"name"] = (name.length ? name : @"微信皮肤");
         skin[@"author"] = @"微信输入法";
         skin[@"version"] = @"1.0";
+        skin[@"adapter"] = @2;   // 算法版本：换了底板搜索/配色就 +1，触发老皮肤重建
         skin[@"appearance"] = LDDColorIsDark(kbColor) ? @"dark" : @"light";
         skin[@"key"] = @{ @"background": LDDHexFromColor(mainBg) ?: @"#F2F2F2",
                           @"pressed": LDDHexFromColor(mainPressed) ?: @"#DDDDDD",
@@ -524,8 +589,8 @@ static NSString *LDDResolveWeChatImage(NSString *token, NSString *dir) {
         if (bgRel) kb[@"backgroundImage"] = bgRel;
         skin[@"keyboard"] = kb;
 
-        NSLog(@"[wechat] adapted skin: %ld keys, bg=%@ main=%@ special=%@ return=%@",
-              (long)keysMap.count, bgRel ?: @"none",
+        NSLog(@"[wechat] adapted skin: %ld keys, bg=%@(%@) main=%@ special=%@ return=%@",
+              (long)keysMap.count, bgRel ?: @"none", bgSourcePath.lastPathComponent ?: @"-",
               LDDHexFromColor(mainBg), LDDHexFromColor(specialKeyBg), LDDHexFromColor(returnKeyBg));
         return skin;
     } @catch (NSException *e) {

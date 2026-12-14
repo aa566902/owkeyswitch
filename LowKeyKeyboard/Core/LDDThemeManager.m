@@ -679,7 +679,11 @@ static void LDDRepairLegacyWeChatSkin(NSString *dir) {
     BOOL hasKeys = oldKeys.count > 0;
     BOOL hasColor = [oldKeyStyle[@"background"] isKindOfClass:[NSString class]] &&
                     [oldKeyStyle[@"background"] length] > 0;
-    if (hasKeys && hasColor) return;
+    // 适配器版本：换了底板图搜索 / 配色的算法就要重算一遍，
+    // 否则手机上那份旧 skin.json 永远停在老算法上。
+    NSInteger adapterVer = [old[@"adapter"] isKindOfClass:[NSNumber class]]
+                           ? [old[@"adapter"] integerValue] : 0;
+    if (hasKeys && hasColor && adapterVer >= 2) return;
 
     NSDictionary *fresh = [LDDWeChatSkinAdapter skinDictionaryForDirectory:dir
                                                               suggestedName:old[@"name"]];
