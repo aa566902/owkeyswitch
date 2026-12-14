@@ -766,6 +766,302 @@ static NSArray<UIColor *> *LDDColorListFromHexString(NSString *raw) {
     return out;
 }
 
+/// 隐藏设置 / 特别功能（对齐参考插件 hideLogo / hideBackground / adaptKeyPrimeX）
+static char kLDDHideOrigHiddenKey;
+static char kLDDHideOrigBgColorKey;
+static char kLDDHideOrigBgImagesKey;
+static NSHashTable *LDDWeakHiddenViews(void) {
+    static NSHashTable *t; static dispatch_once_t once;
+    dispatch_once(&once, ^{ t = [NSHashTable weakObjectsHashTable]; });
+    return t;
+}
+static NSHashTable *LDDWeakTouchedButtons(void) {
+    static NSHashTable *t; static dispatch_once_t once;
+    dispatch_once(&once, ^{ t = [NSHashTable weakObjectsHashTable]; });
+    return t;
+}
+static BOOL LDDInOurOverlay(UIView *v) {
+    for (UIView *p = v; p; p = p.superview) if (p.tag == 7799) return YES;
+    return NO;
+}
+static BOOL LDDAncestorClassHas(UIView *v, NSArray<NSString *> *keys, NSInteger maxDepth) {
+    UIView *p = v.superview;
+    NSInteger d = 0;
+    while (p && d++ < maxDepth) {
+        NSString *cls = NSStringFromClass([p class]) ?: @"";
+        for (NSString *k in keys) {
+            if ([cls rangeOfString:k options:NSCaseInsensitiveSearch].location != NSNotFound) return YES;
+        }
+        p = p.superview;
+    }
+    return NO;
+}
+static BOOL LDDLooksLikeLogoView(UIView *v) {
+    if (!v || LDDInOurOverlay(v)) return NO;
+    NSString *cls = NSStringFromClass([v class]) ?: @"";
+    NSString *ln = v.layer.name ?: @"";
+    NSString *accL = v.accessibilityLabel ?: @"";
+    NSString *accI = v.accessibilityIdentifier ?: @"";
+    NSString *all = [[NSString stringWithFormat:@"%@|%@|%@|%@", cls, ln, accL, accI] lowercaseString];
+    if ([all rangeOfString:@"logo"].location != NSNotFound ||
+        [all rangeOfString:@"brandmark"].location != NSNotFound ||
+        [all rangeOfString:@"watermark"].location != NSNotFound) return YES;
+    if ([v isKindOfClass:[UILabel class]]) {
+        NSString *txt = [[(UILabel *)v text] ?: @"" lowercaseString];
+        if ([txt isEqualToString:@"微信输入法"] || [txt isEqualToString:@"微信键盘"] ||
+            [txt isEqualToString:@"wetype"]) {
+            // 候选词里可能出现「微信」，只隐藏键盘/工具栏里的品牌字样
+            if (!LDDAncestorClassHas(v, @[@"Candidate", @"Prediction", @"Suggestion"], 8)) return YES;
+        }
+    }
+    return NO;
+}
+static BOOL LDDIsToolbarArea(UIView *v) {
+    if (!v) return NO;
+    UIView *p = v;
+    NSInteger d = 0;
+    while (p && d++ < 12) {
+        NSString *cls = NSStringFromClass([p class]) ?: @"";
+        if ([cls rangeOfString:@"KeyboardLayout"].location != NSNotFound) return NO;
+        if ([cls rangeOfString:@"Candidate"].location != NSNotFound ||
+            [cls rangeOfString:@"Prediction"].location != NSNotFound ||
+            [cls rangeOfString:@"Suggestion"].location != NSNotFound ||
+            [cls rangeOfString:@"Toolbar"].location != NSNotFound ||
+            [cls rangeOfString:@"Accessory"].location != NSNotFound ||
+            [cls rangeOfString:@"UIInputView"].location != NSNotFound) return YES;
+        p = p.superview;
+    }
+    return NO;
+}
+static BOOL LDDLooksLikeToolbarBackground(UIView *v) {
+    if (!v || LDDInOurOverlay(v)) return NO;
+    if (!LDDIsToolbarArea(v)) return NO;
+    NSString *ln = [v.layer.name ?: @"" lowercaseString];
+    if ([ln isEqualToString:@"bg"] || [ln isEqualToString:@"normal"] || [ln isEqualToString:@"highlight"] ||
+        [ln rangeOfString:@"bg"].location != NSNotFound || [ln rangeOfString:@"background"].location != NSNotFound)
+        return YES;
+    NSString *cn = [NSStringFromClass([v class]) lowercaseString] ?: @"";
+    if ([cn rangeOfString:@"background"].location != NSNotFound) return YES;
+    return NO;
+}
+static void LDDHideView(UIView *v) {
+    if (!v || LDDInOurOverlay(v)) return;
+    if (!objc_getAssociatedObject(v, &kLDDHideOrigHiddenKey)) {
+        objc_setAssociatedObject(v, &kLDDHideOrigHiddenKey, @(v.hidden), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    v.hidden = YES;
+    [LDDWeakHiddenViews() addObject:v];
+}
+static void LDDRestoreTouchedButton(UIButton *b) {
+    if (!b) return;
+    NSMutableDictionary *imgs = objc_getAssociatedObject(b, &kLDDHideOrigBgImagesKey);
+    if (imgs) {
+        for (NSNumber *st in imgs.allKeys) {
+            [b setBackgroundImage:imgs[st] forState:(UIControlState)st.unsignedIntegerValue];
+        }
+        objc_setAssociatedObject(b, &kLDDHideOrigBgImagesKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    UIColor *bg = objc_getAssociatedObject(b, &kLDDHideOrigBgColorKey);
+    if (bg) {
+        b.backgroundColor = bg;
+        objc_setAssociatedObject(b, &kLDDHideOrigBgColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+static void LDDRestoreHiddenViews(void) {
+    for (UIView *v in [LDDWeakHiddenViews().allObjects copy]) {
+        NSNumber *orig = objc_getAssociatedObject(v, &kLDDHideOrigHiddenKey);
+        if (orig) v.hidden = orig.boolValue;
+        objc_setAssociatedObject(v, &kLDDHideOrigHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    for (UIButton *b in [LDDWeakTouchedButtons().allObjects copy]) {
+        LDDRestoreTouchedButton(b);
+    }
+}
+static void LDDRemoveButtonBackground(UIButton *b) {
+    if (!b || LDDInOurOverlay(b)) return;
+    BOOL changed = NO;
+    NSMutableDictionary *imgs = [NSMutableDictionary dictionary];
+    NSArray<NSNumber *> *states = @[@(UIControlStateNormal), @(UIControlStateHighlighted),
+                                    @(UIControlStateSelected), @(UIControlStateDisabled)];
+    for (NSNumber *st in states) {
+        UIImage *img = [b backgroundImageForState:(UIControlState)st.unsignedIntegerValue];
+        if (img) { imgs[st] = img; changed = YES; }
+    }
+    if (imgs.count) {
+        if (!objc_getAssociatedObject(b, &kLDDHideOrigBgImagesKey))
+            objc_setAssociatedObject(b, &kLDDHideOrigBgImagesKey, imgs, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        for (NSNumber *st in imgs.allKeys)
+            [b setBackgroundImage:nil forState:(UIControlState)st.unsignedIntegerValue];
+    }
+    UIColor *bg = b.backgroundColor;
+    if (bg && ![bg isEqual:[UIColor clearColor]] && CGColorGetAlpha(bg.CGColor) > 0.001) {
+        if (!objc_getAssociatedObject(b, &kLDDHideOrigBgColorKey))
+            objc_setAssociatedObject(b, &kLDDHideOrigBgColorKey, bg, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        b.backgroundColor = [UIColor clearColor];
+        changed = YES;
+    }
+    if (changed) [LDDWeakTouchedButtons() addObject:b];
+}
+static void LDDApplyHideTweaks(UIView *layout) {
+    LDDThemeManager *m = [LDDThemeManager shared];
+    if (!m.hideLogo && !m.hideBackground) {
+        LDDRestoreHiddenViews();
+    } else {
+        static NSString *lastSig; static NSTimeInterval lastTime;
+        NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+        NSString *sig = [NSString stringWithFormat:@"%d|%d", m.hideLogo, m.hideBackground];
+        if (lastSig && [sig isEqualToString:lastSig] && now - lastTime < 0.25) {
+            // 节流：同状态短期内不重复扫整棵窗口树
+        } else {
+            lastSig = sig; lastTime = now;
+            if (!m.hideLogo || !m.hideBackground) LDDRestoreHiddenViews();
+            NSMutableArray<UIView *> *roots = [NSMutableArray array];
+            for (UIWindow *w in LDDAppWindows()) if (w) [roots addObject:w];
+            if (layout.window) [roots addObject:layout.window];
+            else if (layout) [roots addObject:layout];
+            NSMutableSet<UIView *> *seen = [NSMutableSet set];
+            NSInteger guard = 0;
+            for (UIView *root in roots) {
+                NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:root];
+                NSUInteger qi = 0;
+                while (qi < q.count && guard++ < 6000) {
+                    UIView *v = q[qi++];
+                    if ([seen containsObject:v]) continue;
+                    [seen addObject:v];
+                    if (v.tag == 7799) continue;
+                    if (m.hideLogo && LDDLooksLikeLogoView(v)) { LDDHideView(v); continue; }
+                    if (m.hideBackground && LDDLooksLikeToolbarBackground(v)) { LDDHideView(v); continue; }
+                    if (m.hideBackground && [v isKindOfClass:[UIButton class]] && LDDIsToolbarArea(v)) {
+                        LDDRemoveButtonBackground((UIButton *)v);
+                    }
+                    for (UIView *sub in v.subviews) [q addObject:sub];
+                }
+            }
+        }
+    }
+    // 特别功能：适配 KeyPrimeX。参考插件在开启时把 com.binglan.keyprimex.core.show
+    // 通过 Darwin 通知广播给 KeyPrimeX，让它重新布局/显示剪贴板入口。
+    static NSInteger lastKPX = -1;
+    NSInteger kpx = m.adaptKeyPrimeX ? 1 : 0;
+    if (kpx != lastKPX) {
+        lastKPX = kpx;
+        if (kpx == 1) {
+            CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                                 CFSTR("com.binglan.keyprimex.core.show"),
+                                                 NULL, NULL, YES);
+            LDDDiagLog(@"[global] adaptKeyPrimeX on -> posted com.binglan.keyprimex.core.show");
+        }
+    }
+}
+
+/// 参考插件光晕配色：arc4random_uniform(10) 从 10 个预设色相里取一个。
+static UIColor *LDDReferenceGlowColor(void) {
+    static const CGFloat hues[10] = {0.0, 0.09, 0.15, 0.29, 0.45, 0.54, 0.62, 0.73, 0.82, 0.92};
+    uint32_t i = arc4random_uniform(10);
+    return [UIColor colorWithHue:hues[i % 10] saturation:0.83 brightness:1.0 alpha:1.0];
+}
+
+/// 参考插件 0x39de4：双层圆角光晕（Far / Near），按下时以关键帧闪烁扩散。
+/// Far：外扩 1.5*range，圆角 + 1.5*range，背景透明度 0.17，阴影半径 20*range，
+///      shadowOpacity 0.9，opacity [0,0.7,0.53,0]，scale 0.94 -> 1.18。
+/// Near：原尺寸，背景透明度 0.1，阴影半径 9*range，shadowOpacity 0.94，
+///      opacity [0,0.92,0.55,0]，scale 0.94 -> 1.11。动画时长 0.42，easeOut。
+static void LDDPlayReferenceHalo(UIView *keyView, UIColor *baseColor, CGFloat range) {
+    if (!keyView || !keyView.layer || !keyView.layer.superlayer || !baseColor) return;
+    range = MAX(0.0, MIN(3.0, range));
+    if (range <= 0.001) return;
+    CALayer *keyLayer = keyView.layer;
+    CALayer *host = keyLayer.superlayer;
+    for (CALayer *l in [host.sublayers copy]) {
+        if ([l.name isEqualToString:@"BLWXFXRoundedGlowFar"] ||
+            [l.name isEqualToString:@"BLWXFXRoundedGlowNear"]) {
+            [l removeFromSuperlayer];
+        }
+    }
+    CGFloat corner = keyLayer.cornerRadius;
+    if (corner <= 0.01) corner = 14.0;
+    CGRect kf = keyLayer.frame;
+    if (CGRectIsEmpty(kf)) kf = keyView.frame;
+    CGFloat inset = 1.5 * range;
+
+    CALayer *far = [CALayer layer];
+    far.name = @"BLWXFXRoundedGlowFar";
+    far.frame = CGRectMake(kf.origin.x - inset, kf.origin.y - inset,
+                           kf.size.width + inset * 2.0, kf.size.height + inset * 2.0);
+    far.cornerRadius = corner + inset;
+    far.backgroundColor = [baseColor colorWithAlphaComponent:0.17].CGColor;
+    far.shadowColor = baseColor.CGColor;
+    far.shadowOffset = CGSizeZero;
+    far.shadowRadius = 20.0 * range;
+    far.shadowOpacity = 0.9f;
+    far.shadowPath = [UIBezierPath bezierPathWithRoundedRect:far.bounds cornerRadius:far.cornerRadius].CGPath;
+    far.opacity = 0.0f;
+    far.zPosition = -0.1f;
+
+    CALayer *near = [CALayer layer];
+    near.name = @"BLWXFXRoundedGlowNear";
+    near.frame = kf;
+    near.cornerRadius = corner;
+    near.backgroundColor = [baseColor colorWithAlphaComponent:0.10].CGColor;
+    near.shadowColor = baseColor.CGColor;
+    near.shadowOffset = CGSizeZero;
+    near.shadowRadius = 9.0 * range;
+    near.shadowOpacity = 0.94f;
+    near.shadowPath = [UIBezierPath bezierPathWithRoundedRect:near.bounds cornerRadius:near.cornerRadius].CGPath;
+    near.opacity = 0.0f;
+    near.zPosition = -0.1f;
+
+    [host insertSublayer:far below:keyLayer];
+    [host insertSublayer:near below:keyLayer];
+
+    CAMediaTimingFunction *easeOut = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+    CAKeyframeAnimation *fo = [CAKeyframeAnimation animationWithKeyPath:@"opacity"];
+    fo.values = @[@0.0, @0.7, @0.53, @0.0];
+    fo.keyTimes = @[@0.0, @0.12, @0.39, @1.0];
+    fo.duration = 0.42;
+    [far addAnimation:fo forKey:@"BLWXFXHaloOpacity"];
+    CABasicAnimation *fs = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
+    fs.fromValue = @0.94; fs.toValue = @1.18; fs.duration = 0.42;
+    fs.timingFunction = easeOut;
+    [far addAnimation:fs forKey:@"BLWXFXRoundedSpread"];
+
+    CAKeyframeAnimation *no = [CAKeyframeAnimation animationWithKeyPath:@"opacity"];
+    no.values = @[@0.0, @0.92, @0.55, @0.0];
+    no.keyTimes = @[@0.0, @0.12, @0.39, @1.0];
+    no.duration = 0.42;
+    [near addAnimation:no forKey:@"BLWXFXHaloOpacity"];
+    CABasicAnimation *ns = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
+    ns.fromValue = @0.94; ns.toValue = @1.11; ns.duration = 0.42;
+    ns.timingFunction = easeOut;
+    [near addAnimation:ns forKey:@"BLWXFXRoundedSpread"];
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.46 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [far removeFromSuperlayer];
+        [near removeFromSuperlayer];
+    });
+}
+
+/// 参考插件 0x394a4：按键缩放。按下 1.0 -> 1 - 0.08*bounceRange，
+/// duration 0.095，easeOut，fillMode forwards，removedOnCompletion NO；
+/// 松手用 BLWXFXWholeRelease 还原到 1.0。
+static void LDDApplyReferenceBounce(UIView *view, BOOL pressed, CGFloat range) {
+    if (!view || !view.layer) return;
+    CALayer *layer = view.layer;
+    [layer removeAnimationForKey:@"BLWXFXWholePress"];
+    [layer removeAnimationForKey:@"BLWXFXWholeRelease"];
+    range = MAX(0.0, MIN(2.0, range));
+    CGFloat shrunk = MAX(0.0, 1.0 - 0.08 * range);
+    CABasicAnimation *a = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
+    a.fromValue = @(pressed ? 1.0 : shrunk);
+    a.toValue = @(pressed ? shrunk : 1.0);
+    a.duration = pressed ? 0.095 : 0.12;
+    a.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+    a.fillMode = kCAFillModeForwards;
+    a.removedOnCompletion = NO;
+    [layer addAnimation:a forKey:(pressed ? @"BLWXFXWholePress" : @"BLWXFXWholeRelease")];
+}
+
 /// 把「边框 / 圆角 / 光效」叠到单颗键的容器视图上（容器不裁剪，光晕才画得出来）
 static void LDDApplyGlobalKeyStyle(UIView *cellView, LDDTheme *theme) {
     if (!cellView) return;
@@ -788,34 +1084,11 @@ static void LDDApplyGlobalKeyStyle(UIView *cellView, LDDTheme *theme) {
     } else {
         cellView.layer.borderWidth = 0;
     }
-    if (m.keyGlowEnabled) {
-        // 1.0.69：光效改为「逐键彩虹色」，和参考效果一致 —— 每颗键按序号
-        // 取一个色相（粉/绿/蓝/黄循环），按下时该键的光晕更亮、范围更大。
-        // 颜色不受边框色影响：边框常常被设成深灰/黑色，拿它当光晕会看不见。
-        UIColor *glow = nil;
-        NSInteger idx = (NSInteger)cellView.tag - 8000;
-        if (idx >= 0) {
-            CGFloat hue = fmod((CGFloat)idx * 0.1375 + 0.82, 1.0);
-            glow = [UIColor colorWithHue:hue saturation:0.82 brightness:1.0 alpha:1.0];
-        } else if (m.keyBorderEnabled) {
-            glow = LDDColorFromHexString(m.keyBorderColorHex);
-        }
-        if (!glow) {
-            UIColor *sampleBg = (theme && !theme.systemDefault) ? (theme.keyStyle.background ?: [UIColor whiteColor]) : [UIColor whiteColor];
-            CGFloat bgLuma = LDDColorLuma(sampleBg);
-            glow = bgLuma > 0.55 ? [UIColor colorWithWhite:0.0 alpha:0.75] : [UIColor colorWithWhite:1.0 alpha:1.0];
-        }
-        cellView.layer.masksToBounds = NO;
-        cellView.layer.shadowColor = glow.CGColor;
-        cellView.layer.shadowRadius = MAX(0.5, m.keyGlowRadius);
-        cellView.layer.shadowOpacity = 0.55;
-        cellView.layer.shadowOffset = CGSizeZero;
-        cellView.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:cellView.bounds
-                                                               cornerRadius:cellView.layer.cornerRadius].CGPath;
-    } else {
-        cellView.layer.shadowOpacity = 0;
-        cellView.layer.shadowPath = NULL;
-    }
+    // 光效不再常驻阴影：参考插件的 Far/Near 双层光晕是按下时由手势触发的
+    // 关键帧动画（opacity 0 -> 峰值 -> 0），按下时画在 cell.layer 的父层下方。
+    cellView.layer.masksToBounds = NO;
+    cellView.layer.shadowOpacity = 0.0f;
+    cellView.layer.shadowPath = NULL;
 }
 
 /// 候选栏文字颜色：类名里带 Candidate / Prediction 的子树，按顺序循环上色
@@ -975,11 +1248,12 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other 
 @implementation UIView (LDDKeyPressAnimation)
 - (void)ldd_handleKeyPressGesture:(UILongPressGestureRecognizer *)gesture {
     LDDThemeManager *m = [LDDThemeManager shared];
-    if (!m.keyAnimEnabled) return;
     UIView *overlay = objc_getAssociatedObject(self, &kLDDKeyOverlayKey);
     if (!overlay || overlay.hidden) return;
+    if (!m.keyAnimEnabled && !m.keyGlowEnabled) return;
+    CGFloat bounceRange = MAX(0.0, MIN(2.0, m.keyAnimStrength));
+    CGFloat glowRange = MAX(0.0, MIN(3.0, m.keyGlowRange));
 
-    CGFloat strength = MAX(0.0, MIN(2.0, m.keyAnimStrength));
     if (gesture.state == UIGestureRecognizerStateBegan ||
         gesture.state == UIGestureRecognizerStateChanged) {
         CGPoint p = [gesture locationInView:overlay];
@@ -989,61 +1263,25 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other 
         }
         UIView *prev = objc_getAssociatedObject(self, &kLDDAnimatingCellKey);
         if (prev && prev != hit) {
-            UIColor *origBorder = LDDColorFromHexString(m.keyBorderColorHex) ?: [UIColor blackColor];
-            [UIView animateWithDuration:0.14 animations:^{
-                prev.transform = CGAffineTransformIdentity;
-                prev.backgroundColor = [UIColor clearColor];
-                prev.layer.borderColor = origBorder.CGColor;
-                prev.layer.shadowOpacity = m.keyGlowEnabled ? 0.55 : 0.0;
-                prev.layer.shadowRadius = MAX(0.5, m.keyGlowRadius);
-            }];
+            if (m.keyAnimEnabled) LDDApplyReferenceBounce(prev, NO, bounceRange);
+            objc_setAssociatedObject(self, &kLDDAnimatingCellKey, nil, OBJC_ASSOCIATION_ASSIGN);
         }
-        objc_setAssociatedObject(self, &kLDDAnimatingCellKey, hit, OBJC_ASSOCIATION_ASSIGN);
-        if (hit) {
-            // 1.0.71：对齐参考录屏 —— 按下时键帽变成一颗「竖直拉长的白色胶囊」
-            // （纵向拉伸约 1.5 倍并向上抬起），周围彩色光晕变亮变大；松手弹簧还原。
-            [overlay bringSubviewToFront:hit];
-            NSInteger idx = (NSInteger)hit.tag - 8000;
-            CGFloat hue = idx >= 0 ? fmod((CGFloat)idx * 0.1375 + 0.82, 1.0) : 0.82;
-            UIColor *accent = [UIColor colorWithHue:hue saturation:0.85 brightness:1.0 alpha:1.0];
-            hit.layer.masksToBounds = NO;
-            hit.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.97];
-            hit.layer.borderColor = accent.CGColor;
-            if (hit.layer.borderWidth <= 0) hit.layer.borderWidth = MAX(1.0, 1.2 * strength);
-            CGFloat sx = 1.0 + 0.05 * strength;
-            CGFloat sy = 1.0 + 0.52 * strength;
-            CGFloat lift = 5.0 * strength;
-            CGAffineTransform t = CGAffineTransformMakeTranslation(0, -lift);
-            t = CGAffineTransformScale(t, sx, sy);
-            hit.layer.shadowColor = accent.CGColor;
-            hit.layer.shadowOpacity = 1.0;
-            hit.layer.shadowRadius = MAX(4.0, m.keyGlowRadius) + 5.0 * strength;
-            [UIView animateWithDuration:0.09 delay:0
-                                options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
-                             animations:^{ hit.transform = t; }
-                             completion:nil];
+        if (hit && hit != prev) {
+            objc_setAssociatedObject(self, &kLDDAnimatingCellKey, hit, OBJC_ASSOCIATION_ASSIGN);
+            if (m.keyGlowEnabled) {
+                LDDPlayReferenceHalo(hit, LDDReferenceGlowColor(), glowRange);
+            }
+            if (m.keyAnimEnabled) {
+                LDDApplyReferenceBounce(hit, YES, bounceRange);
+            }
         }
     } else if (gesture.state == UIGestureRecognizerStateEnded ||
                gesture.state == UIGestureRecognizerStateCancelled ||
                gesture.state == UIGestureRecognizerStateFailed) {
         UIView *prev = objc_getAssociatedObject(self, &kLDDAnimatingCellKey);
         objc_setAssociatedObject(self, &kLDDAnimatingCellKey, nil, OBJC_ASSOCIATION_ASSIGN);
-        if (prev) {
-            UIColor *origBorder = LDDColorFromHexString(m.keyBorderColorHex) ?: [UIColor blackColor];
-            NSInteger idx = (NSInteger)prev.tag - 8000;
-            CGFloat hue = idx >= 0 ? fmod((CGFloat)idx * 0.1375 + 0.82, 1.0) : 0.82;
-            UIColor *accent = [UIColor colorWithHue:hue saturation:0.82 brightness:1.0 alpha:1.0];
-            [UIView animateWithDuration:0.20 delay:0 usingSpringWithDamping:0.56 initialSpringVelocity:0.8
-                                options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
-                             animations:^{
-                                 prev.transform = CGAffineTransformIdentity;
-                                 prev.backgroundColor = [UIColor clearColor];
-                                 prev.layer.borderColor = origBorder.CGColor;
-                                 prev.layer.shadowColor = accent.CGColor;
-                                 prev.layer.shadowOpacity = m.keyGlowEnabled ? 0.55 : 0.0;
-                                 prev.layer.shadowRadius = MAX(0.5, m.keyGlowRadius);
-                             }
-                             completion:nil];
+        if (prev && m.keyAnimEnabled) {
+            LDDApplyReferenceBounce(prev, NO, bounceRange);
         }
     }
 }
@@ -1105,6 +1343,7 @@ static void LDDApplyKeyImageOverlay(id object, LDDTheme *theme) {
     }
     @try {
         LDDApplyCandidateColorIfNeeded(NO);
+        LDDApplyHideTweaks(layout);
     } @catch (NSException *e) {
         LDDDiagLog(@"[error] candidate color pass failed: %@", e);
     }
@@ -1178,7 +1417,7 @@ static void LDDApplyKeyImageOverlay(id object, LDDTheme *theme) {
     // 微调参数也要进签名，否则改了边框粗细/圆角/光效会因为签名没变被跳过
     NSString *tweakSig = [NSString stringWithFormat:@"g%d|%d%@%.2f|%d%.2f|%d%.2f|%d%.2f",
                           globalVisual, gm.keyBorderEnabled, gm.keyBorderColorHex ?: @"", gm.keyBorderWidth,
-                          gm.keyRadiusEnabled, gm.keyRadius, gm.keyGlowEnabled, gm.keyGlowRadius,
+                          gm.keyRadiusEnabled, gm.keyRadius, gm.keyGlowEnabled, gm.keyGlowRange,
                           gm.keyAnimEnabled, gm.keyAnimStrength];
     NSString *sig = [NSString stringWithFormat:@"%@|%@|%.0fx%.0f|%lu|%@|%@|%d",
                      (skinActive ? theme.identifier : @"native") ?: @"", planeName ?: @"",
@@ -1367,7 +1606,7 @@ static void LDDApplyKeyImageOverlay(id object, LDDTheme *theme) {
                (long)drawn, (unsigned long)geo.count, globalVisual,
                gm.keyBorderEnabled, gm.keyBorderWidth,
                gm.keyRadiusEnabled, gm.keyRadius,
-               gm.keyGlowEnabled, gm.keyGlowRadius,
+               gm.keyGlowEnabled, gm.keyGlowRange,
                gm.keyAnimEnabled, gm.keyAnimStrength);
     LDDDiagLog(@"[global] applied layout=%@ plane=%@ bounds=%.0fx%.0f geo=%lu drawn=%ld hasSkin=%d enabled=%d systemDefault=%d border=%d(%@ %.1f) radius=%d(%.1f) glow=%d(%.1f) anim=%d(%.1f) cand=%d(%@)",
                NSStringFromClass([layout class]), planeName ?: @"", layout.bounds.size.width,
@@ -1375,7 +1614,7 @@ static void LDDApplyKeyImageOverlay(id object, LDDTheme *theme) {
                LDDIsEnabled(), theme ? theme.systemDefault : 1,
                gm.keyBorderEnabled, gm.keyBorderColorHex ?: @"", gm.keyBorderWidth,
                gm.keyRadiusEnabled, gm.keyRadius,
-               gm.keyGlowEnabled, gm.keyGlowRadius,
+               gm.keyGlowEnabled, gm.keyGlowRange,
                gm.keyAnimEnabled, gm.keyAnimStrength,
                gm.candidateColorEnabled, gm.candidateColorHex ?: @"");
 }
@@ -1399,6 +1638,7 @@ static void LDDRestoreKeyboardBackground(id object) {
     UIView *overlay = objc_getAssociatedObject(layout, &kLDDKeyOverlayKey);
     overlay.hidden = YES;
     LDDApplyCandidateTextColor(nil, nil, YES);
+    LDDRestoreHiddenViews();
     LDDRestoreDockBackground(layout);
 }
 
@@ -2202,10 +2442,12 @@ static void LDDStyleKeySubviewsDirectly(UIView *layout, LDDTheme *theme) {
                     layer.borderColor = bc.CGColor;
                 }
                 if (m.keyGlowEnabled) {
+                    CGFloat gr = MAX(0.0, MIN(3.0, m.keyGlowRange));
                     layer.masksToBounds = NO;
-                    layer.shadowColor = [UIColor colorWithHue:0.82 saturation:0.82 brightness:1.0 alpha:1.0].CGColor;
-                    layer.shadowRadius = MAX(0.5, m.keyGlowRadius);
-                    layer.shadowOpacity = 0.55;
+                    UIColor *glow = LDDReferenceGlowColor();
+                    layer.shadowColor = glow.CGColor;
+                    layer.shadowRadius = MAX(0.5, 20.0 * gr);
+                    layer.shadowOpacity = 0.9f;
                     layer.shadowOffset = CGSizeZero;
                     layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:v.bounds
                                                                   cornerRadius:layer.cornerRadius].CGPath;
@@ -4721,7 +4963,7 @@ static void LDDPreferencesChanged(CFNotificationCenterRef center, void *observer
         LDDThemeManager *m = [LDDThemeManager shared];
         LDDDiagLog(@"[global] prefs notify: enabled=%d border=%d(%@ %.1f) radius=%d(%.1f) glow=%d(%.1f) anim=%d(%.1f) cand=%d(%@)",
                    m.enabled, m.keyBorderEnabled, m.keyBorderColorHex ?: @"", m.keyBorderWidth,
-                   m.keyRadiusEnabled, m.keyRadius, m.keyGlowEnabled, m.keyGlowRadius,
+                   m.keyRadiusEnabled, m.keyRadius, m.keyGlowEnabled, m.keyGlowRange,
                    m.keyAnimEnabled, m.keyAnimStrength, m.candidateColorEnabled, m.candidateColorHex ?: @"");
     } @catch (__unused NSException *e) {}
     LDDInvalidatePrefsCache();
