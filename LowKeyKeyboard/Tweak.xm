@@ -759,13 +759,25 @@ static void LDDApplyKeyImageOverlay(id object, LDDTheme *theme) {
         CGRect rect = [(NSValue *)key[@"rect"] CGRectValue];
         if (rect.size.width < 4 || rect.size.height < 4) continue;
 
+        // 键帽按皮肤自己的网格留缝。微信皮肤的键帽比键位格子小（35/41），
+        // 满铺会让相邻键帽粘在一起、看起来像一大块色带。
+        CGRect cell = rect;
+        if (theme.keyInsetX > 0 || theme.keyInsetY > 0) {
+            CGRect inset = CGRectInset(cell, cell.size.width * theme.keyInsetX,
+                                             cell.size.height * theme.keyInsetY);
+            if (inset.size.width >= 6 && inset.size.height >= 6) cell = inset;
+        }
+
         if (image) {
-            UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectIntegral(rect)];
+            UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectIntegral(cell)];
             iv.image = image;
             // 合成图的宽高比就是 keyplane 的键位比例，用 ScaleToFill 正好铺满；
             // ScaleAspectFill 会按原图比例裁切，字符看起来就偏到一边去了。
             iv.contentMode = UIViewContentModeScaleToFill;
             iv.clipsToBounds = YES;
+            // 图片自带的圆角在被拉伸时（空格那种超宽键）会变形，用视图圆角盖回去。
+            iv.layer.cornerRadius = MIN(cell.size.width, cell.size.height) * 0.16;
+            if (@available(iOS 13.0, *)) iv.layer.cornerCurve = kCACornerCurveContinuous;
             iv.userInteractionEnabled = NO;
             [overlay addSubview:iv];
             drawn++;
@@ -780,10 +792,10 @@ static void LDDApplyKeyImageOverlay(id object, LDDTheme *theme) {
         UIColor *fill = style.background ?: theme.keyStyle.background;
         if (!fill) continue;
 
-        UIView *block = [[UIView alloc] initWithFrame:CGRectIntegral(rect)];
+        UIView *block = [[UIView alloc] initWithFrame:CGRectIntegral(cell)];
         block.backgroundColor = fill;
         CGFloat radius = style.cornerRadius > 0 ? style.cornerRadius : theme.keyStyle.cornerRadius;
-        block.layer.cornerRadius = MIN(radius, MIN(rect.size.width, rect.size.height) / 2.0);
+        block.layer.cornerRadius = MIN(radius, MIN(cell.size.width, cell.size.height) / 2.0);
         if (@available(iOS 13.0, *)) block.layer.cornerCurve = kCACornerCurveContinuous;
         block.userInteractionEnabled = NO;
         [overlay addSubview:block];
@@ -4068,7 +4080,7 @@ static BOOL gLDDLoggedLayoutDump = NO;
         // 1.0.28：这里不再取 currentTheme（那会触发整轮皮肤扫描 + 图片解码）。
         // 启动阶段只读一个开关值，成本几乎为零；皮肤等键盘真出现时再加载。
         BOOL enabled = [LDDThemeManager shared].enabled;
-        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.58", enabled ? 1 : 0);
+        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.59", enabled ? 1 : 0);
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
                                         NULL, LDDPreferencesChanged,
                                         (__bridge CFStringRef)LDDThemeDidChangeNotification,
