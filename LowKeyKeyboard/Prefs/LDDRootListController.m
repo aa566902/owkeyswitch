@@ -336,6 +336,8 @@ static const CGFloat kLDDDeleteWidth = 74.0;
 @property (nonatomic, strong) UISwitch *emojiSwitch;
 @property (nonatomic, strong) UILabel *emojiStatusLabel;
 @property (nonatomic, strong) UIButton *emojiButton;
+/// 正在生成表情包：开关和按钮都会走同一条链路，用来防重入
+@property (nonatomic, assign) BOOL emojiGenerating;
 @property (nonatomic, strong) UISwitch *diagSwitch;
 @property (nonatomic, strong) UILabel *diagStatusLabel;
 @property (nonatomic, strong) UIButton *diagCopyButton;
@@ -346,6 +348,7 @@ static const CGFloat kLDDDeleteWidth = 74.0;
 - (void)handleCaptureFinishedNotification;
 - (void)emojiSwitchChanged:(UISwitch *)sender;
 - (void)generateEmojiPackTapped;
+- (void)startEmojiPackGeneration;
 @end
 
 /// 自动抓取发生在别的进程（App / kbd）里，抓完会发这条 Darwin 通知。
@@ -792,7 +795,7 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
         [emojiTitleRow.heightAnchor constraintGreaterThanOrEqualToConstant:32],
     ]];
 
-    self.emojiStatusLabel = [self labelWithText:@"从系统字体直接生成整套表情（iPhone 约 1400 个），透明背景、按码点命名。和当前输入法无关，微信 / 搜狗键盘上也能抓。打开开关后，键盘一出现会问一次。"
+    self.emojiStatusLabel = [self labelWithText:@"打开开关就直接开始生成整套表情（iPhone 约 1400 个，约 10 秒）：透明背景、按码点命名，和当前输入法无关，微信 / 搜狗键盘上也能用。生成过之后可以点下面按钮重做。"
                                           font:[UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular]
                                          color:[UIColor secondaryLabelColor]];
     self.emojiStatusLabel.numberOfLines = 4;
@@ -1207,34 +1210,58 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
 
 - (void)emojiSwitchChanged:(UISwitch *)sender {
     [LDDThemeManager shared].emojiPackEnabled = sender.isOn;
+    LDDDiagLog(@"[emoji] ui switch %@", sender.isOn ? @"on" : @"off");
     UIImpactFeedbackGenerator *feedback = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
     [feedback impactOccurred];
+    // 开关本身就是「开始」：表情包不依赖键盘，没必要让人再点一次按钮。
+    // 之前只在旁边放了个按钮，打开开关什么也不发生，看着像坏了。
+    if (sender.isOn) {
+        [self startEmojiPackGeneration];
+    } else if (!self.emojiGenerating && self.emojiStatusLabel) {
+        self.emojiStatusLabel.text = @"已关闭。重新打开开关会再生成一次，也可以点下面按钮重做。";
+    }
 }
 
-/// 手动生成整套表情。不用等键盘：渲染在后台队列，进度直接写到按钮和说明上，
-/// 生成完自动刷新下面的「抓取记录」。
 - (void)generateEmojiPackTapped {
-    if (!self.emojiButton.enabled) return;
+    [self startEmojiPackGeneration];
+}
+
+/// 生成整套表情。不用等键盘：渲染在后台队列，进度直接写到按钮和说明上，
+/// 生成完自动刷新下面的「抓取记录」。开关打开和点按钮都走这里。
+- (void)startEmojiPackGeneration {
+    if (self.emojiGenerating) return;
+    self.emojiGenerating = YES;
     self.emojiButton.enabled = NO;
     [self.emojiButton setTitle:@"  正在生成…" forState:UIControlStateNormal];
     self.emojiStatusLabel.text = @"正在读取系统表情字体…";
+    LDDDiagLog(@"[emoji] ui start");
 
     __weak typeof(self) weakSelf = self;
     [[LDDThemeManager shared] generateEmojiPackWithProgress:^(CGFloat progress, NSInteger done, NSInteger total) {
-        weakSelf.emojiStatusLabel.text = [NSString stringWithFormat:@"正在生成… %ld / %ld", (long)done, (long)total];
-        [weakSelf.emojiButton setTitle:[NSString stringWithFormat:@"  %ld%%", (long)(progress * 100)]
-                              forState:UIControlStateNormal];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) self2 = weakSelf;
+            if (!self2) return;
+            self2.emojiStatusLabel.text = [NSString stringWithFormat:@"正在生成… %ld / %ld", (long)done, (long)total];
+            [self2.emojiButton setTitle:[NSString stringWithFormat:@"  %ld%%", (long)(progress * 100)]
+                               forState:UIControlStateNormal];
+        });
     } completion:^(NSString *zip, NSInteger count, NSString *errorText) {
-        weakSelf.emojiButton.enabled = YES;
-        [weakSelf.emojiButton setTitle:@"  生成整套表情" forState:UIControlStateNormal];
-        if (zip.length) {
-            weakSelf.emojiStatusLabel.text = [NSString stringWithFormat:
-                @"已生成 %ld 个表情，保存在「抓取记录」最上面一条（%@）。",
-                (long)count, zip.lastPathComponent];
-            [weakSelf reloadCaptureRows];
-        } else {
-            weakSelf.emojiStatusLabel.text = errorText.length ? errorText : @"生成失败，请再试一次";
-        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) self2 = weakSelf;
+            if (!self2) return;
+            self2.emojiGenerating = NO;
+            self2.emojiButton.enabled = YES;
+            [self2.emojiButton setTitle:@"  生成整套表情" forState:UIControlStateNormal];
+            if (zip.length) {
+                self2.emojiStatusLabel.text = [NSString stringWithFormat:
+                    @"已生成 %ld 个表情，保存在「抓取记录」最上面一条（%@）。",
+                    (long)count, zip.lastPathComponent];
+                [self2 reloadCaptureRows];
+            } else {
+                self2.emojiStatusLabel.text = errorText.length ? errorText : @"生成失败，请再试一次";
+            }
+            LDDDiagLog(@"[emoji] ui finish %@", zip.length ? @"ok" : @"fail");
+        });
     }];
 }
 
