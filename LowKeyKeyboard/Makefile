@@ -30,7 +30,7 @@ INSTALL_TARGET_PROCESSES = kbd
 include $(THEOS)/makefiles/common.mk
 
 TWEAK_NAME = LowKeyKeyboard
-LowKeyKeyboard_FILES = Tweak.xm Core/LDDTheme.m Core/LDDThemeManager.m Core/LDDZipArchive.m Core/LDDZipWriter.m
+LowKeyKeyboard_FILES = Tweak.xm Core/LDDTheme.m Core/LDDThemeManager.m Core/LDDZipArchive.m Core/LDDZipWriter.m Core/LDDWeChatSkinAdapter.m
 # -Os：1.0.49 起显式开优化。之前没写 -O，Theos 按 -O0 编译（所以旧版体积最小、
 # 但每个函数都没有内联和寄存器优化，是「打字卡顿」的一部分原因）。
 # 实测三档：-O0 228KB / -Os 230KB / -O2 237KB / -Oz 257KB（deb），
@@ -64,7 +64,7 @@ BUNDLE_NAME = LowKeyKeyboardPrefs
 # 1.0.19 起面板恢复成 1.0.5 那套纯代码卡片式 UI（大标题 / 开关卡 / 皮肤缩略图列表 /
 # 导入 ZIP / 皮肤格式说明）。之前用 Root.plist 驱动的原生列表，iOS 16 上 PSGroupCell
 # 的多行 footerText 高度算不对，长文本会叠在一起，所以退回自绘。
-LowKeyKeyboardPrefs_FILES = Prefs/LDDRootListController.m Core/LDDTheme.m Core/LDDThemeManager.m Core/LDDZipArchive.m Core/LDDZipWriter.m Core/LDDLexiconManager.m
+LowKeyKeyboardPrefs_FILES = Prefs/LDDRootListController.m Core/LDDTheme.m Core/LDDThemeManager.m Core/LDDZipArchive.m Core/LDDZipWriter.m Core/LDDLexiconManager.m Core/LDDWeChatSkinAdapter.m
 LowKeyKeyboardPrefs_CFLAGS = -Os -fobjc-arc -I$(SRCROOT)/Core -Wno-unused-function -Wno-deprecated-declarations -Wno-unused-variable
 LowKeyKeyboardPrefs_LIBRARIES = z sqlite3
 # Preferences 是私有框架，SDK 里没有它的 .tbd，直接 -framework Preferences 会报
