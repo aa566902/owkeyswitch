@@ -1687,6 +1687,8 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
     NSString *lastGlobalApplied = nil;
     NSString *lastGlobalSkip = nil;
     NSString *lastGlobalCand = nil;
+    NSString *lastGlobalDraw = nil;
+    NSString *lastGlobalDirect = nil;
     NSInteger bestCandScore = -1;
     for (NSString *line in [content componentsSeparatedByString:@"\n"]) {
         if (![line hasPrefix:@"["]) continue;
@@ -1719,6 +1721,8 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
         if ([line containsString:@"[global] evaluate"]) lastGlobalEvaluate = line;
         if ([line containsString:@"[global] applied"]) lastGlobalApplied = line;
         if ([line containsString:@"[global] SKIP"]) lastGlobalSkip = line;
+        if ([line containsString:@"[global] draw pass"]) lastGlobalDraw = line;
+        if ([line containsString:@"[global] direct key-subview style"]) lastGlobalDirect = line;
         if ([line containsString:@"[global] candidate pass"]) {
             // 候选栏扫描日志：kbd 守护进程没有窗口，它的 windows=0 日志会盖掉
             // App 进程里的有效结果，所以按「labels > hitViews > windows」打分取最优。
@@ -1789,6 +1793,12 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
             [s appendFormat:@"\n⚠️ 键盘侧跳过了微调：%@", lastGlobalSkip];
         } else if (lastGlobalEvaluate.length) {
             [s appendFormat:@"\n· 最近一次评估：%@", lastGlobalEvaluate];
+        }
+        if (lastGlobalDraw.length) {
+            [s appendFormat:@"\n· 绘制入口：%@", lastGlobalDraw];
+        }
+        if (lastGlobalDirect.length) {
+            [s appendFormat:@"\n· 直接描边兜底：%@", lastGlobalDirect];
         }
         if (lastGlobalApplied.length) {
             // 读出 drawn 数，判断是真的画上了还是画了 0 颗
