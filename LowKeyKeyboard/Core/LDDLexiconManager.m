@@ -21,6 +21,20 @@
 NSString *const LDDLexiconDidChangeNotification = @"com.lowkey.lexicon.didchange";
 NSString *const kLDDLexiconEnabledKey = @"lexiconEnabled";
 
+/// 把 completion 安全地切回主线程执行。
+/// 1.0.52 闪退根因：inject 的两个提前 return 分支在后台队列直接调 completion，
+///    completion 里做 UIAlertController/present（UIKit 只能主线程），触发
+///    "UI API called from background thread" 未捕获异常，Preferences 直接退出。
+/// 统一走这里：无论从哪个队列、哪个分支回调，都保证在主线程执行 UI。
+static void LDDLexCallOnMain(void (^block)(void)) {
+    if (!block) return;
+    if ([NSThread isMainThread]) {
+        block();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), block);
+    }
+}
+
 // 本插件注入过的 shortcut 列表（存自己的 plist），用于精确清除、不碰用户词条
 static NSString *const kLDDInjectedShortcutsKey = @"lexiconInjectedShortcuts";
 
@@ -245,111 +259,132 @@ static NSString *LexicoFindWritableDB(void) {
 - (void)injectIntoSystemDictionaryWithCompletion:(void (^)(BOOL, NSInteger, NSString *))completion {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         @autoreleasepool {
-            NSDictionary *entries = [self loadAllEntries];
-            if (entries.count == 0) {
-                LDDDiagLog(@"[lex] inject: no entries");
-                if (completion) completion(NO, 0, @"词库为空，先导入词条");
-                return;
-            }
-            NSString *dbPath = LexicoFindWritableDB();
-            LDDDiagLog(@"[lex] inject db=%@ entries=%ld", dbPath ?: @"(none)", (long)entries.count);
-            if (!dbPath) {
-                if (completion) completion(NO, 0, @"找不到可写的系统用户词典，注入中止");
-                return;
-            }
+            // 所有分支都只设置这三个变量，最后统一切回主线程回调一次。
+            // 1.0.52 就是在这里的提前 return 分支里直接调 completion（含 UI 操作）导致闪退。
+            __block BOOL ok = NO;
+            __block NSInteger written = 0;
+            __block NSString *message = @"";
+            @try {
+                NSDictionary *entries = [self loadAllEntries];
+                if (entries.count == 0) {
+                    LDDDiagLog(@"[lex] inject: no entries");
+                    message = @"词库为空，先导入词条";
+                } else {
+                    NSString *dbPath = LexicoFindWritableDB();
+                    LDDDiagLog(@"[lex] inject db=%@ entries=%ld", dbPath ?: @"(none)", (long)entries.count);
 
-            // 1) NSUserDefaults 双层写入
-            NSMutableArray *items = [NSMutableArray array];
-            for (NSString *py in entries) {
-                [items addObject:@{@"on": @1, @"replace": py, @"with": entries[py]}];
-            }
-            CFPreferencesSetAppValue(CFSTR("NSUserDictionaryReplacementItems"),
-                                     (__bridge CFPropertyListRef)items,
-                                     CFSTR("kCFPreferencesAnyApplication"));
-            CFPreferencesAppSynchronize(CFSTR("kCFPreferencesAnyApplication"));
-
-            // 2) sqlite 写入（自适应字段）
-            sqlite3 *db = NULL;
-            BOOL ok = NO;
-            NSInteger written = 0;
-            if (sqlite3_open(dbPath.UTF8String, &db) == SQLITE_OK) {
-                // 探测表名
-                NSString *table = nil;
-                sqlite3_stmt *st = NULL;
-                if (sqlite3_prepare_v2(db, "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE '%USERDICTIONARY%'", -1, &st, NULL) == SQLITE_OK) {
-                    if (sqlite3_step(st) == SQLITE_ROW) {
-                        const unsigned char *n = sqlite3_column_text(st, 0);
-                        if (n) table = [NSString stringWithUTF8String:(const char *)n];
+                    // 1) 全局域写入 —— 现代 iOS（13+）「文字替换」的权威存储就是
+                    //    global domain 里的 NSUserDictionaryReplacementItems，
+                    //    键盘候选栏直接读它。1.0.52 把这一步排在 dbPath 检查之后，
+                    //    db=(none) 时直接 return 导致真正有用的写入根本没执行。
+                    //    这一步无条件先做，成功即算注入成功。
+                    NSMutableArray *items = [NSMutableArray array];
+                    for (NSString *py in entries) {
+                        [items addObject:@{@"on": @1, @"replace": py, @"with": entries[py]}];
                     }
-                }
-                if (st) sqlite3_finalize(st);
+                    CFPreferencesSetAppValue(CFSTR("NSUserDictionaryReplacementItems"),
+                                             (__bridge CFPropertyListRef)items,
+                                             CFSTR("kCFPreferencesAnyApplication"));
+                    BOOL prefsOK = CFPreferencesAppSynchronize(CFSTR("kCFPreferencesAnyApplication"));
+                    written = items.count;
+                    ok = prefsOK && written > 0;
+                    LDDDiagLog(@"[lex] global prefs write %@ items=%ld", prefsOK ? @"OK" : @"FAIL", (long)written);
+                    LexPrefWrite(kLDDInjectedShortcutsKey, [entries allKeys]);
 
-                if (table) {
-                    // 读字段列表，找 shortcut / phrase / timestamp 列
-                    NSMutableArray *cols = [NSMutableArray array];
-                    NSString *sql = [NSString stringWithFormat:@"PRAGMA table_info(%@)", table];
-                    if (sqlite3_prepare_v2(db, sql.UTF8String, -1, &st, NULL) == SQLITE_OK) {
-                        while (sqlite3_step(st) == SQLITE_ROW) {
-                            const unsigned char *n = sqlite3_column_text(st, 1);
-                            if (n) [cols addObject:[NSString stringWithUTF8String:(const char *)n]];
-                        }
-                    }
-                    if (st) sqlite3_finalize(st);
-                    LDDDiagLog(@"[lex] db table=%@ cols=%@", table, [cols componentsJoinedByString:@","]);
-
-                    // 找关键列（大小写不敏感）
-                    NSString *shortcutCol=nil, *phraseCol=nil, *tsCol=nil;
-                    for (NSString *c in cols) {
-                        NSString *lc = [c lowercaseString];
-                        if ([lc containsString:@"shortcut"]) shortcutCol = c;
-                        else if ([lc containsString:@"phrase"] || [lc containsString:@"replacement"]) phraseCol = c;
-                        else if ([lc containsString:@"timestamp"] || [lc containsString:@"date"]) tsCol = c;
-                    }
-                    if (shortcutCol && phraseCol) {
-                        // 先删掉本插件之前注入的（按记录的 shortcut 列表，不碰用户自己的）
-                        NSArray *prev = LexPrefRead(kLDDInjectedShortcutsKey) ?: @[];
-                        for (NSString *sc in prev) {
-                            NSString *del = [NSString stringWithFormat:@"DELETE FROM %@ WHERE %@=?", table, shortcutCol];
-                            sqlite3_stmt *ds = NULL;
-                            if (sqlite3_prepare_v2(db, del.UTF8String, -1, &ds, NULL) == SQLITE_OK) {
-                                sqlite3_bind_text(ds, 1, sc.UTF8String, -1, SQLITE_TRANSIENT);
-                                sqlite3_step(ds);
+                    // 2) sqlite 写入（best-effort，老版本系统才需要；失败不影响上面的成功）。
+                    //    用独立的 sqliteOK / sqliteWritten，绝不覆盖全局域的 ok/written。
+                    NSInteger sqliteWritten = 0;
+                    BOOL sqliteOK = NO;
+                    if (dbPath) {
+                        sqlite3 *db = NULL;
+                        if (sqlite3_open(dbPath.UTF8String, &db) == SQLITE_OK) {
+                            // 探测表名
+                            NSString *table = nil;
+                            sqlite3_stmt *st = NULL;
+                            if (sqlite3_prepare_v2(db, "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE '%USERDICTIONARY%'", -1, &st, NULL) == SQLITE_OK) {
+                                if (sqlite3_step(st) == SQLITE_ROW) {
+                                    const unsigned char *n = sqlite3_column_text(st, 0);
+                                    if (n) table = [NSString stringWithUTF8String:(const char *)n];
+                                }
                             }
-                            if (ds) sqlite3_finalize(ds);
-                        }
-                        // 逐条插入（用绑定参数，避免注入；缺列用 NULL 交给默认值）
-                        NSMutableString *ins = [NSMutableString stringWithFormat:@"INSERT INTO %@ (", table];
-                        // 用最少的列：shortcut + phrase + timestamp（若有）
-                        NSMutableArray *useCols = [NSMutableArray arrayWithObjects:shortcutCol, phraseCol, nil];
-                        if (tsCol) [useCols addObject:tsCol];
-                        for (NSInteger i=0;i<useCols.count;i++) {
-                            if (i) [ins appendString:@","];
-                            [ins appendString:useCols[i]];
-                        }
-                        [ins appendString:@") VALUES ("];
-                        for (NSInteger i=0;i<useCols.count;i++) { if (i) [ins appendString:@","]; [ins appendString:@"?"]; }
-                        [ins appendString:@")"];
-                        sqlite3_stmt *is = NULL;
-                        ok = (sqlite3_prepare_v2(db, ins.UTF8String, -1, &is, NULL) == SQLITE_OK);
-                        if (ok) {
-                            long long ts = (long long)[[NSDate date] timeIntervalSince1970];
-                            for (NSString *py in entries) {
-                                sqlite3_reset(is);
-                                sqlite3_bind_text(is, 1, py.UTF8String, -1, SQLITE_TRANSIENT);
-                                sqlite3_bind_text(is, 2, [entries[py] UTF8String], -1, SQLITE_TRANSIENT);
-                                if (tsCol) sqlite3_bind_int64(is, 3, ts);
-                                if (sqlite3_step(is) == SQLITE_DONE) written++;
+                            if (st) sqlite3_finalize(st);
+
+                            if (table) {
+                                // 读字段列表，找 shortcut / phrase / timestamp 列
+                                NSMutableArray *cols = [NSMutableArray array];
+                                NSString *sql = [NSString stringWithFormat:@"PRAGMA table_info(%@)", table];
+                                if (sqlite3_prepare_v2(db, sql.UTF8String, -1, &st, NULL) == SQLITE_OK) {
+                                    while (sqlite3_step(st) == SQLITE_ROW) {
+                                        const unsigned char *n = sqlite3_column_text(st, 1);
+                                        if (n) [cols addObject:[NSString stringWithUTF8String:(const char *)n]];
+                                    }
+                                }
+                                if (st) sqlite3_finalize(st);
+                                LDDDiagLog(@"[lex] db table=%@ cols=%@", table, [cols componentsJoinedByString:@","]);
+
+                                // 找关键列（大小写不敏感）
+                                NSString *shortcutCol=nil, *phraseCol=nil, *tsCol=nil;
+                                for (NSString *c in cols) {
+                                    NSString *lc = [c lowercaseString];
+                                    if ([lc containsString:@"shortcut"]) shortcutCol = c;
+                                    else if ([lc containsString:@"phrase"] || [lc containsString:@"replacement"]) phraseCol = c;
+                                    else if ([lc containsString:@"timestamp"] || [lc containsString:@"date"]) tsCol = c;
+                                }
+                                if (shortcutCol && phraseCol) {
+                                    // 先删掉本插件之前注入的（按记录的 shortcut 列表，不碰用户自己的）
+                                    NSArray *prev = LexPrefRead(kLDDInjectedShortcutsKey) ?: @[];
+                                    for (NSString *sc in prev) {
+                                        NSString *del = [NSString stringWithFormat:@"DELETE FROM %@ WHERE %@=?", table, shortcutCol];
+                                        sqlite3_stmt *ds = NULL;
+                                        if (sqlite3_prepare_v2(db, del.UTF8String, -1, &ds, NULL) == SQLITE_OK) {
+                                            sqlite3_bind_text(ds, 1, sc.UTF8String, -1, SQLITE_TRANSIENT);
+                                            sqlite3_step(ds);
+                                        }
+                                        if (ds) sqlite3_finalize(ds);
+                                    }
+                                    // 逐条插入（用绑定参数，避免注入；缺列用 NULL 交给默认值）
+                                    NSMutableString *ins = [NSMutableString stringWithFormat:@"INSERT INTO %@ (", table];
+                                    NSMutableArray *useCols = [NSMutableArray arrayWithObjects:shortcutCol, phraseCol, nil];
+                                    if (tsCol) [useCols addObject:tsCol];
+                                    for (NSInteger i=0;i<useCols.count;i++) {
+                                        if (i) [ins appendString:@","];
+                                        [ins appendString:useCols[i]];
+                                    }
+                                    [ins appendString:@") VALUES ("];
+                                    for (NSInteger i=0;i<useCols.count;i++) { if (i) [ins appendString:@","]; [ins appendString:@"?"]; }
+                                    [ins appendString:@")"];
+                                    sqlite3_stmt *is = NULL;
+                                    sqliteOK = (sqlite3_prepare_v2(db, ins.UTF8String, -1, &is, NULL) == SQLITE_OK);
+                                    if (sqliteOK) {
+                                        long long ts = (long long)[[NSDate date] timeIntervalSince1970];
+                                        for (NSString *py in entries) {
+                                            sqlite3_reset(is);
+                                            sqlite3_bind_text(is, 1, py.UTF8String, -1, SQLITE_TRANSIENT);
+                                            sqlite3_bind_text(is, 2, [entries[py] UTF8String], -1, SQLITE_TRANSIENT);
+                                            if (tsCol) sqlite3_bind_int64(is, 3, ts);
+                                            if (sqlite3_step(is) == SQLITE_DONE) sqliteWritten++;
+                                        }
+                                        sqlite3_finalize(is);
+                                    } else {
+                                        LDDDiagLog(@"[lex] insert prepare failed: %s", sqlite3_errmsg(db));
+                                    }
+                                } else {
+                                    LDDDiagLog(@"[lex] columns missing short/phrase col");
+                                }
                             }
-                            sqlite3_finalize(is);
-                            LexPrefWrite(kLDDInjectedShortcutsKey, [entries allKeys]);
-                        } else {
-                            LDDDiagLog(@"[lex] insert prepare failed: %s", sqlite3_errmsg(db));
+                            sqlite3_close(db);
                         }
-                    } else {
-                        LDDDiagLog(@"[lex] columns missing short/phrase col");
                     }
+                    LDDDiagLog(@"[lex] sqlite best-effort ok=%d written=%ld", sqliteOK ? 1 : 0, (long)sqliteWritten);
+                    message = ok
+                        ? [NSString stringWithFormat:@"已注入 %ld 条到系统候选", (long)written]
+                        : @"写入系统词典失败，请检查系统权限";
                 }
-                sqlite3_close(db);
+            } @catch (NSException *e) {
+                // 任何未预期异常都吞掉转日志，绝不让后台线程的异常冲出去杀进程
+                ok = NO;
+                message = [NSString stringWithFormat:@"注入异常：%@", e.reason ?: @"未知错误"];
+                LDDDiagLog(@"[lex] inject exception: %@", e.reason ?: @"?");
             }
 
             self.injectedCount = written;
@@ -358,11 +393,10 @@ static NSString *LexicoFindWritableDB(void) {
             // 这里再发一个 Darwin 通知兜底（Tweak 侧可监听后主动 reload）。
             CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
                 CFSTR("com.lowkey.lexicon.reinjected"), NULL, NULL, YES);
-            dispatch_async(dispatch_get_main_queue(), ^{
+            // 关键修复：无论从哪个分支走到这里，completion 都保证在主线程执行。
+            LDDLexCallOnMain(^{
                 [[NSNotificationCenter defaultCenter] postNotificationName:LDDLexiconDidChangeNotification object:nil];
-                if (completion) completion(ok && written > 0, written,
-                    ok ? [NSString stringWithFormat:@"已注入 %ld 条到系统候选", (long)written]
-                       : @"系统词典结构不匹配，注入失败");
+                if (completion) completion(ok && written > 0, written, message);
             });
         }
     });
@@ -371,58 +405,64 @@ static NSString *LexicoFindWritableDB(void) {
 - (void)removeFromSystemDictionaryWithCompletion:(void (^)(BOOL, NSString *))completion {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         @autoreleasepool {
-            NSArray *prev = LexPrefRead(kLDDInjectedShortcutsKey) ?: @[];
-            NSString *dbPath = LexicoFindWritableDB();
-            NSInteger removed = 0;
-            if (dbPath && prev.count) {
-                sqlite3 *db = NULL;
-                if (sqlite3_open(dbPath.UTF8String, &db) == SQLITE_OK) {
-                    sqlite3_stmt *st = NULL;
-                    if (sqlite3_prepare_v2(db, "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE '%USERDICTIONARY%'", -1, &st, NULL) == SQLITE_OK) {
-                        if (sqlite3_step(st) == SQLITE_ROW) {
-                            const unsigned char *n = sqlite3_column_text(st, 0);
-                            NSString *table = n ? [NSString stringWithUTF8String:(const char *)n] : nil;
-                            if (table) {
-                                // 探测 shortcut 列
-                                NSString *scCol = nil;
-                                sqlite3_stmt *pi = NULL;
-                                NSString *prag = [NSString stringWithFormat:@"PRAGMA table_info(%@)", table];
-                                if (sqlite3_prepare_v2(db, prag.UTF8String, -1, &pi, NULL) == SQLITE_OK) {
-                                    while (sqlite3_step(pi) == SQLITE_ROW) {
-                                        const unsigned char *cn = sqlite3_column_text(pi, 1);
-                                        NSString *c = cn ? [NSString stringWithUTF8String:(const char *)cn] : nil;
-                                        if ([[c lowercaseString] containsString:@"shortcut"]) { scCol = c; break; }
-                                    }
-                                }
-                                if (pi) sqlite3_finalize(pi);
-                                if (scCol) {
-                                    NSString *del = [NSString stringWithFormat:@"DELETE FROM %@ WHERE %@=?", table, scCol];
-                                    sqlite3_stmt *ds = NULL;
-                                    if (sqlite3_prepare_v2(db, del.UTF8String, -1, &ds, NULL) == SQLITE_OK) {
-                                        for (NSString *sc in prev) {
-                                            sqlite3_reset(ds);
-                                            sqlite3_bind_text(ds, 1, sc.UTF8String, -1, SQLITE_TRANSIENT);
-                                            if (sqlite3_step(ds) == SQLITE_DONE) removed++;
+            __block NSInteger removed = 0;
+            @try {
+                NSArray *prev = LexPrefRead(kLDDInjectedShortcutsKey) ?: @[];
+                NSString *dbPath = LexicoFindWritableDB();
+                if (dbPath && prev.count) {
+                    sqlite3 *db = NULL;
+                    if (sqlite3_open(dbPath.UTF8String, &db) == SQLITE_OK) {
+                        sqlite3_stmt *st = NULL;
+                        if (sqlite3_prepare_v2(db, "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE '%USERDICTIONARY%'", -1, &st, NULL) == SQLITE_OK) {
+                            if (sqlite3_step(st) == SQLITE_ROW) {
+                                const unsigned char *n = sqlite3_column_text(st, 0);
+                                NSString *table = n ? [NSString stringWithUTF8String:(const char *)n] : nil;
+                                if (table) {
+                                    // 探测 shortcut 列
+                                    NSString *scCol = nil;
+                                    sqlite3_stmt *pi = NULL;
+                                    NSString *prag = [NSString stringWithFormat:@"PRAGMA table_info(%@)", table];
+                                    if (sqlite3_prepare_v2(db, prag.UTF8String, -1, &pi, NULL) == SQLITE_OK) {
+                                        while (sqlite3_step(pi) == SQLITE_ROW) {
+                                            const unsigned char *cn = sqlite3_column_text(pi, 1);
+                                            NSString *c = cn ? [NSString stringWithUTF8String:(const char *)cn] : nil;
+                                            if ([[c lowercaseString] containsString:@"shortcut"]) { scCol = c; break; }
                                         }
-                                        sqlite3_finalize(ds);
+                                    }
+                                    if (pi) sqlite3_finalize(pi);
+                                    if (scCol) {
+                                        NSString *del = [NSString stringWithFormat:@"DELETE FROM %@ WHERE %@=?", table, scCol];
+                                        sqlite3_stmt *ds = NULL;
+                                        if (sqlite3_prepare_v2(db, del.UTF8String, -1, &ds, NULL) == SQLITE_OK) {
+                                            for (NSString *sc in prev) {
+                                                sqlite3_reset(ds);
+                                                sqlite3_bind_text(ds, 1, sc.UTF8String, -1, SQLITE_TRANSIENT);
+                                                if (sqlite3_step(ds) == SQLITE_DONE) removed++;
+                                            }
+                                            sqlite3_finalize(ds);
+                                        }
                                     }
                                 }
                             }
                         }
+                        if (st) sqlite3_finalize(st);
+                        sqlite3_close(db);
                     }
-                    if (st) sqlite3_finalize(st);
-                    sqlite3_close(db);
                 }
+                // NSUserDefaults 里也移除本插件的
+                CFPreferencesSetAppValue(CFSTR("NSUserDictionaryReplacementItems"), NULL, CFSTR("kCFPreferencesAnyApplication"));
+                CFPreferencesAppSynchronize(CFSTR("kCFPreferencesAnyApplication"));
+                LexPrefWrite(kLDDInjectedShortcutsKey, nil);
+            } @catch (NSException *e) {
+                removed = 0;
+                LDDDiagLog(@"[lex] remove exception: %@", e.reason ?: @"?");
             }
-            // NSUserDefaults 里也移除本插件的
-            CFPreferencesSetAppValue(CFSTR("NSUserDictionaryReplacementItems"), NULL, CFSTR("kCFPreferencesAnyApplication"));
-            CFPreferencesAppSynchronize(CFSTR("kCFPreferencesAnyApplication"));
-            LexPrefWrite(kLDDInjectedShortcutsKey, nil);
             self.injectedCount = 0;
             CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
                 CFSTR("com.lowkey.lexicon.reinjected"), NULL, NULL, YES);
             LDDDiagLog(@"[lex] removed=%ld", (long)removed);
-            dispatch_async(dispatch_get_main_queue(), ^{
+            // 关键修复：completion 统一主线程执行（1.0.52 在此分支后台调 UI 导致闪退）
+            LDDLexCallOnMain(^{
                 [[NSNotificationCenter defaultCenter] postNotificationName:LDDLexiconDidChangeNotification object:nil];
                 if (completion) completion(YES, [NSString stringWithFormat:@"已移除 %ld 条", (long)removed]);
             });
