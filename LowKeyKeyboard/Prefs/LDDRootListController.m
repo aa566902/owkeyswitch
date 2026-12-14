@@ -9,6 +9,7 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import "../Core/LDDThemeManager.h"
 #import "../Core/LDDTheme.h"
+#import "../Core/LDDLexiconManager.h"
 
 #pragma mark - PreferenceLoader 基类声明（运行时由 Preferences 框架提供）
 
@@ -338,6 +339,13 @@ static const CGFloat kLDDDeleteWidth = 74.0;
 @property (nonatomic, strong) UIButton *emojiButton;
 /// 正在生成表情包：开关和按钮都会走同一条链路，用来防重入
 @property (nonatomic, assign) BOOL emojiGenerating;
+// 词库（1.0.52）
+@property (nonatomic, strong) UISwitch *lexiconSwitch;
+@property (nonatomic, strong) UILabel *lexiconStatusLabel;
+@property (nonatomic, strong) UIButton *lexiconInjectButton;
+@property (nonatomic, strong) UIButton *lexiconImportButton;
+/// 当前文件选择器用途：0=皮肤 ZIP，1=词库 txt
+@property (nonatomic, assign) NSInteger pickerMode;
 @property (nonatomic, strong) UISwitch *diagSwitch;
 @property (nonatomic, strong) UILabel *diagStatusLabel;
 @property (nonatomic, strong) UIButton *diagCopyButton;
@@ -349,6 +357,12 @@ static const CGFloat kLDDDeleteWidth = 74.0;
 - (void)emojiSwitchChanged:(UISwitch *)sender;
 - (void)generateEmojiPackTapped;
 - (void)startEmojiPackGeneration;
+// 词库（1.0.52）
+- (void)lexiconSwitchChanged:(UISwitch *)sender;
+- (void)lexiconInjectTapped;
+- (void)lexiconImportTapped;
+- (void)lexiconClearTapped;
+- (void)refreshLexiconStatus;
 @end
 
 /// 自动抓取发生在别的进程（App / kbd）里，抓完会发这条 Darwin 通知。
@@ -398,6 +412,12 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
     [self buildInterface];
     [self reloadUI];
 
+    // 词库注入/导入完成后刷新状态（进程内通知）
+    [[NSNotificationCenter defaultCenter] removeObserver:self name:LDDLexiconDidChangeNotification object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self
+        selector:@selector(refreshLexiconStatus)
+        name:LDDLexiconDidChangeNotification object:nil];
+
     // 先摘再挂，避免 view 被重新加载时重复注册同一个回调
     CFNotificationCenterRemoveObserver(CFNotificationCenterGetDarwinNotifyCenter(),
                                        (__bridge const void *)(self),
@@ -415,6 +435,7 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
                                        (__bridge const void *)(self),
                                        (__bridge CFStringRef)LDDSystemKeyCaptureFinishedNotification,
                                        NULL);
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
 }
 
 - (void)handleCaptureFinishedNotification {
@@ -828,6 +849,97 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
     ]];
     [stack addArrangedSubview:emojiCard];
 
+    // ── 词库（1.0.52）：开关 + 状态 + 注入/导入/清除
+    //    往 iOS 系统用户词典写「拼音 → 词」，让这些词出现在系统候选栏。
+    //    不改输入法、不碰输入链路；关掉即把本插件注入的词条移除。
+    UIView *lexCard = [[UIView alloc] init];
+    lexCard.translatesAutoresizingMaskIntoConstraints = NO;
+    lexCard.backgroundColor = [UIColor secondarySystemBackgroundColor];
+    lexCard.layer.cornerRadius = 16;
+    if (@available(iOS 13.0, *)) lexCard.layer.cornerCurve = kCACornerCurveContinuous;
+
+    UIView *lexTitleRow = [[UIView alloc] init];
+    lexTitleRow.translatesAutoresizingMaskIntoConstraints = NO;
+    UIImageView *lexIcon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"book"]];
+    lexIcon.translatesAutoresizingMaskIntoConstraints = NO;
+    lexIcon.tintColor = [UIColor systemBlueColor];
+    lexIcon.contentMode = UIViewContentModeScaleAspectFit;
+    [lexTitleRow addSubview:lexIcon];
+    UILabel *lexTitle = [self labelWithText:@"词库"
+                                       font:[UIFont systemFontOfSize:15.5 weight:UIFontWeightSemibold]
+                                      color:[UIColor labelColor]];
+    lexTitle.translatesAutoresizingMaskIntoConstraints = NO;
+    [lexTitleRow addSubview:lexTitle];
+    self.lexiconSwitch = [[UISwitch alloc] init];
+    self.lexiconSwitch.translatesAutoresizingMaskIntoConstraints = NO;
+    self.lexiconSwitch.onTintColor = [UIColor systemBlueColor];
+    self.lexiconSwitch.transform = CGAffineTransformMakeScale(0.88, 0.88);
+    [self.lexiconSwitch addTarget:self action:@selector(lexiconSwitchChanged:) forControlEvents:UIControlEventValueChanged];
+    [lexTitleRow addSubview:self.lexiconSwitch];
+    [NSLayoutConstraint activateConstraints:@[
+        [lexIcon.leadingAnchor constraintEqualToAnchor:lexTitleRow.leadingAnchor],
+        [lexIcon.centerYAnchor constraintEqualToAnchor:lexTitleRow.centerYAnchor],
+        [lexIcon.widthAnchor constraintEqualToConstant:20],
+        [lexIcon.heightAnchor constraintEqualToConstant:20],
+        [lexTitle.leadingAnchor constraintEqualToAnchor:lexIcon.trailingAnchor constant:10],
+        [lexTitle.topAnchor constraintEqualToAnchor:lexTitleRow.topAnchor],
+        [lexTitle.bottomAnchor constraintEqualToAnchor:lexTitleRow.bottomAnchor],
+        [lexTitle.trailingAnchor constraintLessThanOrEqualToAnchor:self.lexiconSwitch.leadingAnchor constant:-8],
+        [self.lexiconSwitch.trailingAnchor constraintEqualToAnchor:lexTitleRow.trailingAnchor],
+        [self.lexiconSwitch.centerYAnchor constraintEqualToAnchor:lexTitleRow.centerYAnchor],
+        [lexTitleRow.heightAnchor constraintGreaterThanOrEqualToConstant:32],
+    ]];
+
+    self.lexiconStatusLabel = [self labelWithText:@""
+                                             font:[UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular]
+                                            color:[UIColor secondaryLabelColor]];
+    self.lexiconStatusLabel.numberOfLines = 5;
+
+    self.lexiconInjectButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.lexiconInjectButton.translatesAutoresizingMaskIntoConstraints = NO;
+    self.lexiconInjectButton.backgroundColor = [UIColor tertiarySystemBackgroundColor];
+    self.lexiconInjectButton.layer.cornerRadius = 10;
+    [self.lexiconInjectButton setTitle:@"  注入词库到候选栏" forState:UIControlStateNormal];
+    [self.lexiconInjectButton setImage:[UIImage systemImageNamed:@"square.and.arrow.down"] forState:UIControlStateNormal];
+    self.lexiconInjectButton.tintColor = [UIColor systemBlueColor];
+    self.lexiconInjectButton.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
+    [self.lexiconInjectButton addTarget:self action:@selector(lexiconInjectTapped) forControlEvents:UIControlEventTouchUpInside];
+    [self.lexiconInjectButton.heightAnchor constraintEqualToConstant:42].active = YES;
+
+    self.lexiconImportButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.lexiconImportButton.translatesAutoresizingMaskIntoConstraints = NO;
+    self.lexiconImportButton.backgroundColor = [UIColor tertiarySystemBackgroundColor];
+    self.lexiconImportButton.layer.cornerRadius = 10;
+    [self.lexiconImportButton setTitle:@"  导入我的词库 (txt)" forState:UIControlStateNormal];
+    [self.lexiconImportButton setImage:[UIImage systemImageNamed:@"folder.badge.plus"] forState:UIControlStateNormal];
+    self.lexiconImportButton.tintColor = [UIColor systemBlueColor];
+    self.lexiconImportButton.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
+    [self.lexiconImportButton addTarget:self action:@selector(lexiconImportTapped) forControlEvents:UIControlEventTouchUpInside];
+    [self.lexiconImportButton.heightAnchor constraintEqualToConstant:42].active = YES;
+
+    UIButton *lexClearButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    lexClearButton.translatesAutoresizingMaskIntoConstraints = NO;
+    [lexClearButton setTitle:@"清除我导入的词条" forState:UIControlStateNormal];
+    lexClearButton.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightRegular];
+    [lexClearButton setTitleColor:[UIColor systemRedColor] forState:UIControlStateNormal];
+    [lexClearButton addTarget:self action:@selector(lexiconClearTapped) forControlEvents:UIControlEventTouchUpInside];
+
+    UIStackView *lexStack = [[UIStackView alloc] initWithArrangedSubviews:
+        @[lexTitleRow, self.lexiconStatusLabel, self.lexiconInjectButton, self.lexiconImportButton, lexClearButton]];
+    lexStack.translatesAutoresizingMaskIntoConstraints = NO;
+    lexStack.axis = UILayoutConstraintAxisVertical;
+    lexStack.spacing = 10;
+    [lexStack setCustomSpacing:4 afterView:lexTitleRow];
+    [lexStack setCustomSpacing:6 afterView:self.lexiconStatusLabel];
+    [lexCard addSubview:lexStack];
+    [NSLayoutConstraint activateConstraints:@[
+        [lexStack.topAnchor constraintEqualToAnchor:lexCard.topAnchor constant:14],
+        [lexStack.leadingAnchor constraintEqualToAnchor:lexCard.leadingAnchor constant:16],
+        [lexStack.trailingAnchor constraintEqualToAnchor:lexCard.trailingAnchor constant:-16],
+        [lexStack.bottomAnchor constraintEqualToAnchor:lexCard.bottomAnchor constant:-14],
+    ]];
+    [stack addArrangedSubview:lexCard];
+
     // ── 皮肤格式说明（内置，自制皮肤时对照用）
     UIView *formatCard = [[UIView alloc] init];
     formatCard.backgroundColor = [UIColor secondarySystemBackgroundColor];
@@ -999,6 +1111,10 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
 
     // 表情包开关（默认关）：与抓键盘完全独立
     if (self.emojiSwitch) self.emojiSwitch.on = manager.emojiPackEnabled;
+
+    // 词库（1.0.52）
+    if (self.lexiconSwitch) self.lexiconSwitch.on = [LDDLexiconManager shared].enabled;
+    [self refreshLexiconStatus];
 
     // 诊断开关（默认关）
     if (self.diagSwitch) self.diagSwitch.on = manager.diagnosticsEnabled;
@@ -1265,6 +1381,87 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
     }];
 }
 
+#pragma mark - 词库（1.0.52）
+
+- (void)refreshLexiconStatus {
+    if (!self.lexiconStatusLabel) return;
+    LDDLexiconManager *lex = [LDDLexiconManager shared];
+    NSInteger total = lex.entryCount;
+    NSInteger injected = lex.injectedCount;
+    BOOL on = lex.enabled;
+    NSString *state = on
+        ? (injected > 0 ? [NSString stringWithFormat:@"已启用 · 已注入 %ld 条", (long)injected] : @"已启用 · 尚未注入，点下面按钮写入系统候选")
+        : @"未启用";
+    self.lexiconStatusLabel.text = [NSString stringWithFormat:
+        @"%@。词库共 %ld 条（内置清华开放词库 5000 条，可导入自己的）。开启后用拼音打对应词会出现在系统候选栏；这是系统「自定义短语」机制，需打完整拼音才匹配，不会替换输入法。关闭即从系统词典移除本插件词条，不影响你自己的短语。",
+        state, (long)total];
+    self.lexiconInjectButton.enabled = on;
+    self.lexiconInjectButton.alpha = on ? 1.0 : 0.4;
+}
+
+- (void)lexiconSwitchChanged:(UISwitch *)sender {
+    LDDLexiconManager *lex = [LDDLexiconManager shared];
+    lex.enabled = sender.isOn;
+    if (sender.isOn) {
+        // 打开即注入（和表情包开关一致的行为）
+        [self lexiconInjectTapped];
+    } else {
+        [lex removeFromSystemDictionaryWithCompletion:^(BOOL success, NSString *message) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [self refreshLexiconStatus];
+            });
+        }];
+        [self refreshLexiconStatus];
+    }
+}
+
+- (void)lexiconInjectTapped {
+    LDDLexiconManager *lex = [LDDLexiconManager shared];
+    self.lexiconInjectButton.enabled = NO;
+    [self.lexiconInjectButton setTitle:@"  正在注入…" forState:UIControlStateNormal];
+    __weak typeof(self) weakSelf = self;
+    [lex injectIntoSystemDictionaryWithCompletion:^(BOOL success, NSInteger count, NSString *message) {
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self) return;
+        self.lexiconInjectButton.enabled = YES;
+        [self.lexiconInjectButton setTitle:@"  重新注入词库" forState:UIControlStateNormal];
+        [self refreshLexiconStatus];
+        if (message.length) {
+            UIAlertController *alert = [UIAlertController alertControllerWithTitle:success ? @"注入完成" : @"注入失败"
+                                                                           message:message
+                                                                    preferredStyle:UIAlertControllerStyleAlert];
+            [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+            [self presentViewController:alert animated:YES completion:nil];
+        }
+    }];
+}
+
+- (void)lexiconImportTapped {
+    if (@available(iOS 14.0, *)) {
+        UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc]
+            initForOpeningContentTypes:@[[UTType typeWithIdentifier:@"public.plain-text"]]
+                                asCopy:YES];
+        picker.delegate = self;
+        picker.allowsMultipleSelection = NO;
+        self.pickerMode = 1;   // 词库 txt
+        [self presentViewController:picker animated:YES completion:nil];
+    }
+}
+
+- (void)lexiconClearTapped {
+    UIAlertController *confirm = [UIAlertController alertControllerWithTitle:@"清除我导入的词条"
+        message:@"只删除你导入的自定义词条，内置词库保留。系统词典里由本插件注入的词条会在下次注入时更新。"
+        preferredStyle:UIAlertControllerStyleAlert];
+    [confirm addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf = self;
+    [confirm addAction:[UIAlertAction actionWithTitle:@"清除" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        [[LDDLexiconManager shared] clearImportedEntries];
+        [weakSelf refreshLexiconStatus];
+    }]];
+    [self presentViewController:confirm animated:YES completion:nil];
+}
+
+// 词库 txt 导入由统一的 documentPicker:didPickDocumentsAtURLs: 按 self.pickerMode 分流
 - (void)diagSwitchChanged:(UISwitch *)sender {
     [LDDThemeManager shared].diagnosticsEnabled = sender.isOn;
     if (!sender.isOn) {
@@ -1449,6 +1646,7 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
 
 - (void)importTapped {
     UIDocumentPickerViewController *picker;
+    self.pickerMode = 0;   // 皮肤 ZIP
     if (@available(iOS 14.0, *)) {
         UTType *zipType = [UTType typeWithIdentifier:@"public.zip-archive"];
         picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[zipType ?: UTTypeData]
@@ -1467,6 +1665,22 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     NSURL *url = urls.firstObject;
     if (!url) return;
+
+    // 词库 txt 导入分支
+    if (self.pickerMode == 1) {
+        BOOL scoped = [url startAccessingSecurityScopedResource];
+        NSError *err = nil;
+        NSInteger n = [[LDDLexiconManager shared] importFromFile:url.path error:&err];
+        if (scoped) [url stopAccessingSecurityScopedResource];
+        [self refreshLexiconStatus];
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:n > 0 ? @"导入成功" : @"导入失败"
+            message:n > 0 ? [NSString stringWithFormat:@"导入 %ld 条。打开开关或点「重新注入」让它们进入候选栏。", (long)n]
+                          : (err.localizedDescription ?: @"文件格式不对，应为每行「全拼 空格 词」")
+            preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+        [self presentViewController:alert animated:YES completion:nil];
+        return;
+    }
 
     BOOL scoped = [url startAccessingSecurityScopedResource];
     NSError *error = nil;
