@@ -1,0 +1,66 @@
+# 低调系统主题（LowKeyTheme）
+
+**多巴胺（Dopamine）rootless 越狱插件**：替换 iOS 原生应用图标与系统 UI。适配 **iOS 16.0 – 17.0**（arm64 / arm64e，Dopamine 2 / palera1n rootless）。
+
+实现参考 SnowBoard 1.5.50（用户提供的 deb 样本）：
+- **注入范围**：`Filter.plist` 的 `Bundles = com.apple.UIKit` —— 注入所有 UIKit 进程（SnowBoard 同款方案），系统 UI 配色与界面图片替换在全部 App 生效；
+- **图标 hook**：`+[UIImage _applicationIconImageForBundleIdentifier:format:scale:]`（SnowBoardBase 同款核心 hook 点）；
+- **图标命名兼容**：既支持本插件 `Icons/<bundleID>@3x.png`，也支持 SnowBoard/IconBundles 风格 `xxx-<bundleID>-large.png`；
+- **依赖**：`preferenceloader` + `ellekit`（对应 SnowBoard 的 mobilesubstrate + preferenceloader）；
+- **应用更改**：偏好面板内直接重启 SpringBoard（借鉴 SnowBoard applyChanges / `/var/jb/usr/bin/killall -9 SpringBoard`）。
+
+## 设置面板（先版面后功能）
+
+设置 → 「低调系统主题」，按顺序：
+
+1. **启动主题**（开关）——默认**关闭**；打开后主题引擎才生效。
+2. **选择主题**——动态扫描主题目录生成单选列表。
+3. **从 ZIP 文件导入主题**——调起系统文件选择器，选中 zip 即解压导入并自动启用。
+4. **应用更改（重启 SpringBoard）**——图标缓存刷新后彻底生效。
+
+## 主题引擎做了什么
+
+| 功能 | 实现 |
+|---|---|
+| iOS 原生图标替换 | hook `UIImage +_applicationIconImageForBundleIdentifier:format:scale:`；查找顺序：`Icons/<bundleID>@3x.png → @2x → .png`，再扫描 `Icons/`、`IconBundles/` 内 `xxx-<bundleID>-large.png` |
+| 界面图片替换 | hook `UIImage +imageNamed:`，查 `UI/<name>@3x.png` 等 |
+| 系统 UI 配色换肤 | hook `UIColor` 19 个 system 色类方法（背景/分组背景/标签/分隔线/强调色等） |
+
+设置变更通过 Darwin 分布式通知 `com.yg.lowkeytheme.reload` 即时热重载（对应 SnowBoard 的 refresh 通知机制），偏好域 `com.yg.lowkeytheme` 由两端共享（rootless 下自动落在 `/var/jb/var/mobile/Library/Preferences/`）。
+
+## 自定义主题 ZIP 规范
+
+```
+我的主题.zip
+├── theme.plist          # 必须：DisplayName + Colors
+├── Icons/               # 可选：iOS 原生应用图标（两种命名均可）
+│   ├── com.apple.Preferences@3x.png          # 本插件规范，180x180
+│   └── inbox-com.apple.mobilesms-large.png   # SnowBoard/IconBundles 风格
+├── IconBundles/         # 可选：IconBundles 风格图标目录
+└── UI/                  # 可选：界面图片（imageNamed 替换）
+```
+
+- zip 根目录直接放 `theme.plist`，或整体包在单一子目录里均可（导入时自动上移）。
+- `Colors` 支持的键：`SystemBackground / SecondarySystemBackground / TertiarySystemBackground / GroupedBackground / SecondaryGroupedBackground / TertiaryGroupedBackground / Label / SecondaryLabel / Separator / Accent / Red / Green / Orange / Indigo / Purple / Pink / Teal / Yellow / Gray`，值格式 `#RRGGBB`。
+- 解压用内置 MiniUnzip（纯 zlib inflate，支持 stored 与 deflate），不依赖第三方库。
+
+## 构建
+
+```bash
+dsh-theos build lowkeytheme      # 只编译
+dsh-theos package lowkeytheme    # 编译 + ldid 签名 + rootless deb
+# 产物：lowkeytheme/export/com.yg.lowkeytheme_1.0.0_iphoneos-arm64.deb
+```
+
+安装后重启 SpringBoard 生效（`after-install` 已自动 killall SpringBoard）。
+
+## 目录
+
+```
+Tweak.xm                        主题引擎（注入端，UIKit 全域）
+LKTRootController.m             偏好面板根控制器（开关/导入/respring）
+LKTThemeListController.m        动态主题单选列表
+MiniUnzip.m                     纯 C zip 解压（偏好面板内）
+layout/                         打包布局（prefs bundle 与 PreferenceLoader 入口）
+snowboard-ref/                  （解包分析用，不在项目内）
+```
