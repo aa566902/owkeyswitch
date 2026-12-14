@@ -787,12 +787,18 @@ static void LDDApplyGlobalKeyStyle(UIView *cellView, LDDTheme *theme) {
         cellView.layer.borderWidth = 0;
     }
     if (m.keyGlowEnabled) {
+        // 1.0.69：光效改为「逐键彩虹色」，和参考效果一致 —— 每颗键按序号
+        // 取一个色相（粉/绿/蓝/黄循环），按下时该键的光晕更亮、范围更大。
+        // 颜色不受边框色影响：边框常常被设成深灰/黑色，拿它当光晕会看不见。
         UIColor *glow = nil;
-        if (m.keyBorderEnabled) {
+        NSInteger idx = (NSInteger)cellView.tag - 8000;
+        if (idx >= 0) {
+            CGFloat hue = fmod((CGFloat)idx * 0.1375 + 0.82, 1.0);
+            glow = [UIColor colorWithHue:hue saturation:0.82 brightness:1.0 alpha:1.0];
+        } else if (m.keyBorderEnabled) {
             glow = LDDColorFromHexString(m.keyBorderColorHex);
         }
         if (!glow) {
-            // 没开边框时按肤色亮暗选光晕色，浅色键盘上白光是看不见的
             UIColor *sampleBg = (theme && !theme.systemDefault) ? (theme.keyStyle.background ?: [UIColor whiteColor]) : [UIColor whiteColor];
             CGFloat bgLuma = LDDColorLuma(sampleBg);
             glow = bgLuma > 0.55 ? [UIColor colorWithWhite:0.0 alpha:0.75] : [UIColor colorWithWhite:1.0 alpha:1.0];
@@ -800,7 +806,7 @@ static void LDDApplyGlobalKeyStyle(UIView *cellView, LDDTheme *theme) {
         cellView.layer.masksToBounds = NO;
         cellView.layer.shadowColor = glow.CGColor;
         cellView.layer.shadowRadius = MAX(0.5, m.keyGlowRadius);
-        cellView.layer.shadowOpacity = 0.9;
+        cellView.layer.shadowOpacity = 0.55;
         cellView.layer.shadowOffset = CGSizeZero;
         cellView.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:cellView.bounds
                                                                cornerRadius:cellView.layer.cornerRadius].CGPath;
@@ -979,14 +985,25 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other 
         }
         UIView *prev = objc_getAssociatedObject(self, &kLDDAnimatingCellKey);
         if (prev && prev != hit) {
-            [UIView animateWithDuration:0.12 animations:^{ prev.transform = CGAffineTransformIdentity; }];
+            [UIView animateWithDuration:0.12 animations:^{
+                prev.transform = CGAffineTransformIdentity;
+                prev.layer.shadowOpacity = 0.55;
+            }];
         }
         objc_setAssociatedObject(self, &kLDDAnimatingCellKey, hit, OBJC_ASSOCIATION_ASSIGN);
         if (hit) {
-            CGFloat scale = MAX(0.55, 1.0 - 0.16 * strength);
-            [UIView animateWithDuration:0.06 delay:0
+            // 1.0.69：参考效果的按下动效是「键帽向上弹起、放大、彩色光晕变亮」，
+            // 不是缩小。放大后把 cell 提到最上层，才不会被相邻键的边框压住。
+            [overlay bringSubviewToFront:hit];
+            CGFloat scale = 1.0 + 0.09 * strength;
+            CGFloat lift = 7.0 * strength;
+            CGAffineTransform t = CGAffineTransformMakeTranslation(0, -lift);
+            t = CGAffineTransformScale(t, scale, scale);
+            hit.layer.shadowOpacity = 1.0;
+            hit.layer.shadowRadius = MAX(hit.layer.shadowRadius, 4.0) + 4.0 * strength;
+            [UIView animateWithDuration:0.07 delay:0
                                 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
-                             animations:^{ hit.transform = CGAffineTransformMakeScale(scale, scale); }
+                             animations:^{ hit.transform = t; }
                              completion:nil];
         }
     } else if (gesture.state == UIGestureRecognizerStateEnded ||
@@ -995,9 +1012,12 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other 
         UIView *prev = objc_getAssociatedObject(self, &kLDDAnimatingCellKey);
         objc_setAssociatedObject(self, &kLDDAnimatingCellKey, nil, OBJC_ASSOCIATION_ASSIGN);
         if (prev) {
-            [UIView animateWithDuration:0.16 delay:0 usingSpringWithDamping:0.55 initialSpringVelocity:0.6
+            [UIView animateWithDuration:0.18 delay:0 usingSpringWithDamping:0.58 initialSpringVelocity:0.7
                                 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
-                             animations:^{ prev.transform = CGAffineTransformIdentity; }
+                             animations:^{
+                                 prev.transform = CGAffineTransformIdentity;
+                                 prev.layer.shadowOpacity = 0.55;
+                             }
                              completion:nil];
         }
     }
@@ -1165,7 +1185,10 @@ static void LDDApplyKeyImageOverlay(id object, LDDTheme *theme) {
     }
 
     NSInteger drawn = 0;
+    NSInteger keyIndex = 0;
     for (NSDictionary *key in geo) {
+        NSInteger thisKeyIndex = keyIndex++;
+        (void)thisKeyIndex;
         NSString *name = key[@"name"];
         NSString *display = key[@"display"];
         UIImage *image = skinActive ? [theme keyImageForNames:@[display ?: @"", name ?: @""] plane:planeName] : nil;
@@ -1198,6 +1221,7 @@ static void LDDApplyKeyImageOverlay(id object, LDDTheme *theme) {
             cellView.layer.cornerRadius = cellRadius;
             if (@available(iOS 13.0, *)) cellView.layer.cornerCurve = kCACornerCurveContinuous;
             cellView.userInteractionEnabled = NO;
+            cellView.tag = 8000 + thisKeyIndex;
 
             UIImageView *iv = [[UIImageView alloc] initWithFrame:cellView.bounds];
             iv.image = image;
@@ -1228,6 +1252,7 @@ static void LDDApplyKeyImageOverlay(id object, LDDTheme *theme) {
                 block.layer.cornerRadius = MIN(radius, MIN(cell.size.width, cell.size.height) / 2.0);
                 if (@available(iOS 13.0, *)) block.layer.cornerCurve = kCACornerCurveContinuous;
                 block.userInteractionEnabled = NO;
+                block.tag = 8000 + thisKeyIndex;
 
                 NSString *glyph = display;
                 if ([glyph isEqualToString:@"空格"] || [glyph.lowercaseString isEqualToString:@"space"]) glyph = @"";
@@ -1265,6 +1290,7 @@ static void LDDApplyKeyImageOverlay(id object, LDDTheme *theme) {
             cellView.layer.cornerRadius = cellRadius;
             if (@available(iOS 13.0, *)) cellView.layer.cornerCurve = kCACornerCurveContinuous;
             cellView.userInteractionEnabled = NO;
+            cellView.tag = 8000 + thisKeyIndex;
             LDDApplyGlobalKeyStyle(cellView, theme);
             [overlay addSubview:cellView];
             drawn++;
@@ -4916,7 +4942,7 @@ static NSString *LDDIMPImageName(Class cls, SEL sel) {
         // 1.0.28：这里不再取 currentTheme（那会触发整轮皮肤扫描 + 图片解码）。
         // 启动阶段只读一个开关值，成本几乎为零；皮肤等键盘真出现时再加载。
         BOOL enabled = [LDDThemeManager shared].enabled;
-        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.68", enabled ? 1 : 0);
+        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.69", enabled ? 1 : 0);
         if (LDDProcessIsKbd() || [bundleID isEqualToString:@"com.apple.kbd"]) {
             // 键盘渲染进程：登录窗口/布局都要靠 hook 登记，进来就开始自检刷新
             LDDStartRefreshPulse();
