@@ -3848,6 +3848,7 @@ static BOOL gLDDLoggedLayoutDump = NO;
             "/runningboardd", "/backboardd", "/launchd", "/cfprefsd", "/distnoted",
             "/WebKit.Networking", "/WebKit.WebContent", "/WebKit.GPU", "/WebKit.NetworkingXPC",
             "/securityd", "/logd", "/powerd", "/assertiond", "/watchdogd", "/sysdiagnosed",
+            "/avatarsd", "/AvatarPersistence", "/animoji", "/IDSService", "/imagent", "/apsd",
         };
         for (size_t i = 0; i < sizeof(noKeyboard) / sizeof(noKeyboard[0]); i++) {
             if (strstr(np, noKeyboard[i]) != NULL) {
@@ -3871,7 +3872,7 @@ static BOOL gLDDLoggedLayoutDump = NO;
         // 1.0.28：这里不再取 currentTheme（那会触发整轮皮肤扫描 + 图片解码）。
         // 启动阶段只读一个开关值，成本几乎为零；皮肤等键盘真出现时再加载。
         BOOL enabled = [LDDThemeManager shared].enabled;
-        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.49", enabled ? 1 : 0);
+        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.50", enabled ? 1 : 0);
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
                                         NULL, LDDPreferencesChanged,
                                         (__bridge CFStringRef)LDDThemeDidChangeNotification,
