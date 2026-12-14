@@ -674,9 +674,9 @@ static NSString *LDDReadStringPref(NSString *key, NSString *fallback) {
     LDDPreferencesSet(kLDDCandColorOnKey, @(on));
     LDDPostDarwinNotification(LDDThemeDidChangeNotification);
 }
-- (NSString *)candidateColorHex { return LDDReadStringPref(kLDDCandColorKey, @"#1C1C1E"); }
+- (NSString *)candidateColorHex { return LDDReadStringPref(kLDDCandColorKey, @"#C9B6E4,#A288E3,#E6D49F"); }
 - (void)setCandidateColorHex:(NSString *)hex {
-    LDDPreferencesSet(kLDDCandColorKey, hex.length ? hex : @"#1C1C1E");
+    LDDPreferencesSet(kLDDCandColorKey, hex.length ? hex : @"#C9B6E4,#A288E3,#E6D49F");
     LDDPostDarwinNotification(LDDThemeDidChangeNotification);
 }
 
@@ -685,17 +685,17 @@ static NSString *LDDReadStringPref(NSString *key, NSString *fallback) {
     LDDPreferencesSet(kLDDKeyBorderOnKey, @(on));
     LDDPostDarwinNotification(LDDThemeDidChangeNotification);
 }
-- (NSString *)keyBorderColorHex { return LDDReadStringPref(kLDDKeyBorderColorKey, @"#000000"); }
+- (NSString *)keyBorderColorHex { return LDDReadStringPref(kLDDKeyBorderColorKey, @"#111111"); }
 - (void)setKeyBorderColorHex:(NSString *)hex {
-    LDDPreferencesSet(kLDDKeyBorderColorKey, hex.length ? hex : @"#000000");
+    LDDPreferencesSet(kLDDKeyBorderColorKey, hex.length ? hex : @"#111111");
     LDDPostDarwinNotification(LDDThemeDidChangeNotification);
 }
 - (CGFloat)keyBorderWidth {
-    CGFloat v = LDDReadFloatPref(kLDDKeyBorderWidthKey, 1.0);
-    return MAX(0.5, MIN(4.0, v));
+    CGFloat v = LDDReadFloatPref(kLDDKeyBorderWidthKey, 2.0);
+    return MAX(0.0, MIN(6.0, v));
 }
 - (void)setKeyBorderWidth:(CGFloat)w {
-    LDDPreferencesSet(kLDDKeyBorderWidthKey, @(MAX(0.5, MIN(4.0, w))));
+    LDDPreferencesSet(kLDDKeyBorderWidthKey, @(MAX(0.0, MIN(6.0, w))));
     LDDPostDarwinNotification(LDDThemeDidChangeNotification);
 }
 
@@ -705,11 +705,11 @@ static NSString *LDDReadStringPref(NSString *key, NSString *fallback) {
     LDDPostDarwinNotification(LDDThemeDidChangeNotification);
 }
 - (CGFloat)keyRadius {
-    CGFloat v = LDDReadFloatPref(kLDDKeyRadiusKey, 6.0);
-    return MAX(0.0, MIN(24.0, v));
+    CGFloat v = LDDReadFloatPref(kLDDKeyRadiusKey, 15.0);
+    return MAX(0.0, MIN(30.0, v));
 }
 - (void)setKeyRadius:(CGFloat)r {
-    LDDPreferencesSet(kLDDKeyRadiusKey, @(MAX(0.0, MIN(24.0, r))));
+    LDDPreferencesSet(kLDDKeyRadiusKey, @(MAX(0.0, MIN(30.0, r))));
     LDDPostDarwinNotification(LDDThemeDidChangeNotification);
 }
 
@@ -719,11 +719,11 @@ static NSString *LDDReadStringPref(NSString *key, NSString *fallback) {
     LDDPostDarwinNotification(LDDThemeDidChangeNotification);
 }
 - (CGFloat)keyGlowRadius {
-    CGFloat v = LDDReadFloatPref(kLDDKeyGlowRadiusKey, 6.0);
-    return MAX(0.0, MIN(20.0, v));
+    CGFloat v = LDDReadFloatPref(kLDDKeyGlowRadiusKey, 4.0);
+    return MAX(0.0, MIN(30.0, v));
 }
 - (void)setKeyGlowRadius:(CGFloat)r {
-    LDDPreferencesSet(kLDDKeyGlowRadiusKey, @(MAX(0.0, MIN(20.0, r))));
+    LDDPreferencesSet(kLDDKeyGlowRadiusKey, @(MAX(0.0, MIN(30.0, r))));
     LDDPostDarwinNotification(LDDThemeDidChangeNotification);
 }
 
@@ -733,11 +733,11 @@ static NSString *LDDReadStringPref(NSString *key, NSString *fallback) {
     LDDPostDarwinNotification(LDDThemeDidChangeNotification);
 }
 - (CGFloat)keyAnimStrength {
-    CGFloat v = LDDReadFloatPref(kLDDKeyAnimStrengthKey, 0.6);
-    return MAX(0.0, MIN(1.0, v));
+    CGFloat v = LDDReadFloatPref(kLDDKeyAnimStrengthKey, 1.0);
+    return MAX(0.0, MIN(2.0, v));
 }
 - (void)setKeyAnimStrength:(CGFloat)s {
-    LDDPreferencesSet(kLDDKeyAnimStrengthKey, @(MAX(0.0, MIN(1.0, s))));
+    LDDPreferencesSet(kLDDKeyAnimStrengthKey, @(MAX(0.0, MIN(2.0, s))));
     LDDPostDarwinNotification(LDDThemeDidChangeNotification);
 }
 

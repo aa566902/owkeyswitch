@@ -136,24 +136,24 @@ void LDDInvalidatePrefsCache(void);
 
 /// 候选字颜色
 @property (nonatomic, assign) BOOL candidateColorEnabled;
-@property (nonatomic, copy) NSString *candidateColorHex;     // 默认 #1C1C1E
+@property (nonatomic, copy) NSString *candidateColorHex;     // 一个或多个 #RRGGBB，逗号分隔
 
 /// 按键边框
 @property (nonatomic, assign) BOOL keyBorderEnabled;
-@property (nonatomic, copy) NSString *keyBorderColorHex;     // 默认 #000000
-@property (nonatomic, assign) CGFloat keyBorderWidth;        // 0.5 ~ 4，默认 1
+@property (nonatomic, copy) NSString *keyBorderColorHex;     // 默认 #111111，支持 #RRGGBBAA
+@property (nonatomic, assign) CGFloat keyBorderWidth;        // 0 ~ 6，默认 2
 
 /// 按键圆角
 @property (nonatomic, assign) BOOL keyRadiusEnabled;
-@property (nonatomic, assign) CGFloat keyRadius;             // 0 ~ 24，默认 6
+@property (nonatomic, assign) CGFloat keyRadius;             // 0 ~ 30，默认 15
 
 /// 按键光效（外发光）
 @property (nonatomic, assign) BOOL keyGlowEnabled;
-@property (nonatomic, assign) CGFloat keyGlowRadius;         // 0 ~ 20，默认 6
+@property (nonatomic, assign) CGFloat keyGlowRadius;         // 0 ~ 30，默认 4
 
 /// 按键动效（按下缩放）
 @property (nonatomic, assign) BOOL keyAnimEnabled;
-@property (nonatomic, assign) CGFloat keyAnimStrength;       // 0 ~ 1，默认 0.6
+@property (nonatomic, assign) CGFloat keyAnimStrength;       // 0 ~ 2，默认 1
 
 @end
 
