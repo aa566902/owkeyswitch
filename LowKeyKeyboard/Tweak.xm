@@ -599,15 +599,49 @@ static void LDDApplyKeyImageOverlay(id object, LDDTheme *theme) {
         NSString *name = key[@"name"];
         NSString *display = key[@"display"];
         UIImage *image = [theme keyImageForNames:@[display ?: @"", name ?: @""] plane:planeName];
-        if (!image) continue;
         CGRect rect = [(NSValue *)key[@"rect"] CGRectValue];
         if (rect.size.width < 4 || rect.size.height < 4) continue;
-        UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectIntegral(rect)];
-        iv.image = image;
-        iv.contentMode = UIViewContentModeScaleAspectFill;
-        iv.clipsToBounds = YES;
-        iv.userInteractionEnabled = NO;
-        [overlay addSubview:iv];
+
+        if (image) {
+            UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectIntegral(rect)];
+            iv.image = image;
+            iv.contentMode = UIViewContentModeScaleAspectFill;
+            iv.clipsToBounds = YES;
+            iv.userInteractionEnabled = NO;
+            [overlay addSubview:iv];
+            drawn++;
+            continue;
+        }
+
+        // 贴图没命中：这套皮肤要求「每颗键都得有皮肤样子」（如微信输入法
+        // 皮肤只有键帽图 + 配色），就按 keyStyle 的底色补一块，绝不留原生键帽。
+        // 只有它救场时才走这条：普通抓取皮肤宁可露出一两颗原键，也不乱铺色块。
+        if (!theme.fillMissingKeys) continue;
+        LDDKeyStyle *style = LDDStyleForKeyName(theme, name ?: display ?: @"");
+        UIColor *fill = style.background ?: theme.keyStyle.background;
+        if (!fill) continue;
+
+        UIView *block = [[UIView alloc] initWithFrame:CGRectIntegral(rect)];
+        block.backgroundColor = fill;
+        CGFloat radius = style.cornerRadius > 0 ? style.cornerRadius : theme.keyStyle.cornerRadius;
+        block.layer.cornerRadius = MIN(radius, MIN(rect.size.width, rect.size.height) / 2.0);
+        if (@available(iOS 13.0, *)) block.layer.cornerCurve = kCACornerCurveContinuous;
+        block.userInteractionEnabled = NO;
+        [overlay addSubview:block];
+
+        NSString *glyph = display;
+        if ([glyph isEqualToString:@"空格"] || [glyph.lowercaseString isEqualToString:@"space"]) glyph = @"";
+        if (glyph.length) {
+            UILabel *label = [[UILabel alloc] initWithFrame:block.bounds];
+            label.text = glyph;
+            label.textAlignment = NSTextAlignmentCenter;
+            label.textColor = style.text ?: [UIColor labelColor];
+            label.adjustsFontSizeToFitWidth = YES;
+            label.minimumScaleFactor = 0.5;
+            label.userInteractionEnabled = NO;
+            label.font = [UIFont systemFontOfSize:MAX(10.0, rect.size.height * 0.40) weight:UIFontWeightMedium];
+            [block addSubview:label];
+        }
         drawn++;
     }
     overlay.hidden = (drawn == 0);
@@ -677,6 +711,7 @@ static void LDDApplyLayoutsRecursively(UIView *view, BOOL restore, LDDTheme *the
             LDDRestoreKeyboardBackground(view);
         } else {
             LDDApplyKeyboardBackground(view, theme);
+            LDDApplyKeyImageOverlay(view, theme);
         }
     }
     for (UIView *sub in [view.subviews copy]) {
@@ -791,6 +826,7 @@ static void LDDRefreshKeyboards(BOOL force) {
     for (UIView *layout in [LDDLayoutRegistry() allObjects]) {
         if (![layout isKindOfClass:[UIView class]]) continue;
         LDDApplyKeyboardBackground(layout, theme);
+        LDDApplyKeyImageOverlay(layout, theme);
     }
 
     // 2) App 进程：常规窗口遍历（设置面板里的小键盘预览等）
@@ -3872,7 +3908,7 @@ static BOOL gLDDLoggedLayoutDump = NO;
         // 1.0.28：这里不再取 currentTheme（那会触发整轮皮肤扫描 + 图片解码）。
         // 启动阶段只读一个开关值，成本几乎为零；皮肤等键盘真出现时再加载。
         BOOL enabled = [LDDThemeManager shared].enabled;
-        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.54", enabled ? 1 : 0);
+        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.55", enabled ? 1 : 0);
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
                                         NULL, LDDPreferencesChanged,
                                         (__bridge CFStringRef)LDDThemeDidChangeNotification,

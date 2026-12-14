@@ -2,6 +2,15 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<!--
+	  注入范围说明（1.0.55）：
+	  ElleKit 的 Class 过滤在注入那一刻查类，此时 UIKit 往往还没被 dyld 加载，
+	  所以 Classes 基本不生效，真正起作用的是 Bundles 白名单。
+	  之前 icity.wechat（分身版微信）不在名单里 -> 那个 App 里插件根本没加载，
+	  表现就是「皮肤导入了、也打勾了，键盘还是原生」。
+	  这里按常用 App 大幅补齐；SpringBoard 故意不列（arm64e 镜像进 SpringBoard
+	  一旦格式不符是整机安全模式，1.0.13 的教训）。
+	-->
 	<key>Filter</key>
 	<dict>
 		<key>Bundles</key>
@@ -21,16 +30,74 @@
 			<string>com.apple.DocumentsApp</string>
 			<string>com.apple.shortcuts</string>
 			<string>com.apple.mobilephone</string>
+			<string>com.apple.mobileme.fmip1</string>
+			<string>com.apple.facetime</string>
+			<string>com.apple.news</string>
+			<string>com.apple.Music</string>
+			<string>com.apple.podcasts</string>
+			<string>com.apple.iBooks</string>
+			<string>com.apple.tv</string>
+			<string>com.apple.Pages</string>
+			<string>com.apple.Numbers</string>
+			<string>com.apple.Keynote</string>
+			<string>com.apple.Health</string>
+			<string>com.apple.Translate</string>
+			<string>com.apple.filesystems.UserFS.FileProvider</string>
 			<string>com.tencent.xin</string>
 			<string>com.tencent.mqq</string>
+			<string>com.tencent.wework</string>
+			<string>com.tencent.qqmail</string>
+			<string>com.tencent.live4iphone</string>
+			<string>com.tencent.QQMusic</string>
+			<string>com.tencent.tmgp.sgame</string>
+			<string>com.tencent.tmgp.pubgmhd</string>
+			<string>icity.wechat</string>
+			<string>com.tencent.xinWeChat</string>
 			<string>com.alipay.iphoneclient</string>
-			<string>com.ss.iphone.ugc.Aweme</string>
+			<string>com.alibaba.DingTalk</string>
 			<string>com.taobao.taobao4iphone</string>
+			<string>com.taobao.idlefish</string>
+			<string>com.tmall.taobao4iphone</string>
 			<string>com.jingdong.app.mall</string>
+			<string>com.xunmeng.pinduoduo</string>
+			<string>com.sankuai.meituan</string>
+			<string>com.meituan.imeituan</string>
+			<string>com.dianping.dpscope</string>
+			<string>me.ele.ios.eleme</string>
+			<string>com.xiaojukeji.didi</string>
+			<string>com.ss.iphone.ugc.Aweme</string>
+			<string>com.ss.iphone.article.News</string>
+			<string>com.ss.iphone.ugc.lite</string>
+			<string>com.bytedance.ee.lark</string>
+			<string>com.xingin.disapp</string>
 			<string>com.sina.weibo</string>
 			<string>com.zhihu.ios</string>
+			<string>com.netease.newsreader.activity</string>
+			<string>com.netease.cloudmusic</string>
+			<string>com.baidu.BaiduMobile</string>
+			<string>com.autonavi.amap</string>
+			<string>com.iqiyi.iphone</string>
+			<string>com.youku.YouKu</string>
+			<string>com.bilibili.finder</string>
+			<string>com.immomo.momo</string>
+			<string>com.p1.mobile.putong</string>
+			<string>com.kugou.kugou1002</string>
 			<string>com.google.chrome.ios</string>
-			<string>com.apple.mobileme.fmip1</string>
+			<string>com.google.ios.youtube</string>
+			<string>com.google.ios.gmail</string>
+			<string>com.google.ios.maps</string>
+			<string>com.facebook.Facebook</string>
+			<string>com.burbn.instagram</string>
+			<string>com.whatsapp.WhatsApp</string>
+			<string>org.telegram.Telegram-iOS</string>
+			<string>com.atebits.Tweetie2</string>
+			<string>com.linkedin.LinkedIn</string>
+			<string>com.microsoft.Office.Outlook</string>
+			<string>com.microsoft.skydrive</string>
+			<string>com.toyopagroup.picaboo</string>
+			<string>com.discord.Discord</string>
+			<string>com.hammerandchisel.discord</string>
+			<string>ph.telegra.Telegraph</string>
 		</array>
 		<key>Classes</key>
 		<array>

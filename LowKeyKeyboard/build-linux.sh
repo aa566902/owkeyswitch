@@ -58,7 +58,7 @@ build_arch () {
   local objdir="$OUT/obj-$arch"
   mkdir -p "$objdir"
 
-  for f in Core/LDDTheme.m Core/LDDThemeManager.m Core/LDDZipArchive.m; do
+  for f in Core/LDDTheme.m Core/LDDThemeManager.m Core/LDDZipArchive.m Core/LDDWeChatSkinAdapter.m; do
     clang -target "$arch-apple-ios16.0" -isysroot "$SDK" -fobjc-arc -fblocks \
           -I. -ICore -I/tmp/lkinc -O2 -c "$f" -o "$objdir/$(basename "$f" .m).o"
   done
