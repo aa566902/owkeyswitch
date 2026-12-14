@@ -70,6 +70,9 @@ static NSArray<NSDictionary *> *LDDGeometryFromKeySubviews(UIView *layout);
 static void LDDStyleKeySubviewsDirectly(UIView *layout, LDDTheme *theme);
 static void LDDApplyGenericKeyStyleCoalesced(UIView *root);
 static UIView *LDDGenericKeyAtPoint(UIView *root, CGPoint p);
+static void LDDRefreshCustomKeyboard(void);
+static BOOL LDDProcessMayHaveCustomKeyboard(void);
+static UIView *LDDRegisterCustomRoot(UIView *view);
 static NSString *LDDKeyplaneName(UIView *layout);
 static id LDDKeyplaneObject(UIView *layout);
 static NSString *LDDKeyplaneNameFromObject(id plane);
@@ -260,6 +263,58 @@ static NSArray<UIWindow *> *LDDAppWindows(void) {
         for (id w in LDDWindowRegistry().allObjects) addWin(w);
     } @catch (__unused NSException *e) {}
     return result;
+}
+
+/// 1.0.74：第三方输入法键盘扩展（微信输入法 wxkb_plugin / com.tencent.wetype.keyboard）
+/// 的根视图登记表。这类扩展进程里 UIApplication.windows 为 0，键盘视图也可能没有
+/// UIWindow，只能靠 UIView / UIInputViewController 钩子把手上的视图登记进来。
+static NSHashTable *LDDCustomRootRegistry(void) {
+    static NSHashTable *table;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ table = [NSHashTable weakObjectsHashTable]; });
+    return table;
+}
+
+static UIView *LDDTopmostAncestor(UIView *v) {
+    UIView *p = v; NSInteger d = 0;
+    while (p && p.superview && d++ < 24) {
+        if ([p.superview isKindOfClass:[UIWindow class]]) break;
+        p = p.superview;
+    }
+    return p;
+}
+
+static NSInteger gLDDCustomRootDumps = 0;
+static UIView *LDDRegisterCustomRoot(UIView *view) {
+    if (!view || ![view isKindOfClass:[UIView class]]) return nil;
+    // 从当前视图向上找，取最外层的「键盘大小」祖先（排除全屏窗口/容器），
+    // 避免键盘扩展顶层是全屏容器时把根视图判成非法尺寸。
+    UIView *root = nil;
+    UIView *p = view; NSInteger d = 0;
+    while (p && d++ < 24) {
+        if ([p isKindOfClass:[UIWindow class]]) break;
+        CGSize s = p.bounds.size;
+        if (s.width >= 150.0 && s.height >= 80.0 &&
+            s.width <= 1200.0 && s.height <= 560.0) root = p;
+        p = p.superview;
+    }
+    if (!root) return nil;
+    BOOL isNew = ![LDDCustomRootRegistry() containsObject:root];
+    [LDDCustomRootRegistry() addObject:root];
+    if (isNew) {
+        LDDDiagLog(@"[custom] root=%@ bounds=%.0fx%.0f subviews=%lu win=%@",
+                   NSStringFromClass([root class]), root.bounds.size.width, root.bounds.size.height,
+                   (unsigned long)root.subviews.count, root.window ? @"Y" : @"N");
+        if (gLDDCustomRootDumps < 2) {
+            gLDDCustomRootDumps++;
+            NSMutableArray<NSString *> *lines = [NSMutableArray array];
+            NSInteger kc = 0;
+            LDDDumpViewHierarchy(root, 0, lines, &kc);
+            LDDDiagLog(@"[custom] dump %@\n%@", NSStringFromClass([root class]),
+                       [lines componentsJoinedByString:@"\n"]);
+        }
+    }
+    return root;
 }
 
 /// 登记键盘布局视图（UIKeyboardLayoutStar 等）
@@ -981,37 +1036,57 @@ static BOOL LDDIsInKeyboardTree(UIView *v) {
     return NO;
 }
 
+/// 1.0.74：找某个视图所在的「键盘根容器」。
+/// 不依赖 UIWindow：第三方输入法扩展进程里 UIApplication.windows 为 0、
+/// 视图也可能没有 window，但 superview 链和 bounds 始终在。
+static UIView *LDDCandidateRootForView(UIView *v) {
+    UIView *root = nil;
+    UIView *p = v.superview; NSInteger d = 0;
+    while (p && d++ < 18) {
+        if ([p isKindOfClass:[UIWindow class]]) break;
+        CGSize s = p.bounds.size;
+        if (s.width >= 180.0 && s.height >= 80.0 && s.height <= 540.0 && s.width <= 900.0) root = p;
+        p = p.superview;
+    }
+    if (root) return root;
+    return LDDTopmostAncestor(v);
+}
+
 /// 第三方输入法（微信输入法 / 搜狗等）候选条类名五花八门，用几何位置兜底：
-/// 位于键盘视图树里、且处在最上方候选条区域（或候选条容器本身）的 UILabel。
+/// 位于键盘视图树顶部候选条区域的 UILabel。1.0.74 去掉 window 依赖，
+/// 兼容 wxkb_plugin 这类无 UIWindow 的键盘扩展进程。
 static BOOL LDDLabelLooksLikeCandidateStrip(UILabel *lab) {
-    if (!lab || lab.hidden || lab.alpha < 0.05 || !lab.window) return NO;
-    if (!LDDIsInKeyboardTree(lab)) return NO;
+    if (!lab || lab.hidden || lab.alpha < 0.05 || !lab.superview) return NO;
+    if (lab.attributedText.length == 0 && lab.text.length == 0) return NO;
+    CGSize ls = lab.bounds.size;
+    if (ls.width < 2.0 || ls.height < 4.0) return NO;
+    UIView *root = LDDCandidateRootForView(lab);
+    if (!root || root == lab) return NO;
+    // 键帽/按键/工具栏内部的 label 不是候选词
     UIView *p = lab.superview; NSInteger d = 0;
-    while (p && d++ < 8) {
+    while (p && p != root && d++ < 10) {
         NSString *low = (NSStringFromClass([p class]) ?: @"").lowercaseString;
-        // 键帽/按键内部的 label 不是候选词
-        if ([low rangeOfString:@"keycap"].location != NSNotFound ||
+        if ([low rangeOfString:@"toolbar"].location != NSNotFound ||
+            [low rangeOfString:@"keycap"].location != NSNotFound ||
             [low rangeOfString:@"keyview"].location != NSNotFound ||
             [low rangeOfString:@"keybutton"].location != NSNotFound ||
             [low rangeOfString:@"keylabel"].location != NSNotFound ||
-            [low rangeOfString:@"uikb"].location != NSNotFound ||
-            ([low rangeOfString:@"key"].location != NSNotFound &&
-             [low rangeOfString:@"keyboard"].location == NSNotFound)) return NO;
+            [low rangeOfString:@"uikb"].location != NSNotFound) return NO;
+        if ([low rangeOfString:@"key"].location != NSNotFound &&
+            [low rangeOfString:@"keyboard"].location == NSNotFound &&
+            [low rangeOfString:@"candidate"].location == NSNotFound) return NO;
         p = p.superview;
     }
-    UIView *container = nil; p = lab.superview; d = 0;
-    while (p && d++ < 10) {
-        CGSize sz = p.bounds.size;
-        if (sz.width >= 200.0 && sz.height >= 20.0) { container = p; break; }
-        p = p.superview;
-    }
-    if (!container) return NO;
-    CGRect r = [lab convertRect:lab.bounds toView:container];
-    if (r.size.height <= 0.0 || r.size.width <= 0.0) return NO;
-    // 候选条本身一般很矮（<= 86pt）：容器内的 label 都属于候选条
-    if (container.bounds.size.height <= 86.0 && container.bounds.size.width >= 220.0) return YES;
-    // 更大的键盘容器：只取顶部候选条区域（避开按键区）
-    if (CGRectGetMidY(r) <= 64.0 && r.origin.y >= -8.0) return YES;
+    CGRect r = [lab convertRect:lab.bounds toView:root];
+    if (r.size.width < 2.0 || r.size.height < 2.0) return NO;
+    CGFloat W = root.bounds.size.width, H = root.bounds.size.height;
+    if (r.origin.x + r.size.width < -8.0 || r.origin.x > W + 8.0) return NO;
+    // 候选条本身是一个独立矮容器（高度 <= 96）：里面的 label 都是候选词
+    if (H <= 96.0 && W >= 200.0) return YES;
+    // 更大的键盘容器：只取顶部候选条区域（避开下面的按键区）
+    CGFloat topLimit = MIN(110.0, H * 0.34);
+    CGFloat midY = CGRectGetMidY(r);
+    if (midY >= -8.0 && midY <= topLimit) return YES;
     return NO;
 }
 
@@ -1082,12 +1157,15 @@ static void LDDRestoreCandidateColors(void) {
 static NSArray<UILabel *> *LDDSortedCandidateLabels(NSArray<UILabel *> *src) {
     NSMutableArray<UILabel *> *arr = [NSMutableArray array];
     for (UILabel *l in src) {
-        if ([l isKindOfClass:[UILabel class]] && l.window &&
+        if ([l isKindOfClass:[UILabel class]] && (l.superview || l.window) &&
+            !l.hidden && l.alpha > 0.05 &&
             (l.text.length > 0 || l.attributedText.length > 0)) [arr addObject:l];
     }
     [arr sortUsingComparator:^NSComparisonResult(UILabel *a, UILabel *b) {
-        CGRect ra = [a convertRect:a.bounds toView:a.window];
-        CGRect rb = [b convertRect:b.bounds toView:b.window];
+        UIView *raRoot = a.window ?: LDDCandidateRootForView(a);
+        UIView *rbRoot = b.window ?: LDDCandidateRootForView(b);
+        CGRect ra = raRoot ? [a convertRect:a.bounds toView:raRoot] : a.bounds;
+        CGRect rb = rbRoot ? [b convertRect:b.bounds toView:rbRoot] : b.bounds;
         if (fabs(CGRectGetMidY(ra) - CGRectGetMidY(rb)) > 12.0)
             return ra.origin.y < rb.origin.y ? NSOrderedAscending : NSOrderedDescending;
         if (fabs(ra.origin.x - rb.origin.x) < 0.5) return NSOrderedSame;
@@ -1120,7 +1198,12 @@ static void LDDApplyCandidateColorScan(void) {
     gLDDCandLabels = 0;
     NSMutableArray<UILabel *> *found = [NSMutableArray array];
     NSMutableSet<UILabel *> *seen = [NSMutableSet set];
-    for (UIWindow *win in LDDAppWindows()) {
+    NSMutableArray<UIView *> *roots = [NSMutableArray array];
+    for (UIWindow *win in LDDAppWindows()) if (win && ![roots containsObject:win]) [roots addObject:win];
+    for (id obj in [LDDCustomRootRegistry().allObjects copy]) {
+        if ([obj isKindOfClass:[UIView class]] && ![roots containsObject:obj]) [roots addObject:obj];
+    }
+    for (UIView *win in roots) {
         if (!win) continue;
         NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:win];
         NSInteger guard = 0;
@@ -1138,10 +1221,11 @@ static void LDDApplyCandidateColorScan(void) {
             }
             if ([v isKindOfClass:[UILabel class]]) {
                 UILabel *lab = (UILabel *)v;
-                if ((objc_getAssociatedObject(lab, &kLDDCandidateMarkedKey) ||
-                     LDDLabelLooksLikeCandidateStrip(lab)) &&
-                    (lab.text.length > 0 || lab.attributedText.length > 0)) {
-                    if (![seen containsObject:lab]) { [seen addObject:lab]; [found addObject:lab]; }
+                if (objc_getAssociatedObject(lab, &kLDDCandidateMarkedKey) ||
+                    LDDLabelLooksLikeCandidateStrip(lab)) {
+                    if (lab.text.length > 0 || lab.attributedText.length > 0) {
+                        if (![seen containsObject:lab]) { [seen addObject:lab]; [found addObject:lab]; }
+                    }
                 }
             }
             NSArray<UIView *> *subs = v.subviews;
@@ -1149,6 +1233,13 @@ static void LDDApplyCandidateColorScan(void) {
         }
     }
     LDDApplyColorsToCandidateLabels(found, colors);
+    static NSTimeInterval lastCandLog = 0;
+    NSTimeInterval nowLog = [NSDate date].timeIntervalSince1970;
+    if (nowLog - lastCandLog > 1.0 && (found.count > 0 || gLDDCandHitViews > 0)) {
+        lastCandLog = nowLog;
+        LDDDiagLog(@"[cand] scan roots=%lu hitViews=%ld labels=%lu",
+                   (unsigned long)roots.count, (long)gLDDCandHitViews, (unsigned long)found.count);
+    }
 }
 
 /// 候选栏自己刷新/布局时只重涂它这棵子树（很小，开销可忽略）。
@@ -1171,7 +1262,8 @@ static void LDDHandleCandidateLabelMaybe(UILabel *lab) {
     if (!lab || gLDDInCandidateApply) return;
     LDDThemeManager *gm = [LDDThemeManager shared];
     if (!LDDIsEnabled() || !gm.candidateColorEnabled) return;
-    if (!lab.window) return;
+    if (!lab.superview) return;
+    if (lab.hidden || lab.alpha < 0.05) return;
     if (lab.attributedText.length == 0 && lab.text.length == 0) return;
     BOOL marked = objc_getAssociatedObject(lab, &kLDDCandidateMarkedKey) != nil;
     BOOL cand = marked || LDDAncestorLooksLikeCandidate(lab, NULL) || LDDLabelLooksLikeCandidateStrip(lab);
@@ -1377,6 +1469,8 @@ static BOOL LDDGenericViewLooksLikeKey(UIView *v, UIView *root) {
     if (r.size.width < 18.0 || r.size.height < 22.0) return NO;
     CGFloat midRel = CGRectGetMidY(r) / MAX(1.0, root.bounds.size.height);
     if (midRel < 0.34) return NO;   // 候选条 / 顶部工具栏区域
+    // 一行/整块容器：子视图很多，继续往下找真正的按键
+    if (v.subviews.count > 4) return NO;
     NSString *low = (NSStringFromClass([v class]) ?: @"").lowercaseString;
     if ([low rangeOfString:@"candidate"].location != NSNotFound ||
         [low rangeOfString:@"prediction"].location != NSNotFound ||
@@ -1391,7 +1485,10 @@ static BOOL LDDGenericViewLooksLikeKey(UIView *v, UIView *root) {
     BOOL control = [v isKindOfClass:[UIControl class]];
     BOOL hasBg = v.backgroundColor && CGColorGetAlpha(v.backgroundColor.CGColor) > 0.02;
     BOOL hasImg = v.layer.contents != NULL;
-    if (!(clsKey || (control && (hasBg || hasImg)) || (hasBg && v.subviews.count <= 2))) return NO;
+    // 1.0.74：微信输入法的按键多是自绘 UIButton/UIControl，自己不一定有
+    // backgroundColor 或 contents（背景在子视图里），只按 UIControl 判定。
+    if (!(clsKey || control || (hasBg && v.subviews.count <= 2) ||
+          (hasImg && v.subviews.count <= 2))) return NO;
     return YES;
 }
 
@@ -1405,42 +1502,57 @@ static void LDDCollectGenericKeys(UIView *v, UIView *root, NSMutableArray<UIView
     for (UIView *sub in v.subviews) LDDCollectGenericKeys(sub, root, out, depth + 1, guard);
 }
 
+static void LDDApplyGenericCornerRecursive(UIView *v, CGFloat r, NSInteger depth) {
+    if (!v || depth > 2) return;
+    LDDGenericSaveOrig(v);
+    [LDDGenericStyledViews() addObject:v];
+    v.layer.cornerRadius = r;
+    v.layer.masksToBounds = YES;
+    if (depth < 2) {
+        for (UIView *sub in v.subviews) LDDApplyGenericCornerRecursive(sub, r, depth + 1);
+    }
+}
+
 static void LDDApplyGenericStyleToView(UIView *v, LDDThemeManager *m, NSUInteger sig) {
     if (!v) return;
     NSNumber *tok = objc_getAssociatedObject(v, &kLDDGenericTokenKey);
-    if (tok && tok.unsignedIntegerValue == sig &&
-        objc_getAssociatedObject(v, &kLDDGenericOrigKey)) return;
+    NSDictionary *d = objc_getAssociatedObject(v, &kLDDGenericOrigKey);
+    CGFloat maxR = MIN(v.bounds.size.width, v.bounds.size.height) / 2.0;
+    CGFloat wantR = m.keyRadiusEnabled ? MIN(MAX(0.0, m.keyRadius), maxR) : (d ? [d[@"cr"] doubleValue] : v.layer.cornerRadius);
+    CGFloat wantBW = m.keyBorderEnabled ? MAX(0.0, MIN(6.0, m.keyBorderWidth)) : (d ? [d[@"bw"] doubleValue] : 0.0);
+    UIColor *wantBC = m.keyBorderEnabled ? (LDDColorFromHexString(m.keyBorderColorHex) ?: [UIColor blackColor])
+                                         : (d ? d[@"bc"] : [UIColor clearColor]);
+    if (tok && tok.unsignedIntegerValue == sig && d) {
+        // 已经按同一份配置处理过，再核对一次当前 layer 值：
+        // 微信输入法会在按下/抬起时重置按键样式，只靠 token 会以为不用重涂。
+        UIColor *curBC = v.layer.borderColor ? [UIColor colorWithCGColor:v.layer.borderColor] : nil;
+        BOOL matches = fabs(v.layer.cornerRadius - wantR) < 0.02 &&
+                       fabs(v.layer.borderWidth - wantBW) < 0.02 &&
+                       (m.keyRadiusEnabled ? v.layer.masksToBounds : (v.layer.masksToBounds == [d[@"mb"] boolValue])) &&
+                       curBC && wantBC && CGColorEqualToColor(curBC.CGColor, wantBC.CGColor);
+        if (matches) return;
+    }
     LDDGenericSaveOrig(v);
     [LDDGenericStyledViews() addObject:v];
     for (UIView *sub in v.subviews) {
         if (objc_getAssociatedObject(sub, &kLDDGenericOrigKey)) LDDGenericRestoreView(sub);
     }
-    NSDictionary *d = objc_getAssociatedObject(v, &kLDDGenericOrigKey);
+    d = objc_getAssociatedObject(v, &kLDDGenericOrigKey);
     v.layer.cornerRadius = [d[@"cr"] doubleValue];
     v.layer.masksToBounds = [d[@"mb"] boolValue];
     v.layer.borderWidth = [d[@"bw"] doubleValue];
     UIColor *obc = d[@"bc"];
     v.layer.borderColor = obc ? obc.CGColor : [UIColor clearColor].CGColor;
 
-    CGFloat maxR = MIN(v.bounds.size.width, v.bounds.size.height) / 2.0;
-    CGFloat r = 0.0;
     if (m.keyRadiusEnabled) {
-        r = MIN(MAX(0.0, m.keyRadius), maxR);
-        v.layer.cornerRadius = r;
+        v.layer.cornerRadius = wantR;
         v.layer.masksToBounds = YES;
-        for (UIView *sub in v.subviews) {
-            if ([sub isKindOfClass:[UIImageView class]] || sub.backgroundColor) {
-                LDDGenericSaveOrig(sub);
-                [LDDGenericStyledViews() addObject:sub];
-                sub.layer.cornerRadius = r;
-                sub.layer.masksToBounds = YES;
-            }
-        }
+        // 按键里的背景图/色块/文字容器都一起收圆角，否则子视图直角会盖住外层圆角
+        for (UIView *sub in v.subviews) LDDApplyGenericCornerRecursive(sub, wantR, 1);
     }
     if (m.keyBorderEnabled) {
-        UIColor *bc = LDDColorFromHexString(m.keyBorderColorHex) ?: [UIColor blackColor];
-        v.layer.borderWidth = MAX(0.0, MIN(6.0, m.keyBorderWidth));
-        v.layer.borderColor = bc.CGColor;
+        v.layer.borderWidth = wantBW;
+        v.layer.borderColor = wantBC.CGColor;
     } else {
         v.layer.borderWidth = 0.0;
     }
@@ -1470,7 +1582,24 @@ static void LDDApplyGenericKeyStylesNow(UIView *root) {
     NSMutableArray<UIView *> *keys = [NSMutableArray array];
     NSInteger guard = 0;
     LDDCollectGenericKeys(root, root, keys, 0, &guard);
-    if (keys.count == 0) return;
+    if (keys.count == 0) {
+        static NSInteger zeroLogs = 0;
+        if (zeroLogs < 3) {
+            zeroLogs++;
+            LDDDiagLog(@"[generic] root=%@ bounds=%.0fx%.0f no keys found (subviews=%lu)",
+                       NSStringFromClass([root class]), root.bounds.size.width, root.bounds.size.height,
+                       (unsigned long)root.subviews.count);
+        }
+        return;
+    }
+    static NSInteger lastLoggedKeys = -1;
+    if ((NSInteger)keys.count != lastLoggedKeys) {
+        lastLoggedKeys = (NSInteger)keys.count;
+        LDDDiagLog(@"[generic] root=%@ bounds=%.0fx%.0f keys=%lu radius=%d(%.1f) border=%d(%.1f)",
+                   NSStringFromClass([root class]), root.bounds.size.width, root.bounds.size.height,
+                   (unsigned long)keys.count, m.keyRadiusEnabled, m.keyRadius,
+                   m.keyBorderEnabled, m.keyBorderWidth);
+    }
     NSUInteger base = 1469598103934665603ULL;
 #define LDD_GMIX(v) do { base ^= (NSUInteger)(v); base *= 1099511628211ULL; } while (0)
     LDD_GMIX(m.keyRadiusEnabled); LDD_GMIX((long)llround(m.keyRadius * 100.0));
@@ -1495,17 +1624,38 @@ static void LDDApplyGenericKeyStyleCoalesced(UIView *root) {
         return;
     }
     static BOOL scheduled = NO;
-    static UIView *pendingRoot = nil;
-    pendingRoot = root;
+    static NSMutableSet *pendingRoots = nil;
+    if (!pendingRoots) pendingRoots = [NSMutableSet set];
+    [pendingRoots addObject:root];
     if (scheduled) return;
     scheduled = YES;
-    dispatch_async(dispatch_get_main_queue(), ^{
+    // 稍微延迟合并：键盘构建时 didAddSubview 会连续触发几十次，立即派发会把
+    // 整棵树扫几十遍；延迟 0.15s 后只扫最后稳定下来的根视图。
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
         scheduled = NO;
-        UIView *r = pendingRoot;
-        pendingRoot = nil;
-        if (!r) return;
-        @autoreleasepool { LDDApplyGenericKeyStylesNow(r); }
+        NSArray<UIView *> *roots = [pendingRoots allObjects];
+        [pendingRoots removeAllObjects];
+        for (UIView *r in roots) {
+            @autoreleasepool { LDDApplyGenericKeyStylesNow(r); }
+        }
     });
+}
+
+/// 1.0.74：第三方键盘扩展进程里定期/切换开关时刷新一次通用按键样式与候选色。
+static void LDDRefreshCustomKeyboard(void) {
+    if (!LDDProcessMayHaveCustomKeyboard()) return;
+    LDDThemeManager *m = [LDDThemeManager shared];
+    BOOL any = LDDIsEnabled() && (m.keyBorderEnabled || m.keyRadiusEnabled ||
+                                  m.keyGlowEnabled || m.keyAnimEnabled);
+    if (!any) {
+        if (LDDGenericStyledViews().allObjects.count) LDDRestoreGenericStyles();
+    } else {
+        for (id obj in [LDDCustomRootRegistry().allObjects copy]) {
+            if ([obj isKindOfClass:[UIView class]]) LDDApplyGenericKeyStyleCoalesced((UIView *)obj);
+        }
+    }
+    LDDApplyCandidateColorIfNeeded(NO);
 }
 
 /// 触摸点下找一颗通用按键（取尺寸最小的命中）
@@ -1999,6 +2149,7 @@ static BOOL gLDDLastAppliedEnabled = NO;
 
 static void LDDRefreshKeyboards(BOOL force) {
     NSArray<UIWindow *> *windows = LDDAppWindows();
+    LDDRefreshCustomKeyboard();
 
     BOOL enabled = LDDIsEnabled();
     LDDTheme *theme = LDDCurrentTheme();
@@ -5263,7 +5414,9 @@ static BOOL gLDDLoggedKeyHook = NO;
 static BOOL gLDDLoggedLayoutDump = NO;
 
 /// 1.0.73：当前进程是否可能是键盘进程 / 第三方输入法扩展。
-/// 避免通用按键扫描在普通 App 里被每个子视图插入反复触发。
+/// 1.0.74：精确匹配微信输入法键盘扩展 wxkb_plugin / com.tencent.wetype.keyboard
+/// 等；以前用 "input"/"ime" 做子串会把普通 App（如 com.apple.mobiletimer）
+/// 误判成键盘进程，每个子视图插入都触发扫描。
 static BOOL LDDProcessMayHaveCustomKeyboard(void) {
     static int cached = -1;
     if (cached < 0) {
@@ -5276,9 +5429,12 @@ static BOOL LDDProcessMayHaveCustomKeyboard(void) {
         NSString *all = [NSString stringWithFormat:@"%@|%@|%@", bid, proc, exe];
         cached = ([all rangeOfString:@"keyboard"].location != NSNotFound ||
                   [all rangeOfString:@"wetype"].location != NSNotFound ||
-                  [all rangeOfString:@"kbd"].location != NSNotFound ||
-                  [all rangeOfString:@"input"].location != NSNotFound ||
-                  [all rangeOfString:@"ime"].location != NSNotFound) ? 1 : 0;
+                  [all rangeOfString:@"wxkb"].location != NSNotFound ||
+                  [all rangeOfString:@"/kbd"].location != NSNotFound ||
+                  [all rangeOfString:@"sogou"].location != NSNotFound ||
+                  [all rangeOfString:@"inputmethod"].location != NSNotFound ||
+                  [all rangeOfString:@"iflytek"].location != NSNotFound ||
+                  [all rangeOfString:@"baidu.input"].location != NSNotFound) ? 1 : 0;
     }
     return cached == 1;
 }
@@ -5317,21 +5473,16 @@ static BOOL LDDProcessMayHaveCustomKeyboard(void) {
     } else if (subview.layer.name.length && LDDClassLooksLikeCandidate(subview.layer.name)) {
         LDDApplyCandidateColorIfNeeded(NO);
     }
-    // 第三方键盘的自定义按键可能是后加进来的：找到所在的键盘根容器刷新一次
-    LDDThemeManager *gm = [LDDThemeManager shared];
-    if (LDDProcessMayHaveCustomKeyboard() && LDDIsEnabled() &&
-        (gm.keyBorderEnabled || gm.keyRadiusEnabled || gm.keyGlowEnabled || gm.keyAnimEnabled)) {
-        UIView *p = subview.superview;
-        NSInteger d = 0;
-        while (p && d++ < 10) {
-            NSString *low = (NSStringFromClass([p class]) ?: @"").lowercaseString;
-            if ([low rangeOfString:@"inputview"].location != NSNotFound ||
-                [low rangeOfString:@"keyboard"].location != NSNotFound) {
-                if ([low rangeOfString:@"layout"].location != NSNotFound) break;
-                LDDApplyGenericKeyStyleCoalesced(p);
-                break;
+    // 1.0.74：第三方键盘扩展（微信输入法 wxkb_plugin）里没有可枚举的 UIWindow，
+    // 靠 didAddSubview 捕获键盘根容器，再驱动通用按键样式与候选字上色。
+    if (LDDProcessMayHaveCustomKeyboard() && LDDIsEnabled()) {
+        UIView *root = LDDRegisterCustomRoot(self);
+        if (root) {
+            LDDThemeManager *gm = [LDDThemeManager shared];
+            if (gm.keyBorderEnabled || gm.keyRadiusEnabled || gm.keyGlowEnabled || gm.keyAnimEnabled) {
+                LDDApplyGenericKeyStyleCoalesced(root);
             }
-            p = p.superview;
+            if (gm.candidateColorEnabled) LDDApplyCandidateColorIfNeeded(NO);
         }
     }
 }
@@ -5340,21 +5491,33 @@ static BOOL LDDProcessMayHaveCustomKeyboard(void) {
 %hook UIInputView
 - (void)layoutSubviews {
     %orig;
+    if (LDDProcessMayHaveCustomKeyboard()) LDDRegisterCustomRoot((UIView *)self);
     LDDApplyCandidateColorIfNeeded(NO);
     LDDApplyGenericKeyStyleCoalesced((UIView *)self);
 }
 - (void)didMoveToWindow {
     %orig;
+    if (LDDProcessMayHaveCustomKeyboard()) LDDRegisterCustomRoot((UIView *)self);
     LDDApplyCandidateColorIfNeeded(NO);
     LDDApplyGenericKeyStyleCoalesced((UIView *)self);
 }
 %end
 
 %hook UIInputViewController
+- (void)viewDidLoad {
+    %orig;
+    UIView *v = self.view;
+    if (v && LDDProcessMayHaveCustomKeyboard()) {
+        LDDRegisterCustomRoot(v);
+        LDDApplyGenericKeyStyleCoalesced(v);
+        LDDApplyCandidateColorIfNeeded(NO);
+    }
+}
 - (void)viewDidLayoutSubviews {
     %orig;
     UIView *v = self.view;
     if (v) {
+        if (LDDProcessMayHaveCustomKeyboard()) LDDRegisterCustomRoot(v);
         LDDApplyCandidateColorIfNeeded(NO);
         LDDApplyGenericKeyStyleCoalesced(v);
     }
@@ -5718,8 +5881,9 @@ static NSString *LDDIMPImageName(Class cls, SEL sel) {
         // 1.0.28：这里不再取 currentTheme（那会触发整轮皮肤扫描 + 图片解码）。
         // 启动阶段只读一个开关值，成本几乎为零；皮肤等键盘真出现时再加载。
         BOOL enabled = [LDDThemeManager shared].enabled;
-        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.73", enabled ? 1 : 0);
-        if (LDDProcessIsKbd() || [bundleID isEqualToString:@"com.apple.kbd"]) {
+        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.74", enabled ? 1 : 0);
+        if (LDDProcessIsKbd() || [bundleID isEqualToString:@"com.apple.kbd"] ||
+            LDDProcessMayHaveCustomKeyboard()) {
             // 键盘渲染进程：登录窗口/布局都要靠 hook 登记，进来就开始自检刷新
             LDDStartRefreshPulse();
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.9 * NSEC_PER_SEC)),
