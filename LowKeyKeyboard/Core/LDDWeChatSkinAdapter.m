@@ -100,11 +100,8 @@ static UIColor *LDDShiftColor(UIColor *color, CGFloat amt) {
 #pragma mark - INI 解析
 
 /// 解析为 { sectionName: { key: value } }，忽略 ; 注释与行尾注释
-static NSDictionary<NSString *, NSMutableDictionary<NSString *, NSString *> *> *LDDParseINI(NSString *path) {
-    NSString *text = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:NULL];
-    if (!text) text = [NSString stringWithContentsOfFile:path encoding:NSISOLatin1StringEncoding error:NULL];
-    if (!text) return nil;
-
+static NSDictionary<NSString *, NSMutableDictionary<NSString *, NSString *> *> *LDDParseINIText(NSString *text) {
+    if (text.length == 0) return nil;
     NSMutableDictionary *sections = [NSMutableDictionary dictionary];
     __block NSString *cur = nil;
     [text enumerateLinesUsingBlock:^(NSString *line, BOOL *stop) {
@@ -134,6 +131,14 @@ static NSDictionary<NSString *, NSMutableDictionary<NSString *, NSString *> *> *
         if (k.length) [(NSMutableDictionary *)sections[cur] setObject:v forKey:k];
     }];
     return sections;
+}
+
+static NSDictionary<NSString *, NSMutableDictionary<NSString *, NSString *> *> *LDDParseINI(NSString *path) {
+    if (path.length == 0) return nil;
+    NSString *text = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:NULL];
+    if (!text) text = [NSString stringWithContentsOfFile:path encoding:NSISOLatin1StringEncoding error:NULL];
+    if (!text) return nil;
+    return LDDParseINIText(text);
 }
 
 static NSArray<NSString *> *LDDSplitCSV(NSString *s) {
@@ -315,11 +320,85 @@ static NSArray<NSString *> *LDDAliasesForWeChatKey(NSString *section, NSDictiona
 
 @implementation LDDWeChatSkinAdapter
 
+/// 微信输入法「26 键」的默认布局（BASESIZE 414x224，键 35x46，间距 41/56）。
+/// 有些皮肤包只放图片、不带 t26_pinyin.ini —— 微信会用它自己的默认布局来排，
+/// 我们也得有一份同样的默认表，否则这类包会「认不出来」。
+static NSString *const kLDDDefault26INI =
+    @"[KEY_Q]\nRECT=5,5,35,46\nINPUT=q\nimg=1q,qq\nFONT=Medium,18\nTINT=#ffffff\n"
+    @"[KEY_W]\nRECT=46,5,35,46\nINPUT=w\nimg=1q,q1\nFONT=Medium,18\nTINT=#ffffff\n"
+    @"[KEY_E]\nRECT=87,5,35,46\nINPUT=e\nimg=2q,q1\nFONT=Medium,18\nTINT=#000000\n"
+    @"[KEY_R]\nRECT=128,5,35,46\nINPUT=r\nimg=2q,q1\nFONT=Medium,18\nTINT=#000000\n"
+    @"[KEY_T]\nRECT=169,5,35,46\nINPUT=t\nimg=2q,q1\nFONT=Medium,18\nTINT=#000000\n"
+    @"[KEY_Y]\nRECT=210,5,35,46\nINPUT=y\nimg=2q,q1\nFONT=Medium,18\nTINT=#000000\n"
+    @"[KEY_U]\nRECT=251,5,35,46\nINPUT=u\nimg=2q,q1\nFONT=Medium,18\nTINT=#000000\n"
+    @"[KEY_I]\nRECT=292,5,35,46\nINPUT=i\nimg=2q,q1\nFONT=Medium,18\nTINT=#000000\n"
+    @"[KEY_O]\nRECT=332,5,35,46\nINPUT=o\nimg=2q,q1\nFONT=Medium,18\nTINT=#000000\n"
+    @"[KEY_P]\nRECT=374,5,35,46\nINPUT=p\nimg=2q,q1\nFONT=Medium,18\nTINT=#000000\n"
+    @"[KEY_A]\nRECT=20,61,35,46\nINPUT=a\nimg=3q,q1\nFONT=Medium,18\nTINT=#000000\n"
+    @"[KEY_S]\nRECT=66,61,35,46\nINPUT=s\nimg=3q,q1\nFONT=Medium,18\nTINT=#000000\n"
+    @"[KEY_D]\nRECT=107,61,35,46\nINPUT=d\nimg=3q,q1\nFONT=Medium,18\nTINT=#000000\n"
+    @"[KEY_F]\nRECT=148,61,35,46\nINPUT=f\nimg=2q,q1\nFONT=Medium,18\nTINT=#000000\n"
+    @"[KEY_G]\nRECT=189,61,35,46\nINPUT=g\nimg=2q,q1\nFONT=Medium,18\nTINT=#000000\n"
+    @"[KEY_H]\nRECT=230,61,35,46\nINPUT=h\nimg=2q,q1\nFONT=Medium,18\nTINT=#000000\n"
+    @"[KEY_J]\nRECT=271,61,35,46\nINPUT=j\nimg=3q,q1\nFONT=Medium,18\nTINT=#000000\n"
+    @"[KEY_K]\nRECT=312,61,35,46\nINPUT=k\nimg=3q,q1\nFONT=Medium,18\nTINT=#000000\n"
+    @"[KEY_L]\nRECT=353,61,35,46\nINPUT=l\nimg=3q,q1\nFONT=Medium,18\nTINT=#000000\n"
+    @"[KEY_Z]\nRECT=66,117,35,46\nINPUT=z\nimg=3q,q1\nFONT=Medium,18\nTINT=#000000\n"
+    @"[KEY_X]\nRECT=107,117,35,46\nINPUT=x\nimg=3q,q1\nFONT=Medium,18\nTINT=#000000\n"
+    @"[KEY_C]\nRECT=148,117,35,46\nINPUT=c\nimg=3q,q1\nFONT=Medium,18\nTINT=#000000\n"
+    @"[KEY_V]\nRECT=189,117,35,46\nINPUT=v\nimg=3q,q1\nFONT=Medium,18\nTINT=#000000\n"
+    @"[KEY_B]\nRECT=230,117,35,46\nINPUT=b\nimg=3q,q1\nFONT=Medium,18\nTINT=#000000\n"
+    @"[KEY_N]\nRECT=271,117,35,46\nINPUT=n\nimg=3q,qq\nFONT=Medium,18\nTINT=#000000\n"
+    @"[KEY_M]\nRECT=312,117,35,46\nINPUT=m\nimg=1q,qq\nFONT=Medium,18\nTINT=#ffffff\n"
+    @"[KEY_SHIFT]\nRECT=5,117,46,46\nFUNC=shift\nimg=26大小,大小写\nFONT=Medium,18\n"
+    @"[KEY_123]\nRECT=5,173,46,46\nFUNC=123\nimg=26数,1123\nFONT=0.01\n"
+    @"[KEY_EMOTION]\nRECT=57,173,46,46\nFUNC=emoji\n"
+    @"[KEY_SWITCH]\nRECT=109,173,46,46\nFUNC=🌐\n"
+    @"[KEY_At]\nRECT=213,173,36,46\nINPUT=@\nFUNC=funcAt\nFONT=22\n"
+    @"[KEY_SPACE]\nRECT=255,173,20,46\nFUNC=space\nimg=26空,2空格\n"
+    @"[KEY_CHANGE]\nRECT=281,173,36,46\nFONT=0.01\n"
+    @"[KEY_DEL]\nRECT=363,117,46,46\nFUNC=delete\nimg=26删,1删除\nFONT=Medium,18\n"
+    @"[KEY_RETURN]\nRECT=323,173,86,46\nFUNC=return\nimg=26发,2发送\nFONT=0.01\n\n"
+    @"";
+
+/// 把字符叠在原始键帽图上：既保留原图的透明边距（那就是微信的「键缝」）、
+/// 也保留功能键自带的图标（⇧ / ⌫ / 发送那种是画在图里的）。
+/// glyph 为空时直接拷原图。
+static BOOL LDDComposeGlyphOverImage(NSString *srcPath, NSString *dstPath, NSString *glyph, UIColor *fg) {
+    UIImage *src = [UIImage imageWithContentsOfFile:srcPath];
+    if (!src) return NO;
+    if (glyph.length == 0) {
+        NSData *raw = [NSData dataWithContentsOfFile:srcPath];
+        return raw.length && [raw writeToFile:dstPath atomically:YES];
+    }
+    CGSize size = src.size;
+    if (size.width < 8 || size.height < 8) return NO;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:size];
+    UIImage *out = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        [src drawInRect:CGRectMake(0, 0, size.width, size.height)];
+        UIFont *font = [UIFont systemFontOfSize:size.height * 0.40 weight:UIFontWeightRegular];
+        NSDictionary *attrs = @{ NSFontAttributeName: font,
+                                 NSForegroundColorAttributeName: fg ?: [UIColor blackColor] };
+        CGSize ts = [glyph sizeWithAttributes:attrs];
+        [glyph drawAtPoint:CGPointMake((size.width - ts.width) / 2.0,
+                                       (size.height - ts.height) / 2.0)
+            withAttributes:attrs];
+    }];
+    NSData *png = UIImagePNGRepresentation(out);
+    return png.length && [png writeToFile:dstPath atomically:YES];
+}
+
 + (BOOL)isWeChatSkinAtDirectory:(NSString *)directory {
     if (directory.length == 0) return NO;
     NSFileManager *fm = [NSFileManager defaultManager];
-    return [fm fileExistsAtPath:[directory stringByAppendingPathComponent:@"t26_pinyin.ini"]]
-        || [fm fileExistsAtPath:[directory stringByAppendingPathComponent:@"t9_pinyin.ini"]];
+    if ([fm fileExistsAtPath:[directory stringByAppendingPathComponent:@"t26_pinyin.ini"]]) return YES;
+    if ([fm fileExistsAtPath:[directory stringByAppendingPathComponent:@"t9_pinyin.ini"]]) return YES;
+    // 图片包：只有键帽图 + 背景.png，没有 26 键的 ini（微信自己按默认布局排）
+    NSArray *probe = @[ @"26空@3x.png", @"26空@2x.png", @"26空.png", @"26数@3x.png", @"26数.png" ];
+    for (NSString *n in probe) {
+        if ([fm fileExistsAtPath:[directory stringByAppendingPathComponent:n]]) return YES;
+    }
+    return NO;
 }
 
 /// 在一堆文件里按名字找键帽图（微信 img= 常省略 @3x 和扩展名）
@@ -424,12 +503,29 @@ static CGFloat LDDLumaOfColor(UIColor *color) {
         NSInteger idx = 0;
 
         // 先 26 键全键盘（主），再九宫格（补）。九宫格同名键不覆盖 26 键。
+        NSMutableArray<NSDictionary *> *planes = [NSMutableArray array];
         for (NSString *iniName in @[ @"t26_pinyin.ini", @"t9_pinyin.ini" ]) {
             NSString *iniPath = [directory stringByAppendingPathComponent:iniName];
             if (![fm fileExistsAtPath:iniPath]) continue;
             NSDictionary *secs = LDDParseINI(iniPath);
-            if (!secs) continue;
-            primaryPlane = [iniName isEqualToString:@"t26_pinyin.ini"];
+            if (secs) [planes addObject:@{ @"name": iniName, @"secs": secs }];
+        }
+        // 图片包（只有键帽图 + 背景，没有 26 键 ini）：微信按内置默认布局排，
+        // 我们也用同一张默认表；键帽图直接当底图用，透明边距就是键缝。
+        BOOL imageOnly = NO;
+        if (planes.count == 0) {
+            NSDictionary *secs = LDDParseINIText(kLDDDefault26INI);
+            if (secs) {
+                [planes addObject:@{ @"name": @"t26_pinyin.ini", @"secs": secs }];
+                imageOnly = YES;
+            }
+        }
+        NSInteger planeIndex = 0;
+        for (NSDictionary *plane in planes) {
+            NSString *iniName = plane[@"name"];
+            NSDictionary *secs = plane[@"secs"];
+            primaryPlane = (planeIndex == 0) && [iniName isEqualToString:@"t26_pinyin.ini"];
+            planeIndex++;
 
             for (NSString *secName in secs) {
                 if (![secName hasPrefix:@"KEY_"]) continue;      // 跳过 PANEL / VIEW_LIST
@@ -506,8 +602,16 @@ static CGFloat LDDLumaOfColor(UIColor *color) {
                 // —— 合成并保存
                 NSString *fileName = [NSString stringWithFormat:@"k%ld@3x.png", (long)idx];
                 NSString *full = [keysDir stringByAppendingPathComponent:fileName];
-                BOOL ok = LDDComposeKeyImage(full, rect.size, bg, fg,
-                                             glyph ?: @"", fontSize, corner);
+                BOOL ok = NO;
+                if (imageOnly && imgPath.length) {
+                    // 保留原图的透明边距和内置图标，只把字母叠上去；
+                    // 功能键（⇧ ⌫ 发送 空格 …）图里已经有图标，不能再画字。
+                    BOOL hasIcon = (funLow.length > 0) || [secName isEqualToString:@"KEY_CHANGE"];
+                    ok = LDDComposeGlyphOverImage(imgPath, full, hasIcon ? nil : glyph, fg);
+                }
+                if (!ok) {
+                    ok = LDDComposeKeyImage(full, rect.size, bg, fg, glyph ?: @"", fontSize, corner);
+                }
                 if (!ok) continue;
                 idx++;
 
@@ -616,6 +720,10 @@ static CGFloat LDDLumaOfColor(UIColor *color) {
         // 键帽和底板亮度太接近时（很多浅色皮肤「无键帽、只有字」的画法就是
         // 这个色），铺到系统键盘上会糊成一整块纯色，用户看到的就是「没变化」。
         // 有底图时不用管（图盖住底板），否则把底板往外推一点，让键帽立起来。
+        if (imageOnly) {
+            // 键缝已经画在图片的透明边距里，再内缩就变成双倍缝
+            insetX = 0; insetY = 0;
+        }
         if (!bgRel) {
             CGFloat capLuma = LDDLumaOfColor(mainBg);
             CGFloat baseLuma = LDDLumaOfColor(kbColor);
@@ -629,7 +737,7 @@ static CGFloat LDDLumaOfColor(UIColor *color) {
         skin[@"name"] = (name.length ? name : @"微信皮肤");
         skin[@"author"] = @"微信输入法";
         skin[@"version"] = @"1.0";
-        skin[@"adapter"] = @3;   // 算法版本：换了底板搜索/配色/留缝就 +1，触发老皮肤重建
+        skin[@"adapter"] = @4;   // 算法版本：换了底板搜索/配色/留缝就 +1，触发老皮肤重建
         skin[@"keyInset"] = @{ @"x": @(insetX), @"y": @(insetY) };
         skin[@"appearance"] = LDDColorIsDark(kbColor) ? @"dark" : @"light";
         skin[@"key"] = @{ @"background": LDDHexFromColor(mainBg) ?: @"#F2F2F2",
@@ -654,10 +762,10 @@ static CGFloat LDDLumaOfColor(UIColor *color) {
         if (bgRel) kb[@"backgroundImage"] = bgRel;
         skin[@"keyboard"] = kb;
 
-        NSLog(@"[wechat] adapted skin: %ld keys, bg=%@(%@) main=%@ special=%@ return=%@ inset=%.3f/%.3f",
+        NSLog(@"[wechat] adapted skin: %ld keys, bg=%@(%@) main=%@ special=%@ return=%@ inset=%.3f/%.3f imageOnly=%d",
               (long)keysMap.count, bgRel ?: @"none", bgSourcePath.lastPathComponent ?: @"-",
               LDDHexFromColor(mainBg), LDDHexFromColor(specialKeyBg), LDDHexFromColor(returnKeyBg),
-              insetX, insetY);
+              insetX, insetY, imageOnly ? 1 : 0);
         return skin;
     } @catch (NSException *e) {
         NSLog(@"[wechat] adapt failed: %@", e.reason);
