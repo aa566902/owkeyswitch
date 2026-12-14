@@ -18,6 +18,7 @@
 #import <objc/message.h>
 #import <unistd.h>
 #import <mach-o/dyld.h>
+#import <dlfcn.h>
 #import "Core/LDDThemeManager.h"
 #import "Core/LDDTheme.h"
 
@@ -67,6 +68,7 @@ static BOOL gLDDDidDumpHierarchy = NO;
 static NSArray<NSDictionary *> *LDDKeyplaneKeyRects(UIView *layout);
 static NSString *LDDKeyplaneName(UIView *layout);
 static NSArray<UIView *> *LDDVisibleKeyboardLayouts(void);
+static void LDDCollectLayoutsInView(UIView *view, NSMutableOrderedSet<UIView *> *out);
 static BOOL LDDIsLetterPlane(NSString *plane);
 static NSArray<NSDictionary *> *LDDDefaultGridGeometry(UIView *layout);
 static NSArray<NSDictionary *> *LDDComplete26GridGeometry(UIView *layout,
@@ -181,6 +183,18 @@ static NSHashTable *LDDLayoutRegistry(void) {
     return table;
 }
 
+// 1.0.68：窗口注册表。有些进程（尤其是 kbd）里 UIApplication.windows、
+// connectedScenes、_allWindowsIncludingInternalWindows 都拿不到窗口，
+// 只能靠 hook UIWindow 的初始化/显示时机自己登记。
+static NSHashTable *LDDWindowRegistry(void) {
+    static NSHashTable *table;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        table = [NSHashTable weakObjectsHashTable];
+    });
+    return table;
+}
+
 /// 安全获取窗口列表。1.0.67：
 /// - App 进程：合并 UIApplication.windows + connectedScenes 的 windows；
 /// - 再无条件合并 UIWindow 私有枚举（含内部窗口）。iOS 16 的候选栏 / 键盘
@@ -232,6 +246,12 @@ static NSArray<UIWindow *> *LDDAppWindows(void) {
                 for (id w in all) addWin(w);
             }
         }
+    } @catch (__unused NSException *e) {}
+
+    // 1.0.68：最后合并 hook UIWindow 时登记过的实例。kbd 这类守护进程
+    // 上面的系统接口全都拿不到窗口，这一条是唯一可靠的来源。
+    @try {
+        for (id w in LDDWindowRegistry().allObjects) addWin(w);
     } @catch (__unused NSException *e) {}
     return result;
 }
@@ -874,7 +894,7 @@ static void LDDApplyCandidateTextColor(UIView *layout, NSArray<UIColor *> *color
     gLDDCandLabels = 0;
     NSMutableOrderedSet<NSString *> *hitClasses = [NSMutableOrderedSet orderedSet];
     for (UIWindow *win in LDDAppWindows()) {
-        if (!win || win.hidden) continue;
+        if (!win) continue;
         windowsScanned++;
         NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:win];
         while (queue.count && guard++ < 8000) {
@@ -1030,9 +1050,19 @@ static void LDDApplyKeyImageOverlay(id object, LDDTheme *theme) {
                                   theme.keyboardBackgroundImage != nil || theme.keyboardBackground != nil);
     UIView *overlay = objc_getAssociatedObject(layout, &kLDDKeyOverlayKey);
 
-    // 候选字颜色 / 按键动效手势与皮肤无关：就算选的是「原生」也要生效
-    LDDInstallKeyAnimGesture(layout);
-    LDDApplyCandidateColorIfNeeded(NO);
+    // 候选字颜色 / 按键动效手势与皮肤无关：就算选的是「原生」也要生效。
+    // 1.0.68：各自包一层 @try —— 以前任意一步抛异常都会被外层 hook 的
+    // @catch 静默吞掉，整段绘制直接中断，日志里一条 [global] 都没有。
+    @try {
+        LDDInstallKeyAnimGesture(layout);
+    } @catch (NSException *e) {
+        LDDDiagLog(@"[error] install key anim gesture failed: %@", e);
+    }
+    @try {
+        LDDApplyCandidateColorIfNeeded(NO);
+    } @catch (NSException *e) {
+        LDDDiagLog(@"[error] candidate color pass failed: %@", e);
+    }
 
     if (!hasSkin && !globalVisual) {
         if (overlay) overlay.hidden = YES;
@@ -1437,15 +1467,28 @@ static void LDDRefreshKeyboards(BOOL force) {
         for (UIView *layout in [LDDLayoutRegistry() allObjects]) {
             LDDRestoreKeyboardBackground(layout);
         }
-        // 还原完再只上全局微调（透明键格 + 边框/圆角/光效/动效 + 候选字颜色）
+        // 1.0.68：还原完立刻把全局微调贴回「刚才同一批窗口里找到的布局」。
+        // 1.0.67 这里重新走 LDDVisibleKeyboardLayouts()，它要求窗口可见且
+        // 布局尺寸 >=200x100，键盘刚弹出/过渡中/挂在特殊窗口时全部被过滤掉，
+        // 于是刚画好的 overlay 又被 LDDRestoreKeyboardBackground 隐藏、再也
+        // 没被显示出来 —— 表现就是「原生皮肤打开神秘功能完全没反应」。
+        NSMutableOrderedSet<UIView *> *layouts = [NSMutableOrderedSet orderedSet];
+        for (UIWindow *window in windows) {
+            LDDCollectLayoutsInView(window, layouts);
+        }
+        for (id obj in [LDDLayoutRegistry() allObjects]) {
+            if ([obj isKindOfClass:[UIView class]]) [layouts addObject:obj];
+        }
         for (UIView *layout in LDDVisibleKeyboardLayouts()) {
+            [layouts addObject:layout];
+        }
+        for (UIView *layout in layouts) {
+            LDDRegisterLayout(layout);
             LDDApplyKeyImageOverlay(layout, nil);
         }
-        for (UIView *layout in [LDDLayoutRegistry() allObjects]) {
-            if ([layout isKindOfClass:[UIView class]] && ((UIView *)layout).window) {
-                LDDApplyKeyImageOverlay(layout, nil);
-            }
-        }
+        LDDDiagLog(@"[global] systemDefault pass: windows=%lu layouts=%lu registry=%lu",
+                   (unsigned long)windows.count, (unsigned long)layouts.count,
+                   (unsigned long)[LDDLayoutRegistry() allObjects].count);
         LDDApplyCandidateColorIfNeeded(YES);
         return;
     }
@@ -1481,6 +1524,49 @@ static void LDDRefreshKeyboards(BOOL force) {
 
     LDDDiagLog(@"[refresh] keycaps matched=%ld (registry=%lu)",
                (long)totalKeys, (unsigned long)LDDKeyViewRegistry().allObjects.count);
+}
+
+/// 1.0.68：当前进程是不是键盘渲染进程 kbd。
+static BOOL LDDProcessIsKbd(void) {
+    static int cached = -1;
+    if (cached < 0) {
+        char p[1024] = {0};
+        uint32_t sz = sizeof(p);
+        _NSGetExecutablePath(p, &sz);
+        cached = (strstr(p, "/TextInput/kbd") != NULL || strstr(p, "/kbd") != NULL) ? 1 : 0;
+    }
+    return cached == 1;
+}
+
+/// 1.0.68：启动后主动刷新几次。
+/// 改开关时 kbd 往往还没启动（kbd 是弹出键盘时才拉起的），等它起来以后
+/// 不会再有偏好广播，以前只能靠 layoutSubviews hook 碰运气。这里在 kbd
+/// 里加一个 2 秒周期的自检，同时所有键盘进程在启动后 0.35~3.2 秒各补刷一次。
+static void LDDStartRefreshPulse(void) {
+    static BOOL started = NO;
+    if (started) return;
+    started = YES;
+    static const double delays[] = { 0.35, 0.9, 1.8, 3.2 };
+    for (size_t i = 0; i < sizeof(delays) / sizeof(delays[0]); i++) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delays[i] * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            if (LDDIsEnabled()) LDDRefreshKeyboards(YES);
+        });
+    }
+    if (LDDProcessIsKbd()) {
+        static dispatch_source_t timer;
+        if (!timer) {
+            timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+            dispatch_source_set_timer(timer,
+                                      dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)),
+                                      (uint64_t)(2.0 * NSEC_PER_SEC), (uint64_t)(0.3 * NSEC_PER_SEC));
+            dispatch_source_set_event_handler(timer, ^{
+                if (!LDDIsEnabled()) return;
+                LDDRefreshKeyboards(NO);
+            });
+            dispatch_resume(timer);
+        }
+    }
 }
 
 #pragma mark - 逐键抓取系统键盘
@@ -1648,7 +1734,16 @@ static UIView *LDDKeyboardChromeView(UIView *layout) {
 }
 
 static NSArray<UIView *> *LDDVisibleKeyboardLayouts(void) {
-    NSMutableArray<UIView *> *result = [NSMutableArray array];
+    NSMutableOrderedSet<UIView *> *result = [NSMutableOrderedSet orderedSet];
+    // 1.0.68：先收 hook 时登记过的布局视图。它们一定是真正的键盘布局，
+    // 不再依赖「必须挂在 UIApplication 能枚举到的可见窗口里」这个前提。
+    for (id obj in [LDDLayoutRegistry() allObjects]) {
+        if (![obj isKindOfClass:[UIView class]]) continue;
+        UIView *v = (UIView *)obj;
+        if (v.hidden || v.alpha <= 0.02) continue;
+        CGSize s = v.bounds.size;
+        if (s.width >= 120.0 && s.height >= 60.0) [result addObject:v];
+    }
     for (UIWindow *window in LDDAppWindows()) {
         if (!window || window.hidden || window.alpha < 0.05) continue;
         NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:window];
@@ -1660,7 +1755,7 @@ static NSArray<UIView *> *LDDVisibleKeyboardLayouts(void) {
             NSString *cls = NSStringFromClass([v class]);
             if ([cls rangeOfString:@"KeyboardLayout" options:NSCaseInsensitiveSearch].location != NSNotFound) {
                 CGSize s = v.bounds.size;
-                if (s.width >= 200.0 && s.height >= 100.0) {
+                if (s.width >= 120.0 && s.height >= 60.0) {
                     [result addObject:v];
                     continue;
                 }
@@ -1668,7 +1763,21 @@ static NSArray<UIView *> *LDDVisibleKeyboardLayouts(void) {
             [stack addObjectsFromArray:v.subviews];
         }
     }
-    return result;
+    return result.array;
+}
+
+/// 1.0.68：收集子树里所有名字带 KeyboardLayout 的视图，不要求可见、不要求
+/// 挂在窗口上。全局微调是叠在原生键盘上的透明层，哪怕键盘窗口处于过渡态
+/// （hidden/alpha=0）也应该先把层画好，等窗口显出来就是对的。
+static void LDDCollectLayoutsInView(UIView *view, NSMutableOrderedSet<UIView *> *out) {
+    if (!view || !out) return;
+    NSString *cls = NSStringFromClass([view class]);
+    if ([cls rangeOfString:@"KeyboardLayout" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+        [out addObject:view];
+    }
+    for (UIView *sub in view.subviews) {
+        LDDCollectLayoutsInView(sub, out);
+    }
 }
 
 /// 眼前最上层的那块键盘布局；没有就返回 nil。
@@ -4461,6 +4570,26 @@ static void LDDCaptureEnableChanged(CFNotificationCenterRef center, void *observ
 static BOOL gLDDLoggedKeyHook = NO;
 static BOOL gLDDLoggedLayoutDump = NO;
 
+/// 1.0.68：窗口实例登记。kbd 进程里 UIApplication.windows 是 0，
+// 靠这里兜住所有 UIWindow，刷新时才能从窗口树里扫到键盘布局/候选栏。
+%hook UIWindow
+- (instancetype)initWithFrame:(CGRect)frame {
+    id w = %orig;
+    if (w) [LDDWindowRegistry() addObject:w];
+    return w;
+}
+- (instancetype)initWithCoder:(NSCoder *)coder {
+    id w = %orig;
+    if (w) [LDDWindowRegistry() addObject:w];
+    return w;
+}
+- (void)makeKeyAndVisible {
+    %orig;
+    [LDDWindowRegistry() addObject:self];
+    dispatch_async(dispatch_get_main_queue(), ^{ LDDRefreshKeyboardsCoalesced(); });
+}
+%end
+
 // 键帽容器：比逐个 UIKBKeyView 更可靠。iOS 16 的键帽可能由子类实现
 // layoutSubviews，基类 hook 不一定被调用；从 keyplane 往下整棵子树刷一遍，
 // 类名识别用启发式，能覆盖不同版本的真实类名差异。
@@ -4536,6 +4665,15 @@ static BOOL gLDDLoggedLayoutDump = NO;
 - (void)layoutSubviews {
     %orig;
     LDDRegisterLayout((UIView *)self);
+    {
+        static BOOL logged = NO;
+        if (!logged) {
+            logged = YES;
+            LDDDiagLog(@"[hook] LayoutStar layoutSubviews first: bounds=%.0fx%.0f window=%d enabled=%d",
+                       ((UIView *)self).bounds.size.width, ((UIView *)self).bounds.size.height,
+                       ((UIView *)self).window ? 1 : 0, LDDIsEnabled());
+        }
+    }
     LDDCaptureKick(@"layout");
     LDDAutoCaptureKick((UIView *)self, @"layout");
     if (!gLDDLoggedLayoutDump) {
@@ -4554,7 +4692,9 @@ static BOOL gLDDLoggedLayoutDump = NO;
         LDDTheme *t = LDDCurrentTheme();
         LDDApplyKeyboardBackground(self, t);
         LDDApplyKeyImageOverlay(self, t);
-    } @catch (__unused NSException *e) {}
+    } @catch (NSException *e) {
+        LDDDiagLog(@"[error] LayoutStar layoutSubviews: %@", e);
+    }
 }
 
 %end
@@ -4564,6 +4704,16 @@ static BOOL gLDDLoggedLayoutDump = NO;
 - (void)layoutSubviews {
     %orig;
     LDDRegisterLayout((UIView *)self);
+    {
+        static BOOL logged = NO;
+        if (!logged) {
+            logged = YES;
+            LDDDiagLog(@"[hook] UIKeyboardLayout layoutSubviews first: class=%@ bounds=%.0fx%.0f window=%d",
+                       NSStringFromClass([(UIView *)self class]),
+                       ((UIView *)self).bounds.size.width, ((UIView *)self).bounds.size.height,
+                       ((UIView *)self).window ? 1 : 0);
+        }
+    }
     LDDCaptureKick(@"baselayout");
     LDDAutoCaptureKick((UIView *)self, @"baselayout");
     @try {
@@ -4571,7 +4721,9 @@ static BOOL gLDDLoggedLayoutDump = NO;
         LDDTheme *t = LDDCurrentTheme();
         LDDApplyKeyboardBackground(self, t);
         LDDApplyKeyImageOverlay(self, t);
-    } @catch (__unused NSException *e) {}
+    } @catch (NSException *e) {
+        LDDDiagLog(@"[error] UIKeyboardLayout layoutSubviews: %@", e);
+    }
 }
 
 %end
@@ -4649,14 +4801,17 @@ static BOOL gLDDLoggedLayoutDump = NO;
             // 现在如实报告本进程能看到的窗口/布局数量，再结合 [global] applied 判断。
             NSArray<UIWindow *> *diagWins = LDDAppWindows();
             NSArray<UIView *> *diagLayouts = LDDVisibleKeyboardLayouts();
-            LDDDiagLog(@"[diag] proc=%@ windows=%lu visibleLayouts=%lu hasLayoutStar=%d hasKeyView=%d",
+            LDDDiagLog(@"[diag] proc=%@ windows=%lu visibleLayouts=%lu layoutReg=%lu winReg=%lu hasLayoutStar=%d hasKeyView=%d",
                        [NSProcessInfo processInfo].processName ?: @"?",
                        (unsigned long)diagWins.count, (unsigned long)diagLayouts.count,
+                       (unsigned long)LDDLayoutRegistry().allObjects.count,
+                       (unsigned long)LDDWindowRegistry().allObjects.count,
                        NSClassFromString(@"UIKeyboardLayoutStar") != Nil ? 1 : 0,
                        NSClassFromString(@"UIKBKeyView") != Nil ? 1 : 0);
         } @catch (__unused NSException *e) {}
 
         LDDRefreshKeyboards(YES);
+        LDDStartRefreshPulse();
         // 只 dump 一次 App 侧键盘视图层级，确认真实类名
         if (!gLDDDidDumpHierarchy) {
             gLDDDidDumpHierarchy = YES;
@@ -4684,6 +4839,18 @@ static BOOL gLDDLoggedLayoutDump = NO;
 %end
 
 #pragma mark - 初始化
+
+static NSString *LDDIMPImageName(Class cls, SEL sel) {
+    if (!cls) return @"noclass";
+    Method m = class_getInstanceMethod(cls, sel);
+    if (!m) return @"nomethod";
+    IMP imp = method_getImplementation(m);
+    Dl_info info;
+    if (dladdr((void *)imp, &info) && info.dli_fname) {
+        return [[NSString stringWithUTF8String:info.dli_fname] lastPathComponent];
+    }
+    return @"?";
+}
 
 %ctor {
     // 安全阀：绝不进入 SpringBoard。
@@ -4749,7 +4916,25 @@ static BOOL gLDDLoggedLayoutDump = NO;
         // 1.0.28：这里不再取 currentTheme（那会触发整轮皮肤扫描 + 图片解码）。
         // 启动阶段只读一个开关值，成本几乎为零；皮肤等键盘真出现时再加载。
         BOOL enabled = [LDDThemeManager shared].enabled;
-        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.67", enabled ? 1 : 0);
+        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.68", enabled ? 1 : 0);
+        if (LDDProcessIsKbd() || [bundleID isEqualToString:@"com.apple.kbd"]) {
+            // 键盘渲染进程：登录窗口/布局都要靠 hook 登记，进来就开始自检刷新
+            LDDStartRefreshPulse();
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.9 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                NSArray<UIWindow *> *ws = LDDAppWindows();
+                NSArray<UIView *> *ls = LDDVisibleKeyboardLayouts();
+                LDDDiagLog(@"[diag] kbd probe: windows=%lu visibleLayouts=%lu layoutReg=%lu winReg=%lu",
+                           (unsigned long)ws.count, (unsigned long)ls.count,
+                           (unsigned long)LDDLayoutRegistry().allObjects.count,
+                           (unsigned long)LDDWindowRegistry().allObjects.count);
+                for (UIWindow *w in ws) {
+                    LDDDiagLog(@"[diag] kbd window %@ bounds=%.0fx%.0f hidden=%d subviews=%lu",
+                               NSStringFromClass([w class]), w.bounds.size.width, w.bounds.size.height,
+                               w.hidden ? 1 : 0, (unsigned long)w.subviews.count);
+                }
+            });
+        }
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
                                         NULL, LDDPreferencesChanged,
                                         (__bridge CFStringRef)LDDThemeDidChangeNotification,
@@ -4771,5 +4956,13 @@ static BOOL gLDDLoggedLayoutDump = NO;
                                         (__bridge CFStringRef)LDDCaptureEnabledDidChangeNotification,
                                         NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
 
+        // 1.0.68：确认各键盘类的 layoutSubviews 到底 hook 上了没有
+        // （nil 类会让 MSHookMessageEx 静默失败，这是「一行日志都没有」的嫌疑之一）
+        LDDDiagLog(@"[hookcheck] LayoutStar=%@ KeyView=%@ Keyplane=%@ Layout=%@ InputWin=%@",
+                   LDDIMPImageName(objc_getClass("UIKeyboardLayoutStar"), @selector(layoutSubviews)),
+                   LDDIMPImageName(objc_getClass("UIKBKeyView"), @selector(layoutSubviews)),
+                   LDDIMPImageName(objc_getClass("UIKBKeyplaneView"), @selector(layoutSubviews)),
+                   LDDIMPImageName(objc_getClass("UIKeyboardLayout"), @selector(layoutSubviews)),
+                   LDDIMPImageName(objc_getClass("UIInputWindowController"), @selector(viewDidAppear:)));
     }
 }
