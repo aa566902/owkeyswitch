@@ -1460,6 +1460,9 @@ static NSArray<NSString *> *LDDEmojiPackCharacters(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         CTFontRef font = LDDEmojiPackProbeFont();
+        CFStringRef psName = font ? CTFontCopyPostScriptName(font) : NULL;
+        LDDDiagLog(@"[emoji] font=%@", psName ? (__bridge NSString *)psName : @"(nil)");
+        if (psName) CFRelease(psName);
         if (!LDDEmojiPackIsEmojiFont(font)) { chars = @[]; return; }
         CFCharacterSetRef set = CTFontCopyCharacterSet(font);
         if (!set) { chars = @[]; return; }
@@ -1612,59 +1615,86 @@ static NSDictionary *LDDJSONDictionaryAtPath(NSString *path) {
 - (void)generateEmojiPackWithProgress:(void (^)(CGFloat, NSInteger, NSInteger))progress
                            completion:(void (^)(NSString *, NSInteger, NSString *))completion {
     if (!completion) return;
+    // 全程留日志：这条链路以前只在面板里点得到，出错时界面上只有一句「失败」，
+    // 没有日志就无法判断是字体没找到、渲染空白，还是写盘失败。
+    LDDDiagLog(@"[emoji] generate start");
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        NSArray<NSString *> *chars = LDDEmojiPackCharacters();
-        if (chars.count == 0) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                completion(nil, 0, @"这台设备上没找到系统表情字体（Apple Color Emoji），无法生成表情包");
-            });
-            return;
-        }
-        NSInteger total = (NSInteger)chars.count;
-        NSMutableArray<NSDictionary *> *items = [NSMutableArray arrayWithCapacity:(NSUInteger)total];
-        BOOL checkedFirst = NO;
-        for (NSInteger i = 0; i < total; i++) {
-            @autoreleasepool {
-                NSString *e = chars[(NSUInteger)i];
-                UIImage *img = LDDEmojiPackRender(e, 42.0, 3.0);
-                if (img && !checkedFirst) {
-                    checkedFirst = YES;
-                    if (!LDDEmojiPackImageHasInk(img)) {
-                        dispatch_async(dispatch_get_main_queue(), ^{
-                            completion(nil, 0, @"系统表情渲染出来是空白：这台 iOS 的 emoji 字体没能被绘制，请把日志发给我");
-                        });
-                        return;
+        @try {
+            NSArray<NSString *> *chars = LDDEmojiPackCharacters();
+            LDDDiagLog(@"[emoji] chars=%ld", (long)chars.count);
+            if (chars.count == 0) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    completion(nil, 0, @"这台设备上没找到系统表情字体（Apple Color Emoji），无法生成表情包");
+                });
+                return;
+            }
+            NSInteger total = (NSInteger)chars.count;
+            NSMutableArray<NSDictionary *> *items = [NSMutableArray arrayWithCapacity:(NSUInteger)total];
+            BOOL checkedFirst = NO;
+            for (NSInteger i = 0; i < total; i++) {
+                @autoreleasepool {
+                    NSString *e = chars[(NSUInteger)i];
+                    UIImage *img = LDDEmojiPackRender(e, 42.0, 3.0);
+                    if (img && !checkedFirst) {
+                        checkedFirst = YES;
+                        if (!LDDEmojiPackImageHasInk(img)) {
+                            LDDDiagLog(@"[emoji] first image is blank");
+                            dispatch_async(dispatch_get_main_queue(), ^{
+                                completion(nil, 0, @"系统表情渲染出来是空白：这台 iOS 的 emoji 字体没能被绘制，请把日志发给我");
+                            });
+                            return;
+                        }
+                    }
+                    // 立刻编码：1400 张 126x126 的 UIImage 常驻约 90MB，
+                    // 在 Preferences 里很容易被 jetsam 干掉（表现为设置自己关掉、
+                    // 什么都不留下）。PNG 数据一张 20KB 上下，体积差一个数量级。
+                    NSData *png = img ? UIImagePNGRepresentation(img) : nil;
+                    if (png.length) {
+                        [items addObject:@{
+                            @"png": png,
+                            @"name": e,
+                            @"label": e,
+                            @"file": LDDEmojiPackFileName(e),
+                            // 尺寸就是图的实际尺寸（42pt），方便换图时对齐
+                            @"rect": [NSValue valueWithCGRect:CGRectMake(0, 0, 42, 42)],
+                        }];
                     }
                 }
-                if (img) {
-                    [items addObject:@{
-                        @"image": img,
-                        @"name": e,
-                        @"label": e,
-                        @"file": LDDEmojiPackFileName(e),
-                        // 尺寸就是图的实际尺寸（42pt），方便换图时对齐
-                        @"rect": [NSValue valueWithCGRect:CGRectMake(0, 0, 42, 42)],
-                    }];
+                if (i % 200 == 0) {
+                    LDDDiagLog(@"[emoji] render %ld/%ld", (long)(i + 1), (long)total);
+                }
+                // 每 24 颗回一次主线程：整包一千多个，回得太密反而拖慢渲染
+                if (i % 24 == 0 || i == total - 1) {
+                    NSInteger done = i + 1;
+                    CGFloat p = total > 0 ? (CGFloat)done / (CGFloat)total : 1.0;
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        if (progress) progress(p * 0.92, done, total);
+                    });
                 }
             }
-            // 每 24 颗回一次主线程：整包一千多个，回得太密反而拖慢渲染
-            if (i % 24 == 0 || i == total - 1) {
-                NSInteger done = i + 1;
-                CGFloat p = total > 0 ? (CGFloat)done / (CGFloat)total : 1.0;
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    if (progress) progress(p * 0.92, done, total);
-                });
-            }
-        }
 
-        NSError *error = nil;
-        NSString *zip = [self exportEmojiPack:items error:&error];
-        NSString *fail = zip.length ? nil : (error.localizedDescription ?: @"表情包导出失败");
-        NSInteger count = (NSInteger)items.count;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (progress) progress(1.0, count, total);
-            completion(zip, count, fail);
-        });
+            LDDDiagLog(@"[emoji] rendered %ld images, exporting", (long)items.count);
+            NSError *error = nil;
+            NSString *zip = [self exportEmojiPack:items error:&error];
+            NSString *fail = zip.length ? nil : (error.localizedDescription ?: @"表情包导出失败");
+            NSInteger count = (NSInteger)items.count;
+            if (zip.length) {
+                LDDDiagLog(@"[emoji] done %ld, zip=%@", (long)count, zip.lastPathComponent);
+            } else {
+                LDDDiagLog(@"[emoji] export failed: %@", fail ?: @"?");
+            }
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (progress) progress(1.0, count, total);
+                completion(zip, count, fail);
+            });
+        } @catch (NSException *e) {
+            // 表情字符来自系统字体，极端情况下取到空字符串会让文件名那步抛异常。
+            // 不接住的话整个 Preferences 会闪退，用户只会看到设置自己关掉。
+            LDDDiagLog(@"[emoji] exception: %@", e.reason ?: @"?");
+            dispatch_async(dispatch_get_main_queue(), ^{
+                completion(nil, 0, [NSString stringWithFormat:@"生成时出错：%@", e.reason ?: @"未知原因"]);
+            });
+        }
     });
 }
 
@@ -1702,8 +1732,8 @@ static NSDictionary *LDDJSONDictionaryAtPath(NSString *path) {
     NSMutableArray<NSDictionary *> *jobs = [NSMutableArray arrayWithCapacity:items.count];
     NSMutableSet<NSString *> *used = [NSMutableSet set];
     for (NSDictionary *entry in items) {
-        UIImage *image = entry[@"image"];
-        if (![image isKindOfClass:[UIImage class]]) continue;
+        NSData *png = entry[@"png"];
+        if (![png isKindOfClass:[NSData class]] || png.length == 0) continue;
         NSString *base = LDDCaptureSafeName(entry[@"file"]);
         NSString *unique = base;
         NSInteger n = 1;
@@ -1715,17 +1745,17 @@ static NSDictionary *LDDJSONDictionaryAtPath(NSString *path) {
         NSString *imageName = [NSString stringWithFormat:@"%@@%ldx.png", unique, (long)scaleInt];
         [jobs addObject:@{
             @"entry": entry,
-            @"image": image,
+            @"png": png,
             @"relative": [NSString stringWithFormat:@"planes/%@/%@", planeName, imageName],
             @"inPlane": [planeDir stringByAppendingPathComponent:imageName],
             @"inKeys": [keysDir stringByAppendingPathComponent:imageName],
         }];
     }
 
-    // 一千多张 126x126 的 PNG，串行编码要好几秒，并行能压到一半以内
+    // 一千多张小图，串行落盘要好几秒，并行能压到一半以内
     dispatch_apply(jobs.count, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t i) {
         NSDictionary *job = jobs[i];
-        NSData *png = UIImagePNGRepresentation(job[@"image"]);
+        NSData *png = job[@"png"];
         if (!png.length) return;
         if (![png writeToFile:job[@"inPlane"] atomically:YES]) return;
         [png writeToFile:job[@"inKeys"] atomically:YES];
