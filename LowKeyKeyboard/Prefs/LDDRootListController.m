@@ -609,9 +609,9 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
     plus.contentMode = UIViewContentModeScaleAspectFit;
     [importButton addSubview:plus];
 
-    UILabel *importTitle = [self labelWithText:@"导入 ZIP 素材" font:[UIFont systemFontOfSize:15.5 weight:UIFontWeightSemibold] color:[UIColor labelColor]];
+    UILabel *importTitle = [self labelWithText:@"导入素材" font:[UIFont systemFontOfSize:15.5 weight:UIFontWeightSemibold] color:[UIColor labelColor]];
     importTitle.translatesAutoresizingMaskIntoConstraints = NO;
-    UILabel *importDesc = [self labelWithText:@"支持原生键盘 / 微信输入法 / 百度输入法皮肤包" font:[UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular] color:[UIColor secondaryLabelColor]];
+    UILabel *importDesc = [self labelWithText:@"支持系统原生键盘皮肤包（ZIP）" font:[UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular] color:[UIColor secondaryLabelColor]];
     importDesc.translatesAutoresizingMaskIntoConstraints = NO;
     importDesc.adjustsFontSizeToFitWidth = YES;
     importDesc.minimumScaleFactor = 0.8;
