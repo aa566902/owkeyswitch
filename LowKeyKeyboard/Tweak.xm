@@ -181,40 +181,58 @@ static NSHashTable *LDDLayoutRegistry(void) {
     return table;
 }
 
-/// 安全获取 App 窗口列表：kbd / 守护进程里 UIApplication 可能不存在。
+/// 安全获取窗口列表。1.0.67：
+/// - App 进程：合并 UIApplication.windows + connectedScenes 的 windows；
+/// - 再无条件合并 UIWindow 私有枚举（含内部窗口）。iOS 16 的候选栏 / 键盘
+///   可能挂在 App 自己的内部窗口里，只扫 application.windows 会漏掉，
+///   候选字改色 hitViews=0 就是这个原因；
+/// - kbd 守护进程没有 UIApplication，这些来源都会返回空，所以不能只靠 kbd。
 static NSArray<UIWindow *> *LDDAppWindows(void) {
     NSMutableArray<UIWindow *> *result = [NSMutableArray array];
+    void (^addWin)(id) = ^(id w) {
+        if (![w isKindOfClass:[UIWindow class]]) return;
+        if ([result containsObject:w]) return;
+        [result addObject:w];
+    };
     @try {
         Class appCls = NSClassFromString(@"UIApplication");
         if (appCls && [appCls respondsToSelector:@selector(sharedApplication)]) {
             id app = [appCls performSelector:@selector(sharedApplication)];
             if (app) {
-                NSArray *windows = [app valueForKey:@"windows"];
-                if ([windows isKindOfClass:[NSArray class]] && windows.count) {
-                    for (id w in windows) {
-                        if ([w isKindOfClass:[UIWindow class]]) [result addObject:w];
-                    }
+                NSArray *windows = nil;
+                @try { windows = [app valueForKey:@"windows"]; } @catch (__unused NSException *e) {}
+                if ([windows isKindOfClass:[NSArray class]]) {
+                    for (id w in windows) addWin(w);
                 }
+                @try {
+                    if ([app respondsToSelector:@selector(connectedScenes)]) {
+                        NSSet *scenes = [app performSelector:@selector(connectedScenes)];
+                        if ([scenes isKindOfClass:[NSSet class]]) {
+                            for (id scene in scenes) {
+                                if ([scene respondsToSelector:@selector(windows)]) {
+                                    NSArray *sw = ((NSArray *(*)(id, SEL))objc_msgSend)(scene, @selector(windows));
+                                    if ([sw isKindOfClass:[NSArray class]]) {
+                                        for (id w in sw) addWin(w);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } @catch (__unused NSException *e) {}
             }
         }
     } @catch (__unused NSException *e) {}
 
-    // kbd 进程没有 UIApplication（实测 [refresh] windows=0），键盘窗口只能从
-    // UIWindow 的私有枚举拿。不走这条，kbd 里永远找不到布局视图。
-    if (result.count == 0) {
-        @try {
-            Class wcls = NSClassFromString(@"UIWindow");
-            SEL sel = NSSelectorFromString(@"_allWindowsIncludingInternalWindows:onlyVisibleWindows:");
-            if (wcls && [wcls respondsToSelector:sel]) {
-                NSArray *all = ((NSArray *(*)(id, SEL, BOOL, BOOL))objc_msgSend)(wcls, sel, YES, YES);
-                if ([all isKindOfClass:[NSArray class]]) {
-                    for (id w in all) {
-                        if ([w isKindOfClass:[UIWindow class]]) [result addObject:w];
-                    }
-                }
+    @try {
+        Class wcls = NSClassFromString(@"UIWindow");
+        SEL sel = NSSelectorFromString(@"_allWindowsIncludingInternalWindows:onlyVisibleWindows:");
+        if (wcls && [wcls respondsToSelector:sel]) {
+            NSArray *all = ((NSArray *(*)(id, SEL, BOOL, BOOL))objc_msgSend)(wcls, sel, YES, NO);
+            if ([all isKindOfClass:[NSArray class]]) {
+                for (id w in all) addWin(w);
             }
-        } @catch (__unused NSException *e) {}
-    }
+        }
+    } @catch (__unused NSException *e) {}
     return result;
 }
 
@@ -780,45 +798,67 @@ static NSInteger gLDDCandLabels = 0;
 
 static void LDDApplyCandidateColorInView(UIView *view, NSArray<UIColor *> *colors, BOOL restore,
                                          NSInteger depth, NSInteger *labelIndex) {
-    if (!view || depth > 10) return;
-    if ([view isKindOfClass:[UILabel class]]) {
-        UILabel *label = (UILabel *)view;
-        if (restore) {
-            NSAttributedString *origAttr = objc_getAssociatedObject(label, &kLDDOrigCandidateAttrKey);
-            if (origAttr) {
-                label.attributedText = origAttr;
-                objc_setAssociatedObject(label, &kLDDOrigCandidateAttrKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!view || depth > 12) return;
+    // 1.0.67：不只认 UILabel。iOS 16/17 候选栏有的版本用 UILabel，有的用
+    // UITextField/自定义文本视图承载 attributedText；统一按「有没有 attributedText /
+    // textColor / text」来处理，空文本的占位 label 不再消耗颜色序号（否则循环配色会错位）。
+    BOOL isLabel = [view isKindOfClass:[UILabel class]];
+    BOOL hasAttr = [view respondsToSelector:@selector(attributedText)] &&
+                   [view respondsToSelector:@selector(setAttributedText:)];
+    BOOL hasColor = [view respondsToSelector:@selector(textColor)] &&
+                    [view respondsToSelector:@selector(setTextColor:)];
+    if (isLabel || hasAttr || hasColor) {
+        @try {
+            NSAttributedString *curAttr = nil;
+            if (hasAttr) {
+                id a = [view valueForKey:@"attributedText"];
+                if ([a isKindOfClass:[NSAttributedString class]]) curAttr = a;
             }
-            UIColor *orig = objc_getAssociatedObject(label, &kLDDOrigCandidateColorKey);
-            if (orig) {
-                label.textColor = orig;
-                objc_setAssociatedObject(label, &kLDDOrigCandidateColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            if (restore) {
+                NSAttributedString *origAttr = objc_getAssociatedObject(view, &kLDDOrigCandidateAttrKey);
+                if (origAttr && hasAttr) {
+                    [view setValue:origAttr forKey:@"attributedText"];
+                    objc_setAssociatedObject(view, &kLDDOrigCandidateAttrKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
+                UIColor *orig = objc_getAssociatedObject(view, &kLDDOrigCandidateColorKey);
+                if (orig && hasColor) {
+                    [view setValue:orig forKey:@"textColor"];
+                    objc_setAssociatedObject(view, &kLDDOrigCandidateColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
+            } else if (colors.count) {
+                NSString *plain = nil;
+                if ([view respondsToSelector:@selector(text)]) {
+                    id t = [view valueForKey:@"text"];
+                    if ([t isKindOfClass:[NSString class]]) plain = t;
+                }
+                if (curAttr.length > 0 || plain.length > 0) {
+                    UIColor *color = colors[(NSUInteger)(*labelIndex) % colors.count];
+                    if (curAttr.length) {
+                        // 候选词是 attributedText 时，颜色属性优先于 textColor，必须改属性
+                        if (!objc_getAssociatedObject(view, &kLDDOrigCandidateAttrKey)) {
+                            objc_setAssociatedObject(view, &kLDDOrigCandidateAttrKey, curAttr,
+                                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                        }
+                        NSMutableAttributedString *m = [curAttr mutableCopy];
+                        if (m.length) {
+                            [m addAttribute:NSForegroundColorAttributeName value:color
+                                      range:NSMakeRange(0, m.length)];
+                            [view setValue:m forKey:@"attributedText"];
+                        }
+                    } else if (hasColor) {
+                        UIColor *oldColor = [view valueForKey:@"textColor"];
+                        if (!objc_getAssociatedObject(view, &kLDDOrigCandidateColorKey)) {
+                            objc_setAssociatedObject(view, &kLDDOrigCandidateColorKey,
+                                                     oldColor ?: [UIColor labelColor],
+                                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                        }
+                        if (!oldColor || ![oldColor isEqual:color]) [view setValue:color forKey:@"textColor"];
+                    }
+                    gLDDCandLabels++;
+                    (*labelIndex)++;
+                }
             }
-        } else if (colors.count) {
-            UIColor *color = colors[(NSUInteger)(*labelIndex) % colors.count];
-            if (label.attributedText.length) {
-                // 候选词是 attributedText 时，颜色属性优先于 textColor，必须改属性
-                if (!objc_getAssociatedObject(label, &kLDDOrigCandidateAttrKey)) {
-                    objc_setAssociatedObject(label, &kLDDOrigCandidateAttrKey, label.attributedText,
-                                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                }
-                NSMutableAttributedString *m = [label.attributedText mutableCopy];
-                if (m.length) {
-                    [m addAttribute:NSForegroundColorAttributeName value:color
-                              range:NSMakeRange(0, m.length)];
-                    label.attributedText = m;
-                }
-            } else {
-                if (!objc_getAssociatedObject(label, &kLDDOrigCandidateColorKey)) {
-                    objc_setAssociatedObject(label, &kLDDOrigCandidateColorKey,
-                                             label.textColor ?: [UIColor labelColor],
-                                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                }
-                if (!label.textColor || ![label.textColor isEqual:color]) label.textColor = color;
-            }
-            gLDDCandLabels++;
-            (*labelIndex)++;
-        }
+        } @catch (__unused NSException *e) {}
     }
     for (UIView *sub in view.subviews) {
         LDDApplyCandidateColorInView(sub, colors, restore, depth + 1, labelIndex);
@@ -832,11 +872,12 @@ static void LDDApplyCandidateTextColor(UIView *layout, NSArray<UIColor *> *color
     NSInteger windowsScanned = 0;
     gLDDCandHitViews = 0;
     gLDDCandLabels = 0;
+    NSMutableOrderedSet<NSString *> *hitClasses = [NSMutableOrderedSet orderedSet];
     for (UIWindow *win in LDDAppWindows()) {
         if (!win || win.hidden) continue;
         windowsScanned++;
         NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:win];
-        while (queue.count && guard++ < 6000) {
+        while (queue.count && guard++ < 8000) {
             UIView *v = queue.firstObject;
             [queue removeObjectAtIndex:0];
             NSString *cls = NSStringFromClass([v class]) ?: @"";
@@ -844,6 +885,7 @@ static void LDDApplyCandidateTextColor(UIView *layout, NSArray<UIColor *> *color
                        [cls rangeOfString:@"Prediction" options:NSCaseInsensitiveSearch].location != NSNotFound;
             if (hit) {
                 gLDDCandHitViews++;
+                if (hitClasses.count < 6) [hitClasses addObject:cls];
                 LDDApplyCandidateColorInView(v, colors, restore, 0, &labelIndex);
                 continue;
             }
@@ -851,9 +893,10 @@ static void LDDApplyCandidateTextColor(UIView *layout, NSArray<UIColor *> *color
         }
     }
     if (!restore) {
-        LDDDiagLog(@"[global] candidate pass: windows=%ld hitViews=%ld labels=%ld colors=%lu",
+        LDDDiagLog(@"[global] candidate pass: windows=%ld hitViews=%ld labels=%ld colors=%lu hits=%@",
                    (long)windowsScanned, (long)gLDDCandHitViews, (long)gLDDCandLabels,
-                   (unsigned long)colors.count);
+                   (unsigned long)colors.count,
+                   hitClasses.count ? [hitClasses.array componentsJoinedByString:@","] : @"-");
     }
 }
 
@@ -1179,9 +1222,16 @@ static void LDDApplyKeyImageOverlay(id object, LDDTheme *theme) {
         // 没有皮肤（或皮肤没给这颗键贴图），但开了边框 / 圆角 / 光效 / 动效：
         // 在这颗键的位置放一个透明容器，只画边框/圆角/光晕，不动原生键帽本身。
         if (globalVisual) {
-            UIView *cellView = [[UIView alloc] initWithFrame:CGRectIntegral(cell)];
+            // 1.0.67：边框/光效的透明格稍微内缩一点，避免相邻两颗键的边框
+            // 叠在一起变成双线；内缩量跟着边框粗细走，粗边框也不糊成一片。
+            CGFloat inset = MAX(1.0, gm.keyBorderWidth * 0.5 + 0.5);
+            CGRect cellRect = cell;
+            if (cell.size.width > 12 && cell.size.height > 12) {
+                cellRect = CGRectInset(cell, inset, inset);
+            }
+            UIView *cellView = [[UIView alloc] initWithFrame:CGRectIntegral(cellRect)];
             cellView.backgroundColor = [UIColor clearColor];
-            CGFloat cellRadius = MIN(cell.size.width, cell.size.height) * 0.16;
+            CGFloat cellRadius = MIN(cellRect.size.width, cellRect.size.height) * 0.16;
             cellView.layer.cornerRadius = cellRadius;
             if (@available(iOS 13.0, *)) cellView.layer.cornerCurve = kCACornerCurveContinuous;
             cellView.userInteractionEnabled = NO;
@@ -4593,8 +4643,17 @@ static BOOL gLDDLoggedLayoutDump = NO;
                 id ident = [mode valueForKey:@"identifier"];
                 LDDDiagLog(@"[diag] current inputMode=%@", ident ?: @"(nil)");
             }
-            BOOL remote = NSClassFromString(@"_UIRemoteKeyboardPlaceholderView") != Nil;
-            if (remote) LDDDiagLog(@"[diag] keyboard is out-of-process (placeholder exists)");
+            // 1.0.67：以前这里只判断 _UIRemoteKeyboardPlaceholderView 类是否存在，
+            // 这个类在 iOS 13+ 的 UIKit 里永远存在，于是每个 App 都误报
+            // "keyboard is out-of-process"，排查方向被带偏到 kbd 守护进程。
+            // 现在如实报告本进程能看到的窗口/布局数量，再结合 [global] applied 判断。
+            NSArray<UIWindow *> *diagWins = LDDAppWindows();
+            NSArray<UIView *> *diagLayouts = LDDVisibleKeyboardLayouts();
+            LDDDiagLog(@"[diag] proc=%@ windows=%lu visibleLayouts=%lu hasLayoutStar=%d hasKeyView=%d",
+                       [NSProcessInfo processInfo].processName ?: @"?",
+                       (unsigned long)diagWins.count, (unsigned long)diagLayouts.count,
+                       NSClassFromString(@"UIKeyboardLayoutStar") != Nil ? 1 : 0,
+                       NSClassFromString(@"UIKBKeyView") != Nil ? 1 : 0);
         } @catch (__unused NSException *e) {}
 
         LDDRefreshKeyboards(YES);
@@ -4690,7 +4749,7 @@ static BOOL gLDDLoggedLayoutDump = NO;
         // 1.0.28：这里不再取 currentTheme（那会触发整轮皮肤扫描 + 图片解码）。
         // 启动阶段只读一个开关值，成本几乎为零；皮肤等键盘真出现时再加载。
         BOOL enabled = [LDDThemeManager shared].enabled;
-        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.66", enabled ? 1 : 0);
+        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.67", enabled ? 1 : 0);
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
                                         NULL, LDDPreferencesChanged,
                                         (__bridge CFStringRef)LDDThemeDidChangeNotification,
