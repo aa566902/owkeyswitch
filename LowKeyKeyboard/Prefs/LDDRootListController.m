@@ -648,12 +648,16 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
     tf.returnKeyType = UIReturnKeyDone;
     tf.delegate = self;
 
-    // 数字键盘没有回车键，挂一条「完成」工具条
+    // 数字键盘没有回车键，挂一条「完成」工具条。
+    // 1.0.68：按钮直接指向这个输入框本身执行 resignFirstResponder。
+    // 以前 target 是本控制器，而输入框被移到了「神秘功能」二级页面里，
+    // 本控制器的 view 已经不在输入框的视图树上，endEditing: 找不到第一响应者，
+    // 于是「输入数字点完成，键盘收不回去」。
     UIToolbar *bar = [[UIToolbar alloc] initWithFrame:CGRectMake(0, 0, 320, 44)];
     bar.items = @[
         [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace target:nil action:nil],
         [[UIBarButtonItem alloc] initWithTitle:@"完成" style:UIBarButtonItemStyleDone
-                                        target:self action:@selector(tweakDismissKeyboard)]
+                                        target:tf action:@selector(resignFirstResponder)]
     ];
     [bar sizeToFit];
     tf.inputAccessoryView = bar;
@@ -664,7 +668,19 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
 }
 
 - (void)tweakDismissKeyboard {
-    [self.view endEditing:YES];
+    // 1.0.68：逐个让登记过的输入框退出第一响应者，再兜底对当前窗口 endEditing。
+    BOOL resigned = NO;
+    for (UITextField *f in self.tweakFields) {
+        if (f.isFirstResponder) {
+            [f resignFirstResponder];
+            resigned = YES;
+        }
+    }
+    if (!resigned) {
+        [[UIApplication sharedApplication] sendAction:@selector(resignFirstResponder)
+                                                   to:nil from:nil forEvent:nil];
+    }
+    [self.view.window endEditing:YES];
 }
 
 - (BOOL)textFieldShouldReturn:(UITextField *)textField {
