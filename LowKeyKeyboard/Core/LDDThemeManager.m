@@ -1431,6 +1431,43 @@ static CTFontRef LDDEmojiPackProbeFont(void) {
     return font;
 }
 
+/// 渲染用的字体候选。1.0.47 只靠 UIKit 的 `drawInRect:` 隐式 fallback，
+/// 在 Preferences 里画出来是全透明的（用户日志 `first image is blank`）。
+/// 1.0.48 改成「显式拿字体 + CoreText 画」，同时把另一个名字也留在表里：
+/// CTFontCreateForString 给的是 .AppleColorEmojiUI（UI 变体），有些系统上
+/// 它的位图 strike 只有在主线程 UIKit 上下文里才加载，需要退到 AppleColorEmoji。
+static CTFontRef LDDEmojiPackFonts[2] = { NULL, NULL };
+static int LDDEmojiPackFontCount = 0;
+static dispatch_once_t LDDEmojiPackFontOnce;
+
+static void LDDEmojiPackPrepareFonts(void) {
+    dispatch_once(&LDDEmojiPackFontOnce, ^{
+        CTFontRef f1 = LDDEmojiPackProbeFont();
+        if (f1) LDDEmojiPackFonts[LDDEmojiPackFontCount++] = f1;  // 常驻，不释放
+        CTFontRef f2 = CTFontCreateWithName(CFSTR("AppleColorEmoji"), 12.0, NULL);
+        if (f2) {
+            BOOL same = NO;
+            if (f1) {
+                CFStringRef a = CTFontCopyPostScriptName(f1);
+                CFStringRef b = CTFontCopyPostScriptName(f2);
+                same = (a && b && CFStringCompare(a, b, 0) == kCFCompareEqualTo);
+                if (a) CFRelease(a);
+                if (b) CFRelease(b);
+            }
+            if (same) {
+                CFRelease(f2);
+            } else {
+                LDDEmojiPackFonts[LDDEmojiPackFontCount++] = f2;
+            }
+        }
+        for (int i = 0; i < LDDEmojiPackFontCount; i++) {
+            CFStringRef ps = CTFontCopyPostScriptName(LDDEmojiPackFonts[i]);
+            LDDDiagLog(@"[emoji] font#%d=%@", i, ps ? (__bridge NSString *)ps : @"(nil)");
+            if (ps) CFRelease(ps);
+        }
+    });
+}
+
 static BOOL LDDEmojiPackIsEmojiFont(CTFontRef font) {
     if (!font) return NO;
     CFStringRef ps = CTFontCopyPostScriptName(font);
@@ -1500,47 +1537,140 @@ static NSArray<NSString *> *LDDEmojiPackCharacters(void) {
     return chars;
 }
 
-/// 画出来是不是真有色块。emoji 字体没被正确 fallback 时，DrawInRect 不会
-/// 报错，只会留一张全透明的图 —— 用户拿到 1400 张空白 PNG 才发现就晚了。
-/// 只在第一张上检查，代价可以忽略。
-static BOOL LDDEmojiPackImageHasInk(UIImage *image) {
+/// 图片里 alpha 的最大值。emoji 字体没被正确绘制时，画出来的是一张全透明图，
+/// 但不会报任何错 —— 用户拿到 1400 张空白 PNG 才发现就晚了。
+/// 1.0.48 起返回具体数值，探测日志里直接写明「最大 alpha=0」，不用再猜。
+static int LDDEmojiPackImageAlphaMax(UIImage *image) {
     CGImageRef cg = image.CGImage;
-    if (!cg) return NO;
+    if (!cg) return -1;
     CFDataRef data = CGDataProviderCopyData(CGImageGetDataProvider(cg));
-    if (!data) return NO;
+    if (!data) return -1;
     const UInt8 *bytes = CFDataGetBytePtr(data);
     CFIndex length = CFDataGetLength(data);
-    BOOL hasInk = NO;
+    int best = 0;
     size_t bpp = CGImageGetBitsPerPixel(cg) / 8;
     if (bpp >= 4 && bytes) {
+        // 取每像素最后一字节：UIGraphics 出来的 32bpp 位图 alpha 都在最后。
         for (CFIndex i = (CFIndex)bpp - 1; i < length; i += (CFIndex)bpp) {
-            if (bytes[i] > 8) { hasInk = YES; break; }
+            if (bytes[i] > best) { best = bytes[i]; if (best == 255) break; }
         }
     }
     CFRelease(data);
-    return hasInk;
+    return best;
 }
 
-/// 一颗表情画成 pt x pt @scale 的透明图：白底不要、外围留白对称，
-/// 换图时直接用，不用再裁。
-static UIImage *LDDEmojiPackRender(NSString *emoji, CGFloat pt, CGFloat scale) {
+static BOOL LDDEmojiPackImageHasInk(UIImage *image) {
+    return LDDEmojiPackImageAlphaMax(image) > 8;
+}
+// （1.0.48 的空白检测挪进了 LDDEmojiPackProbeChannel：先用几颗必存在的表情
+//   选通道，全空就当场报错，不像以前那样等第一颗字符表成员才暴露。）
+
+/// CoreText 直画：newly created bitmap context 的 text matrix 是单位阵但不带
+/// 任何缩放，直接 CTLineDraw 常常一个字都不出来，必须先设 textMatrix。
+/// 这条路径在后台线程也能画彩色 emoji 位图，是批量生成的主力。
+static UIImage *LDDEmojiPackRenderCoreText(NSString *emoji, CGFloat pt, CGFloat scale, int fontIndex) {
     if (emoji.length == 0 || pt < 4) return nil;
-    CGSize box = CGSizeMake(pt, pt);
-    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
-    fmt.scale = scale > 0 ? scale : 3.0;
-    fmt.opaque = NO;
-    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:box format:fmt];
-    return [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
-        // 用系统字体画：UIKit 会自动 fallback 到彩色 emoji 字体，
-        // 不依赖 UIFont fontWithName:@"AppleColorEmoji"（这个经常返回 nil）。
-        UIFont *font = [UIFont systemFontOfSize:pt * 0.80];
+    if (fontIndex < 0 || fontIndex >= LDDEmojiPackFontCount) return nil;
+    UIGraphicsBeginImageContextWithOptions(CGSizeMake(pt, pt), NO, scale > 0 ? scale : 3.0);
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+    if (ctx) {
+        CGContextSetTextMatrix(ctx, CGAffineTransformIdentity);
+        CGContextSetAllowsAntialiasing(ctx, true);
+        CTFontRef sized = CTFontCreateCopyWithAttributes(LDDEmojiPackFonts[fontIndex], pt * 0.84, NULL, NULL);
+        if (sized) {
+            NSAttributedString *as = [[NSAttributedString alloc] initWithString:emoji
+                attributes:@{ (__bridge id)kCTFontAttributeName: (__bridge id)sized }];
+            CTLineRef line = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)as);
+            if (line) {
+                // 先量真实墨迹框再居中；量不到（位图字体偶尔给零）就退到排版框。
+                CGRect ib = CTLineGetImageBounds(line, ctx);
+                if (ib.size.width <= 0.01 || ib.size.height <= 0.01) {
+                    CGFloat asc = 0, desc = 0, lead = 0;
+                    double w = CTLineGetTypographicBounds(line, &asc, &desc, &lead);
+                    ib = CGRectMake(0, -desc, (CGFloat)w, (CGFloat)(asc + desc));
+                }
+                CGContextSetTextPosition(ctx,
+                                         (pt - ib.size.width) / 2.0 - ib.origin.x,
+                                         (pt - ib.size.height) / 2.0 - ib.origin.y);
+                CTLineDraw(line, ctx);
+                CFRelease(line);
+            }
+            CFRelease(sized);
+        }
+    }
+    UIImage *out = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    return out;
+}
+
+/// UIKit 文本通道：必须回主线程。有些 iOS 上 .AppleColorEmojiUI 的位图
+/// 只在主线程的 UIKit 渲染里加载，后台线程画就是空的 —— 1.0.47 撞的就是这个。
+/// 主线程内部还有两条子路径：老 API + drawInRect，其次 ImageRenderer。
+static UIImage *LDDEmojiPackRenderUIKitMain(NSString *emoji, CGFloat pt, CGFloat scale) {
+    if (emoji.length == 0 || pt < 4) return nil;
+    __block UIImage *img = nil;
+    void (^work)(void) = ^{
         NSMutableParagraphStyle *ps = [NSMutableParagraphStyle new];
         ps.alignment = NSTextAlignmentCenter;
-        NSDictionary *attrs = @{ NSFontAttributeName: font, NSParagraphStyleAttributeName: ps };
-        CGSize ts = [emoji sizeWithAttributes:attrs];
-        CGFloat h = MIN(ts.height, box.height);
-        [emoji drawInRect:CGRectMake(0, (box.height - h) / 2.0, box.width, h) withAttributes:attrs];
-    }];
+        NSDictionary *attrs = @{
+            NSFontAttributeName: [UIFont systemFontOfSize:pt * 0.84],
+            NSParagraphStyleAttributeName: ps,
+        };
+        // A：老 API。色彩空间固定 sRGB/ARGB8888，emoji 位图不容易被丢。
+        UIGraphicsBeginImageContextWithOptions(CGSizeMake(pt, pt), NO, scale > 0 ? scale : 3.0);
+        [emoji drawInRect:CGRectMake(0, 0, pt, pt) withAttributes:attrs];
+        UIImage *a = UIGraphicsGetImageFromCurrentImageContext();
+        UIGraphicsEndImageContext();
+        if (a && LDDEmojiPackImageAlphaMax(a) > 8) { img = a; return; }
+        // B：ImageRenderer（1.0.47 用的就是它，后台线程下可能全透明，主线程再试一次）
+        UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
+        fmt.scale = scale > 0 ? scale : 3.0;
+        fmt.opaque = NO;
+        UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(pt, pt) format:fmt];
+        UIImage *b = [r imageWithActions:^(UIGraphicsImageRendererContext *c) {
+            [emoji drawInRect:CGRectMake(0, 0, pt, pt) withAttributes:attrs];
+        }];
+        img = b ?: a;
+    };
+    if ([NSThread isMainThread]) {
+        work();
+    } else {
+        dispatch_sync(dispatch_get_main_queue(), work);
+    }
+    return img;
+}
+
+/// 选一条画得出来的通道。返回 0 = CoreText 字体 0，1 = CoreText 字体 1，
+/// 2 = 主线程 UIKit，-1 = 全都画不出来。
+/// 用几个「一定存在」的表情去试，比拿字符表第一颗（可能是 © 这种文本符号）稳。
+static int LDDEmojiPackProbeChannel(NSArray<NSString *> *chars) {
+    LDDEmojiPackPrepareFonts();
+    NSMutableArray<NSString *> *probes = [NSMutableArray arrayWithObjects:@"😀", @"🔥", @"👍", @"❤️", @"©", @"☀", nil];
+    for (NSUInteger i = 0; i < chars.count && probes.count < 10; i++) {
+        if (![probes containsObject:chars[i]]) [probes addObject:chars[i]];
+    }
+    int best = 0;
+    for (int f = 0; f < LDDEmojiPackFontCount; f++) {
+        for (NSString *s in probes) {
+            int a = LDDEmojiPackImageAlphaMax(LDDEmojiPackRenderCoreText(s, 42.0, 3.0, f));
+            if (a > best) best = a;
+            if (a > 8) {
+                LDDDiagLog(@"[emoji] channel=coretext font#%d (alpha=%d on %@)", f, a, LDDEmojiPackFileName(s));
+                return f;
+            }
+        }
+        LDDDiagLog(@"[emoji] coretext font#%d blank (best alpha=%d)", f, best);
+    }
+    for (NSString *s in probes) {
+        int a = LDDEmojiPackImageAlphaMax(LDDEmojiPackRenderUIKitMain(s, 42.0, 3.0));
+        if (a > best) best = a;
+        if (a > 8) {
+            LDDDiagLog(@"[emoji] channel=uikit main (alpha=%d on %@)", a, LDDEmojiPackFileName(s));
+            return 2;
+        }
+    }
+    LDDDiagLog(@"[emoji] all channels blank, best alpha=%d, fonts=%d", best, LDDEmojiPackFontCount);
+    return -1;
 }
 
 /// 文件名用码点，不用表情本身：ZWJ / 肤色组合会把文件名弄成不可见字符，
@@ -1629,22 +1759,21 @@ static NSDictionary *LDDJSONDictionaryAtPath(NSString *path) {
                 return;
             }
             NSInteger total = (NSInteger)chars.count;
+            // 先确认哪条渲染通道画得出来。画不出来就立刻报错，不生成 1400 张空图。
+            int channel = LDDEmojiPackProbeChannel(chars);
+            if (channel < 0) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    completion(nil, 0, @"系统表情画不出来（字体在这个进程里没加载成彩色位图）。请把日志发给我，我会换一种渲染方式");
+                });
+                return;
+            }
             NSMutableArray<NSDictionary *> *items = [NSMutableArray arrayWithCapacity:(NSUInteger)total];
-            BOOL checkedFirst = NO;
             for (NSInteger i = 0; i < total; i++) {
                 @autoreleasepool {
                     NSString *e = chars[(NSUInteger)i];
-                    UIImage *img = LDDEmojiPackRender(e, 42.0, 3.0);
-                    if (img && !checkedFirst) {
-                        checkedFirst = YES;
-                        if (!LDDEmojiPackImageHasInk(img)) {
-                            LDDDiagLog(@"[emoji] first image is blank");
-                            dispatch_async(dispatch_get_main_queue(), ^{
-                                completion(nil, 0, @"系统表情渲染出来是空白：这台 iOS 的 emoji 字体没能被绘制，请把日志发给我");
-                            });
-                            return;
-                        }
-                    }
+                    UIImage *img = channel == 2
+                        ? LDDEmojiPackRenderUIKitMain(e, 42.0, 3.0)
+                        : LDDEmojiPackRenderCoreText(e, 42.0, 3.0, channel);
                     // 立刻编码：1400 张 126x126 的 UIImage 常驻约 90MB，
                     // 在 Preferences 里很容易被 jetsam 干掉（表现为设置自己关掉、
                     // 什么都不留下）。PNG 数据一张 20KB 上下，体积差一个数量级。
@@ -1671,6 +1800,25 @@ static NSDictionary *LDDJSONDictionaryAtPath(NSString *path) {
                         if (progress) progress(p * 0.92, done, total);
                     });
                 }
+            }
+
+            // 抽样质检：通道探测过了也可能中途失效（系统换字体、内存告急）。
+            // 抽 5 张解出来看，全空就报错，别给用户一堆空白 PNG。
+            NSInteger sampled = 0, blank = 0;
+            for (NSInteger k = 0; k < 5 && items.count > 0; k++) {
+                NSUInteger idx = (NSUInteger)((double)items.count * (double)(k + 1) / 6.0);
+                if (idx >= items.count) idx = items.count - 1;
+                UIImage *im = [UIImage imageWithData:items[idx][@"png"]];
+                if (!im) continue;
+                sampled++;
+                if (!LDDEmojiPackImageHasInk(im)) blank++;
+            }
+            LDDDiagLog(@"[emoji] sample=%ld blank=%ld", (long)sampled, (long)blank);
+            if (sampled > 0 && blank == sampled) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    completion(nil, 0, @"表情画到一半变空白了，已放弃这次生成。请把日志发给我，我会换一种渲染方式");
+                });
+                return;
             }
 
             LDDDiagLog(@"[emoji] rendered %ld images, exporting", (long)items.count);
