@@ -15,6 +15,7 @@
 
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
+#import <objc/message.h>
 #import <unistd.h>
 #import <mach-o/dyld.h>
 #import "Core/LDDThemeManager.h"
@@ -177,15 +178,39 @@ static NSHashTable *LDDLayoutRegistry(void) {
 
 /// 安全获取 App 窗口列表：kbd / 守护进程里 UIApplication 可能不存在。
 static NSArray<UIWindow *> *LDDAppWindows(void) {
-    Class appCls = NSClassFromString(@"UIApplication");
-    if (!appCls || ![appCls respondsToSelector:@selector(sharedApplication)]) return @[];
+    NSMutableArray<UIWindow *> *result = [NSMutableArray array];
     @try {
-        id app = [appCls performSelector:@selector(sharedApplication)];
-        if (!app) return @[];
-        NSArray *windows = [app valueForKey:@"windows"];
-        if ([windows isKindOfClass:[NSArray class]]) return windows;
+        Class appCls = NSClassFromString(@"UIApplication");
+        if (appCls && [appCls respondsToSelector:@selector(sharedApplication)]) {
+            id app = [appCls performSelector:@selector(sharedApplication)];
+            if (app) {
+                NSArray *windows = [app valueForKey:@"windows"];
+                if ([windows isKindOfClass:[NSArray class]] && windows.count) {
+                    for (id w in windows) {
+                        if ([w isKindOfClass:[UIWindow class]]) [result addObject:w];
+                    }
+                }
+            }
+        }
     } @catch (__unused NSException *e) {}
-    return @[];
+
+    // kbd 进程没有 UIApplication（实测 [refresh] windows=0），键盘窗口只能从
+    // UIWindow 的私有枚举拿。不走这条，kbd 里永远找不到布局视图。
+    if (result.count == 0) {
+        @try {
+            Class wcls = NSClassFromString(@"UIWindow");
+            SEL sel = NSSelectorFromString(@"_allWindowsIncludingInternalWindows:onlyVisibleWindows:");
+            if (wcls && [wcls respondsToSelector:sel]) {
+                NSArray *all = ((NSArray *(*)(id, SEL, BOOL, BOOL))objc_msgSend)(wcls, sel, YES, YES);
+                if ([all isKindOfClass:[NSArray class]]) {
+                    for (id w in all) {
+                        if ([w isKindOfClass:[UIWindow class]]) [result addObject:w];
+                    }
+                }
+            }
+        } @catch (__unused NSException *e) {}
+    }
+    return result;
 }
 
 /// 登记键盘布局视图（UIKeyboardLayoutStar 等）
@@ -3908,7 +3933,7 @@ static BOOL gLDDLoggedLayoutDump = NO;
         // 1.0.28：这里不再取 currentTheme（那会触发整轮皮肤扫描 + 图片解码）。
         // 启动阶段只读一个开关值，成本几乎为零；皮肤等键盘真出现时再加载。
         BOOL enabled = [LDDThemeManager shared].enabled;
-        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.55", enabled ? 1 : 0);
+        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.56", enabled ? 1 : 0);
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
                                         NULL, LDDPreferencesChanged,
                                         (__bridge CFStringRef)LDDThemeDidChangeNotification,
