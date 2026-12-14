@@ -700,6 +700,9 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
     LDDThemeManager *m = [LDDThemeManager shared];
     NSMutableArray<UITextField *> *fields = [NSMutableArray array];
 
+    UISwitch *swHideLogo = [self tweakSwitchOn:m.hideLogo tag:6];
+    UISwitch *swHideBg = [self tweakSwitchOn:m.hideBackground tag:7];
+
     UISwitch *sw1 = [self tweakSwitchOn:m.candidateColorEnabled tag:1];
     UITextField *f1 = [self tweakFieldWithText:m.candidateColorHex tag:31
                                    placeholder:@"#C9B6E4,#A288E3,#E6D49F" decimal:NO];
@@ -714,18 +717,20 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
 
     UISwitch *sw3 = [self tweakSwitchOn:m.keyRadiusEnabled tag:3];
     UITextField *f4 = [self tweakFieldWithText:[NSString stringWithFormat:@"%.0f", m.keyRadius]
-                                           tag:34 placeholder:@"15" decimal:YES];
+                                           tag:34 placeholder:@"14" decimal:YES];
     [fields addObject:f4];
 
     UISwitch *sw4 = [self tweakSwitchOn:m.keyGlowEnabled tag:4];
-    UITextField *f5 = [self tweakFieldWithText:[NSString stringWithFormat:@"%.1f", m.keyGlowRadius]
-                                           tag:35 placeholder:@"4.0" decimal:YES];
+    UITextField *f5 = [self tweakFieldWithText:[NSString stringWithFormat:@"%.1f", m.keyGlowRange]
+                                           tag:35 placeholder:@"1.0" decimal:YES];
     [fields addObject:f5];
 
     UISwitch *sw5 = [self tweakSwitchOn:m.keyAnimEnabled tag:5];
     UITextField *f6 = [self tweakFieldWithText:[NSString stringWithFormat:@"%.1f", m.keyAnimStrength]
                                            tag:36 placeholder:@"1.0" decimal:YES];
     [fields addObject:f6];
+
+    UISwitch *swKeyPrimeX = [self tweakSwitchOn:m.adaptKeyPrimeX tag:8];
     self.tweakFields = fields;
 
     UIStackView *root = [[UIStackView alloc] init];
@@ -735,6 +740,10 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
     root.alignment = UIStackViewAlignmentFill;
 
     NSArray<UIView *> *sections = @[
+        [self tweakSectionHeader:@"隐藏设置"],
+        [self tweakRowTitle:@"隐藏 Logo" control:swHideLogo],
+        [self tweakRowTitle:@"隐藏工具栏按钮背景" control:swHideBg],
+
         [self tweakSectionHeader:@"候选字颜色"],
         [self tweakRowTitle:@"修改候选字颜色" control:sw1],
         [self tweakRowTitle:@"候选字色值" control:f1],
@@ -755,10 +764,13 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
         [self tweakSectionHeader:@"按键动效"],
         [self tweakRowTitle:@"按键动效" control:sw5],
         [self tweakRowTitle:@"按键动效范围" control:f6],
+
+        [self tweakSectionHeader:@"特别功能"],
+        [self tweakRowTitle:@"适配KeyPrimeX" control:swKeyPrimeX],
     ];
     for (UIView *v in sections) [root addArrangedSubview:v];
 
-    UILabel *tip = [self labelWithText:@"色值支持 #RRGGBB / #RRGGBBAA（8 位透明度太低会自动按不透明色处理）；候选字可填多个颜色用逗号分隔；圆角作用在边框/光效的轮廓上。改完点「完成」，回到键盘立即生效。"
+    UILabel *tip = [self labelWithText:@"色值支持 #RRGGBB / #RRGGBBAA（8 位透明度太低会自动按不透明色处理）；候选字可填多个颜色用逗号分隔；光效/动效范围按 1.0 为原始效果倍率缩放。改完点「完成」，回到键盘立即生效。"
                                   font:[UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular]
                                  color:[UIColor tertiaryLabelColor]];
     tip.textAlignment = NSTextAlignmentCenter;
@@ -785,6 +797,9 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
         case 3: m.keyRadiusEnabled = sender.isOn; break;
         case 4: m.keyGlowEnabled = sender.isOn; break;
         case 5: m.keyAnimEnabled = sender.isOn; break;
+        case 6: m.hideLogo = sender.isOn; break;
+        case 7: m.hideBackground = sender.isOn; break;
+        case 8: m.adaptKeyPrimeX = sender.isOn; break;
         default: break;
     }
 }
@@ -815,9 +830,9 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
             break;
         }
         case 35: {
-            if (raw.length == 0) { field.text = [NSString stringWithFormat:@"%.1f", m.keyGlowRadius]; break; }
-            m.keyGlowRadius = [raw doubleValue];
-            field.text = [NSString stringWithFormat:@"%.1f", m.keyGlowRadius];
+            if (raw.length == 0) { field.text = [NSString stringWithFormat:@"%.1f", m.keyGlowRange]; break; }
+            m.keyGlowRange = [raw doubleValue];
+            field.text = [NSString stringWithFormat:@"%.1f", m.keyGlowRange];
             break;
         }
         case 36: {
@@ -1763,17 +1778,21 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
     // ── 神秘功能专项诊断：把「为什么不生效」直接写成人话 ──
     LDDThemeManager *mgr = [LDDThemeManager shared];
     BOOL anyOn = mgr.keyBorderEnabled || mgr.keyRadiusEnabled || mgr.keyGlowEnabled ||
-                 mgr.keyAnimEnabled || mgr.candidateColorEnabled;
+                 mgr.keyAnimEnabled || mgr.candidateColorEnabled ||
+                 mgr.hideLogo || mgr.hideBackground || mgr.adaptKeyPrimeX;
     [s appendString:@"\n— 神秘功能 —"];
-    [s appendFormat:@"\n总开关：%@；候选字：%@(%@)；边框：%@(%@ %.1f)；圆角：%@(%.0f)；光效：%@(%.1f)；动效：%@(%.1f)",
+    [s appendFormat:@"\n总开关：%@；隐藏Logo：%@；隐藏工具栏背景：%@；候选字：%@(%@)；边框：%@(%@ %.1f)；圆角：%@(%.0f)；光效：%@(%.1f×)；动效：%@(%.1f×)；KeyPrimeX：%@",
         mgr.enabled ? @"开" : @"关",
+        mgr.hideLogo ? @"开" : @"关",
+        mgr.hideBackground ? @"开" : @"关",
         mgr.candidateColorEnabled ? @"开" : @"关", mgr.candidateColorHex ?: @"",
         mgr.keyBorderEnabled ? @"开" : @"关", mgr.keyBorderColorHex ?: @"", mgr.keyBorderWidth,
         mgr.keyRadiusEnabled ? @"开" : @"关", mgr.keyRadius,
-        mgr.keyGlowEnabled ? @"开" : @"关", mgr.keyGlowRadius,
-        mgr.keyAnimEnabled ? @"开" : @"关", mgr.keyAnimStrength];
+        mgr.keyGlowEnabled ? @"开" : @"关", mgr.keyGlowRange,
+        mgr.keyAnimEnabled ? @"开" : @"关", mgr.keyAnimStrength,
+        mgr.adaptKeyPrimeX ? @"开" : @"关"];
     if (!anyOn) {
-        [s appendString:@"\n· 五组开关全是关闭状态，打开后才会生效"];
+        [s appendString:@"\n· 全部神秘功能开关都是关闭状态，打开后才会生效"];
     } else if (!mgr.enabled) {
         [s appendString:@"\n⚠️ 首页「启用低调键盘」总开关是关的，神秘功能不会生效"];
     } else if (!lastGlobalNotify && !lastGlobalEvaluate && !lastGlobalApplied && !lastGlobalSkip) {
