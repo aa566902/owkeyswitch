@@ -153,7 +153,17 @@ void LDDInvalidatePrefsCache(void);
 
 /// 按键动效（按下缩放）
 @property (nonatomic, assign) BOOL keyAnimEnabled;
-@property (nonatomic, assign) CGFloat keyAnimStrength;       // 0 ~ 2，默认 1
+@property (nonatomic, assign) CGFloat keyAnimStrength;       // 0 ~ 2，默认 1（参考插件 bounceRange）
+
+/// 参考插件对齐项：按键光效范围倍率（0 ~ 3，默认 1.0）
+@property (nonatomic, assign) CGFloat keyGlowRange;
+
+/// 隐藏设置（参考插件 hideLogo / hideBackground）
+@property (nonatomic, assign) BOOL hideLogo;
+@property (nonatomic, assign) BOOL hideBackground;
+
+/// 特别功能：适配 KeyPrimeX
+@property (nonatomic, assign) BOOL adaptKeyPrimeX;
 
 @end
 

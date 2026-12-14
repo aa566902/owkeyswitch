@@ -55,8 +55,12 @@ static NSString *const kLDDKeyRadiusOnKey      = @"keyRadiusOn";
 static NSString *const kLDDKeyRadiusKey        = @"keyRadius";
 static NSString *const kLDDKeyGlowOnKey        = @"keyGlowOn";
 static NSString *const kLDDKeyGlowRadiusKey    = @"keyGlowRadius";
+static NSString *const kLDDKeyGlowRangeKey     = @"keyGlowRange";
 static NSString *const kLDDKeyAnimOnKey        = @"keyAnimOn";
 static NSString *const kLDDKeyAnimStrengthKey  = @"keyAnimStrength";
+static NSString *const kLDDHideLogoKey         = @"hideLogo";
+static NSString *const kLDDHideBackgroundKey   = @"hideBackground";
+static NSString *const kLDDAdaptKeyPrimeXKey   = @"adaptKeyPrimeX";
 // 选中皮肤的「自包含快照」（base64 JSON：skin.json + 所有引用图片）。
 // 为什么必须这么做：iOS 16 的系统键盘在独立进程 kbd 里渲染，kbd 的沙盒只放行
 // /var/mobile/Library/Preferences（偏好 plist 能读，日志实测），但读不到我们自己的
@@ -102,22 +106,26 @@ static BOOL LDDDiagEnabledFast(void) {
 /// 各类 XPC 守护进程…），每个都往同一个文件里写 prefs / refresh 明细，
 /// 注销瞬间几十个进程同时 fopen 同一个文件，本身就是一笔可观的开销。
 static BOOL LDDVerboseLogProcess(void) {
-    static BOOL verbose;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        NSString *proc = [NSProcessInfo processInfo].processName ?: @"";
-        verbose = [proc isEqualToString:@"kbd"] ||
-                  [proc isEqualToString:@"Preferences"] ||
-                  [proc isEqualToString:@"Sileo"] ||
-                  [proc isEqualToString:@"Filza"] ||
-                  [proc isEqualToString:@"Zebra"];
-        if (!verbose &&
-            [[NSFileManager defaultManager] fileExistsAtPath:
-                @"/var/mobile/Library/LowKeyKeyboard/diag_verbose"]) {
-            verbose = YES;
-        }
-    });
-    return verbose;
+    static NSString *proc = nil;
+    if (!proc) proc = [NSProcessInfo processInfo].processName ?: @"";
+    if ([proc isEqualToString:@"kbd"] ||
+        [proc isEqualToString:@"Preferences"] ||
+        [proc isEqualToString:@"Sileo"] ||
+        [proc isEqualToString:@"Filza"] ||
+        [proc isEqualToString:@"Zebra"]) {
+        return YES;
+    }
+    if ([[NSFileManager defaultManager] fileExistsAtPath:
+            @"/var/mobile/Library/LowKeyKeyboard/diag_verbose"]) {
+        return YES;
+    }
+    // 1.0.67：打开「运行诊断」后，所有加载了 UIKit 键盘类的进程都要写全量日志。
+    // 1.0.66 只给 kbd 写了 [global]/[overlay]/[refresh]，但 iOS 16/17 系统键盘
+    // 实际渲染在宿主 App 进程（备忘录 / 微信…），那些日志全被过滤掉，所以诊断里
+    // 只能看到 kbd 的 windows=0，完全看不到键盘侧到底画没画、画了几颗。
+    // 这里不用 dispatch_once 缓存：UIKit 在进程启动后才加载的情况很常见。
+    if (LDDDiagEnabledFast() && NSClassFromString(@"UIKBKeyView") != Nil) return YES;
+    return NO;
 }
 
 /// 日志落盘路径（首次调用时算一次）。rootless：Dopamine 会给所有进程
@@ -166,7 +174,8 @@ void LDDDiagLog(NSString *fmt, ...) {
         static NSArray<NSString *> *keep;
         static dispatch_once_t onceToken;
         dispatch_once(&onceToken, ^{
-            keep = @[@"[ctor]", @"[capture]", @"[export]", @"[skin]", @"[diag]", @"[error]"];
+            keep = @[@"[ctor]", @"[capture]", @"[export]", @"[skin]", @"[diag]", @"[error]",
+                     @"[global]", @"[overlay]", @"[refresh]", @"[hook]", @"[grid]", @"[dump]"];
         });
         BOOL keepIt = NO;
         for (NSString *prefix in keep) {
@@ -177,28 +186,23 @@ void LDDDiagLog(NSString *fmt, ...) {
     NSString *proc = [NSProcessInfo processInfo].processName ?: @"?";
     NSString *line = [NSString stringWithFormat:@"[%@] %@\n", proc, msg];
 
-    // 1.0.49：改到串行后台队列落盘。以前是同步 fopen/fwrite/fclose 最多 5 个
-    // 路径，而键盘 layoutSubviews / setKeyboardState 里的日志正好在主线程上，
-    // 每按一次键都要等 5 次磁盘写 —— 用户说的「有点卡」有一半来自这里。
-    static dispatch_queue_t q;
-    static dispatch_once_t qonce;
-    dispatch_once(&qonce, ^{
-        q = dispatch_queue_create("com.lowkey.diag.write", DISPATCH_QUEUE_SERIAL);
-        dispatch_set_target_queue(q, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
-    });
-    dispatch_async(q, ^{
-        @autoreleasepool {
-            const char *utf8 = line.UTF8String;
-            if (!utf8) return;
-            size_t len = strlen(utf8);
-            for (NSString *p in LDDDiagPaths()) {
-                FILE *f = fopen(p.UTF8String, "a");
-                if (!f) continue;
-                fwrite(utf8, 1, len, f);
-                fclose(f);
-            }
+    // 1.0.70：诊断日志改回同步落盘。
+    // 为什么：1.0.67-1.0.69 为了性能改成了串行后台队列异步写，但备忘录这类
+    // 宿主 App 在用户切回「设置」复制日志时会被系统立刻挂起，队列里还没执行
+    // 的日志（refresh / global applied / overlay 这些最关键的行）全部丢失，
+    // 拿到的日志正好卡在 [diag] proc 之后，根本看不出键盘侧到底画没画。
+    // 诊断默认关闭，只有用户主动打开才写；限流仍保留 300 条/秒，开销可接受。
+    @autoreleasepool {
+        const char *utf8 = line.UTF8String;
+        if (!utf8) return;
+        size_t len = strlen(utf8);
+        for (NSString *p in LDDDiagPaths()) {
+            FILE *f = fopen(p.UTF8String, "a");
+            if (!f) continue;
+            fwrite(utf8, 1, len, f);
+            fclose(f);
         }
-    });
+    }
 }
 
 static NSArray<NSString *> *LDDSharedPrefsPaths(void) {
@@ -654,18 +658,21 @@ static NSString *LDDMatchImage(NSArray<NSString *> *files, NSArray<NSString *> *
 
 #pragma mark - 按键外观微调（1.0.63，全部默认关闭）
 
+// 1.0.67：走进程内缓存。以前这三兄弟每次都直接读盘，而 LDDApplyGlobalKeyStyle
+// 每颗键要问 6 次（边框色/粗细/圆角/光效…），32 颗键就是 192 次同步读 plist，
+// 而且正好在 layoutSubviews 主线程上。缓存由换肤通知统一失效，行为不变。
 static BOOL LDDReadBoolPref(NSString *key, BOOL fallback) {
-    id v = LDDPreferencesCopyValue(key, YES);
+    id v = LDDPreferencesCopyCached(key);
     return [v respondsToSelector:@selector(boolValue)] ? [v boolValue] : fallback;
 }
 
 static CGFloat LDDReadFloatPref(NSString *key, CGFloat fallback) {
-    id v = LDDPreferencesCopyValue(key, YES);
+    id v = LDDPreferencesCopyCached(key);
     return [v respondsToSelector:@selector(doubleValue)] ? (CGFloat)[v doubleValue] : fallback;
 }
 
 static NSString *LDDReadStringPref(NSString *key, NSString *fallback) {
-    id v = LDDPreferencesCopyValue(key, YES);
+    id v = LDDPreferencesCopyCached(key);
     return ([v isKindOfClass:[NSString class]] && [v length]) ? v : fallback;
 }
 
@@ -685,7 +692,39 @@ static NSString *LDDReadStringPref(NSString *key, NSString *fallback) {
     LDDPreferencesSet(kLDDKeyBorderOnKey, @(on));
     LDDPostDarwinNotification(LDDThemeDidChangeNotification);
 }
-- (NSString *)keyBorderColorHex { return LDDReadStringPref(kLDDKeyBorderColorKey, @"#111111"); }
+/// 判断 8 位（#RRGGBBAA）或 4 位（#RGBA）色值的透明度是否低到几乎看不见。
+/// 早期版本存过 "#11111110"（末两位是 alpha=0x10≈6%），画出来的边框/光效
+/// 在屏幕上看不见，表现就是「打开神秘功能没反应」。透明度 < 15% 一律按默认
+/// 不透明 #111111 处理，既修复老偏好，也避免用户手滑录入 8 位值后以为坏了。
+static BOOL LDDHexAlphaIsInvisible(NSString *hex) {
+    if (![hex isKindOfClass:[NSString class]]) return NO;
+    NSString *s = [[hex stringByTrimmingCharactersInSet:
+                    [NSCharacterSet whitespaceAndNewlineCharacterSet]] lowercaseString];
+    if ([s hasPrefix:@"#"]) s = [s substringFromIndex:1];
+    else if ([s hasPrefix:@"0x"]) s = [s substringFromIndex:2];
+    if (s.length == 4) {
+        unsigned int a = 0;
+        NSScanner *sc = [NSScanner scannerWithString:[s substringWithRange:NSMakeRange(3, 1)]];
+        if (![sc scanHexInt:&a]) return NO;
+        return (a * 17) / 255.0 < 0.15;
+    }
+    if (s.length == 8) {
+        unsigned int a = 0;
+        NSScanner *sc = [NSScanner scannerWithString:[s substringWithRange:NSMakeRange(6, 2)]];
+        if (![sc scanHexInt:&a]) return NO;
+        return a / 255.0 < 0.15;
+    }
+    return NO;
+}
+
+- (NSString *)keyBorderColorHex {
+    NSString *hex = LDDReadStringPref(kLDDKeyBorderColorKey, @"#111111");
+    if (LDDHexAlphaIsInvisible(hex)) {
+        LDDDiagLog(@"[prefs] keyBorderColor %@ has near-zero alpha, fallback to #111111", hex);
+        return @"#111111";
+    }
+    return hex;
+}
 - (void)setKeyBorderColorHex:(NSString *)hex {
     LDDPreferencesSet(kLDDKeyBorderColorKey, hex.length ? hex : @"#111111");
     LDDPostDarwinNotification(LDDThemeDidChangeNotification);
@@ -738,6 +777,37 @@ static NSString *LDDReadStringPref(NSString *key, NSString *fallback) {
 }
 - (void)setKeyAnimStrength:(CGFloat)s {
     LDDPreferencesSet(kLDDKeyAnimStrengthKey, @(MAX(0.0, MIN(2.0, s))));
+    LDDPostDarwinNotification(LDDThemeDidChangeNotification);
+}
+
+/// 按键光效范围倍率：和参考插件 glowRange 对齐（默认 1.0）。
+/// 老版本存的 keyGlowRadius 默认 4.0 是像素半径，这里做一次换算迁移（4.0 -> 1.0）。
+- (CGFloat)keyGlowRange {
+    id nv = LDDPreferencesCopyCached(kLDDKeyGlowRangeKey);
+    if (nv && [nv respondsToSelector:@selector(doubleValue)])
+        return MAX(0.0, MIN(3.0, (CGFloat)[nv doubleValue]));
+    CGFloat old = LDDReadFloatPref(kLDDKeyGlowRadiusKey, 4.0);
+    if (fabs(old - 4.0) < 0.001) return 1.0;
+    return MAX(0.0, MIN(3.0, old / 4.0));
+}
+- (void)setKeyGlowRange:(CGFloat)r {
+    LDDPreferencesSet(kLDDKeyGlowRangeKey, @(MAX(0.0, MIN(3.0, r))));
+    LDDPostDarwinNotification(LDDThemeDidChangeNotification);
+}
+
+- (BOOL)hideLogo { return LDDReadBoolPref(kLDDHideLogoKey, NO); }
+- (void)setHideLogo:(BOOL)on {
+    LDDPreferencesSet(kLDDHideLogoKey, @(on));
+    LDDPostDarwinNotification(LDDThemeDidChangeNotification);
+}
+- (BOOL)hideBackground { return LDDReadBoolPref(kLDDHideBackgroundKey, NO); }
+- (void)setHideBackground:(BOOL)on {
+    LDDPreferencesSet(kLDDHideBackgroundKey, @(on));
+    LDDPostDarwinNotification(LDDThemeDidChangeNotification);
+}
+- (BOOL)adaptKeyPrimeX { return LDDReadBoolPref(kLDDAdaptKeyPrimeXKey, NO); }
+- (void)setAdaptKeyPrimeX:(BOOL)on {
+    LDDPreferencesSet(kLDDAdaptKeyPrimeXKey, @(on));
     LDDPostDarwinNotification(LDDThemeDidChangeNotification);
 }
 
