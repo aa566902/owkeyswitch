@@ -625,6 +625,26 @@ static void LDDApplyKeyboardBackground(id object, LDDTheme *theme) {
 static char kLDDKeyOverlayKey;
 static char kLDDKeyOverlaySigKey;
 
+/// 相对亮度（0 黑 ~ 1 白）。用来判断「底板色和键帽色是不是糊在一起」。
+static CGFloat LDDColorLuma(UIColor *color) {
+    if (!color) return 0.5;
+    CGFloat r = 0, g = 0, b = 0, a = 1;
+    if (![color getRed:&r green:&g blue:&b alpha:&a]) {
+        CGFloat w = 0;
+        if ([color getWhite:&w alpha:&a]) { r = g = b = w; }
+    }
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+static UIColor *LDDShiftLuma(UIColor *color, CGFloat delta) {
+    CGFloat r = 0, g = 0, b = 0, a = 1;
+    if (![color getRed:&r green:&g blue:&b alpha:&a]) return color;
+    return [UIColor colorWithRed:MAX(0.0, MIN(1.0, r + delta))
+                           green:MAX(0.0, MIN(1.0, g + delta))
+                            blue:MAX(0.0, MIN(1.0, b + delta))
+                           alpha:a];
+}
+
 static void LDDApplyKeyImageOverlay(id object, LDDTheme *theme) {
     UIView *layout = (UIView *)object;
     if (!layout || !theme) return;
@@ -659,10 +679,22 @@ static void LDDApplyKeyImageOverlay(id object, LDDTheme *theme) {
         [layout addSubview:overlay];
         objc_setAssociatedObject(layout, &kLDDKeyOverlayKey, overlay, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    // overlay 本身保持透明：底色交给下面的底板图层 / host。
-    // 只有「有底板图」时才在 overlay 里铺一张图，那种情况才是真的整块替换；
-    // 纯配色皮肤如果给 overlay 刷底色，键帽和底色一旦接近就会糊成一片白。
-    if (![overlay.backgroundColor isEqual:[UIColor clearColor]]) {
+    // overlay 铺一层皮肤底板色。系统键盘的键帽是位图，不是独立视图，只贴键帽
+    // 等于「在原生键盘上盖一层」：键帽换了，底板/投影/高光还是原生的。
+    // 但有两条保险：
+    //   1) 皮肤带底板图时用图（图铺满，最忠实）；
+    //   2) 底板色和键帽色亮度太接近时，把底板往反方向推 8%，否则会糊成一片。
+    UIColor *overlayBase = nil;
+    if (theme.keyboardBackgroundImage == nil && theme.keyboardBackground) {
+        overlayBase = theme.keyboardBackground;
+        UIColor *keyBg = theme.keyStyle.background;
+        if (keyBg && fabs(LDDColorLuma(overlayBase) - LDDColorLuma(keyBg)) < 0.06) {
+            overlayBase = LDDShiftLuma(overlayBase, LDDColorLuma(overlayBase) > 0.5 ? -0.08 : 0.08);
+        }
+    }
+    if (overlayBase) {
+        if (![overlay.backgroundColor isEqual:overlayBase]) overlay.backgroundColor = overlayBase;
+    } else if (![overlay.backgroundColor isEqual:[UIColor clearColor]]) {
         overlay.backgroundColor = [UIColor clearColor];
     }
     if (!CGRectEqualToRect(overlay.frame, layout.bounds)) overlay.frame = layout.bounds;
@@ -739,7 +771,7 @@ static void LDDApplyKeyImageOverlay(id object, LDDTheme *theme) {
         }
         drawn++;
     }
-    overlay.hidden = (drawn == 0 && theme.keyboardBackgroundImage == nil);
+    overlay.hidden = (drawn == 0 && theme.keyboardBackgroundImage == nil && overlayBase == nil);
     LDDDiagLog(@"[overlay] key images drawn=%ld of %lu keys", (long)drawn, (unsigned long)geo.count);
 }
 
