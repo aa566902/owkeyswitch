@@ -29,9 +29,14 @@ case "$1" in
         rm -rf /var/jb/var/mobile/Library/Caches/com.apple.Preferences >/dev/null 2>&1
         rm -f /var/mobile/Library/Preferences/com.apple.Preferences.plist >/dev/null 2>&1
         rm -f /var/jb/var/mobile/Library/Preferences/com.apple.Preferences.plist >/dev/null 2>&1
-        # 安装前先把设置进程干掉，避免它在 dpkg 解包期间把旧列表写回缓存。
-        # 用 TERM 不用 -9：设置的写入一般是原子的，强杀更容易留下半个文件。
-        killall Preferences >/dev/null 2>&1
+        # 安装前必须【内核级强杀】设置进程。之前用默认 SIGTERM 是覆盖安装后
+        # 设置里仍不显示的真正原因：iOS 把切到后台的设置冻结，冻结进程不会
+        # 处理 SIGTERM，信号一直挂着、进程其实没死；用户从 App 切换器切回还是
+        # 安装前那个旧进程、旧插件列表，只有手动上滑划掉（=SIGKILL）再进才
+        # 出现 —— 正好印证。SIGKILL 由内核回收，冻结进程也立刻死。偏好值由
+        # cfprefsd 管理，强杀 Preferences 不会丢开关（1.0.26 的错乱是同时
+        # -9 kbd 造成，这里只 -9 Preferences，绝不碰 kbd）。
+        killall -9 Preferences >/dev/null 2>&1
         ;;
 esac
 exit 0
