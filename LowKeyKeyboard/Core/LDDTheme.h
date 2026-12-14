@@ -68,6 +68,10 @@ NS_ASSUME_NONNULL_BEGIN
 /// 用 keyStyle 的底色 + 字符补一块，绝不留系统原生键帽。
 /// 微信输入法这类只换图、不换系统控件的皮肤由适配器置位。
 @property (nonatomic, assign) BOOL fillMissingKeys;
+/// 键帽相对键位的内缩比例（0~0.15）。微信皮肤里键帽小于键位格子，
+/// 满铺会让相邻键帽粘在一起，按皮肤自己的网格留缝才像原样。
+@property (nonatomic, assign) CGFloat keyInsetX;
+@property (nonatomic, assign) CGFloat keyInsetY;
 
 /// 按候选名依次查找逐键贴图（忽略大小写、@2x/@3x 后缀与扩展名）
 - (nullable UIImage *)keyImageForNames:(NSArray<NSString *> *)names;

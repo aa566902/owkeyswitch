@@ -683,7 +683,7 @@ static void LDDRepairLegacyWeChatSkin(NSString *dir) {
     // 否则手机上那份旧 skin.json 永远停在老算法上。
     NSInteger adapterVer = [old[@"adapter"] isKindOfClass:[NSNumber class]]
                            ? [old[@"adapter"] integerValue] : 0;
-    if (hasKeys && hasColor && adapterVer >= 2) return;
+    if (hasKeys && hasColor && adapterVer >= 3) return;
 
     NSDictionary *fresh = [LDDWeChatSkinAdapter skinDictionaryForDirectory:dir
                                                               suggestedName:old[@"name"]];

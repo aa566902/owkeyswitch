@@ -175,6 +175,12 @@ static NSString *LDDString(NSDictionary *dict, NSString *key, NSString *fallback
     theme.keyStyle        = [LDDKeyStyle styleWithDictionary:dict[@"key"] basePath:path];
     theme.specialKeyStyle = [LDDKeyStyle styleWithDictionary:dict[@"specialKey"] basePath:path];
     theme.returnKeyStyle  = [LDDKeyStyle styleWithDictionary:dict[@"returnKey"] basePath:path];
+    theme.fillMissingKeys = [dict[@"fillMissingKeys"] boolValue];
+    NSDictionary *inset = [dict[@"keyInset"] isKindOfClass:[NSDictionary class]] ? dict[@"keyInset"] : nil;
+    if (inset) {
+        theme.keyInsetX = MAX(0.0, MIN(0.15, [inset[@"x"] doubleValue]));
+        theme.keyInsetY = MAX(0.0, MIN(0.15, [inset[@"y"] doubleValue]));
+    }
 
     // 未单独定义时继承普通按键
     if (!theme.specialKeyStyle.background) theme.specialKeyStyle.background = theme.keyStyle.background;

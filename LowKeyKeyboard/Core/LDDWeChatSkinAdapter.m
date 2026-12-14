@@ -406,12 +406,20 @@ static CGFloat LDDLumaOfColor(UIColor *color) {
 
         NSString *keysDir = [directory stringByAppendingPathComponent:@"assets/keys"];
         [fm createDirectoryAtPath:keysDir withIntermediateDirectories:YES attributes:nil error:NULL];
+        // 先把上一轮生成的键帽/bg 清掉：换皮肤、改算法后旧图不会自己消失，
+        // 残留的 k12@3x.png 一旦被重新引用，就会出现「一半新一半旧」的怪样子。
+        for (NSString *old in [fm contentsOfDirectoryAtPath:keysDir error:NULL]) {
+            [fm removeItemAtPath:[keysDir stringByAppendingPathComponent:old] error:NULL];
+        }
 
         NSMutableDictionary<NSString *, NSString *> *keysMap = [NSMutableDictionary dictionary];
         // 颜色方案：微信皮肤靠图，但系统键盘的字母键没有独立视图，逐键贴图
         // 一旦有一环没对上（平面名/键名/几何），键盘就会「一点变化都没有」。
         // 所以同时把整套配色写进 skin.json，让底色路径独立生效。
         NSMutableDictionary<NSString *, NSNumber *> *letterVotes = [NSMutableDictionary dictionary];
+        // 每个 RECT 按行收集：微信皮肤的键帽比键位格子小，差值就是「缝」。
+        NSMutableDictionary<NSNumber *, NSMutableArray<NSValue *> *> *rowRects = [NSMutableDictionary dictionary];
+        BOOL primaryPlane = NO;
         UIColor *specialBg = nil, *returnBg = nil;
         NSInteger idx = 0;
 
@@ -421,12 +429,19 @@ static CGFloat LDDLumaOfColor(UIColor *color) {
             if (![fm fileExistsAtPath:iniPath]) continue;
             NSDictionary *secs = LDDParseINI(iniPath);
             if (!secs) continue;
+            primaryPlane = [iniName isEqualToString:@"t26_pinyin.ini"];
 
             for (NSString *secName in secs) {
                 if (![secName hasPrefix:@"KEY_"]) continue;      // 跳过 PANEL / VIEW_LIST
                 NSDictionary *d = secs[secName];
                 CGRect rect;
                 if (!LDDParseRect(d[@"RECT"], &rect)) continue;
+                if (primaryPlane) {
+                    NSNumber *rowKey = @(lround(rect.origin.y));
+                    NSMutableArray<NSValue *> *row = rowRects[rowKey];
+                    if (!row) { row = [NSMutableArray array]; rowRects[rowKey] = row; }
+                    [row addObject:[NSValue valueWithCGRect:rect]];
+                }
 
                 NSString *glyph = LDDGlyphForWeChatKey(secName, d);
                 NSArray *aliases = LDDAliasesForWeChatKey(secName, d, glyph);
@@ -518,6 +533,55 @@ static CGFloat LDDLumaOfColor(UIColor *color) {
             }
         }
 
+        // —— 从 RECT 网格反推键帽留缝：横向 = (行内间距 - 键宽)/2 / 间距，
+        //    纵向 = (行距 - 键高)/2 / 行距。微信键盘就是这个比例，照搬才不会粘成一片。
+        CGFloat insetX = 0.0, insetY = 0.0;
+        {
+            NSMutableArray<NSNumber *> *xRatios = [NSMutableArray array];
+            for (NSNumber *key in rowRects) {
+                NSMutableArray<NSValue *> *row = rowRects[key];
+                if (row.count < 4) continue;
+                NSArray<NSValue *> *sorted = [row sortedArrayUsingComparator:^NSComparisonResult(NSValue *a, NSValue *b) {
+                    CGFloat ax = [a CGRectValue].origin.x, bx = [b CGRectValue].origin.x;
+                    return ax < bx ? NSOrderedAscending : (ax > bx ? NSOrderedDescending : NSOrderedSame);
+                }];
+                for (NSUInteger i = 1; i < sorted.count; i++) {
+                    CGRect prev = [sorted[i - 1] CGRectValue];
+                    CGRect cur = [sorted[i] CGRectValue];
+                    CGFloat pitch = cur.origin.x - prev.origin.x;
+                    if (pitch < 8) continue;
+                    CGFloat gap = pitch - prev.size.width;
+                    if (gap < 0) gap = 0;
+                    [xRatios addObject:@(MIN(0.12, (gap / 2.0) / pitch))];
+                }
+            }
+            if (xRatios.count) {
+                CGFloat sum = 0;
+                for (NSNumber *n in xRatios) sum += n.doubleValue;
+                insetX = sum / xRatios.count;
+            }
+            NSArray<NSNumber *> *rows = [[rowRects allKeys] sortedArrayUsingSelector:@selector(compare:)];
+            if (rows.count >= 2) {
+                CGFloat h = 46, pitchSum = 0; NSInteger cnt = 0;
+                NSMutableArray<NSNumber *> *hs = [NSMutableArray array];
+                for (NSNumber *key in rowRects) {
+                    for (NSValue *v in rowRects[key]) [hs addObject:@([v CGRectValue].size.height)];
+                }
+                if (hs.count) {
+                    [hs sortUsingSelector:@selector(compare:)];
+                    h = hs[hs.count / 2].doubleValue;
+                }
+                for (NSUInteger i = 1; i < rows.count; i++) {
+                    pitchSum += rows[i].doubleValue - rows[i - 1].doubleValue;
+                    cnt++;
+                }
+                if (cnt > 0 && pitchSum > 0) {
+                    CGFloat pitch = pitchSum / cnt;
+                    if (pitch > h) insetY = MIN(0.12, ((pitch - h) / 2.0) / pitch);
+                }
+            }
+        }
+
         // —— 配色汇总：取出现最多的字母键底色作为主色
         NSString *mainHex = nil;
         NSInteger bestVotes = 0;
@@ -565,7 +629,8 @@ static CGFloat LDDLumaOfColor(UIColor *color) {
         skin[@"name"] = (name.length ? name : @"微信皮肤");
         skin[@"author"] = @"微信输入法";
         skin[@"version"] = @"1.0";
-        skin[@"adapter"] = @2;   // 算法版本：换了底板搜索/配色就 +1，触发老皮肤重建
+        skin[@"adapter"] = @3;   // 算法版本：换了底板搜索/配色/留缝就 +1，触发老皮肤重建
+        skin[@"keyInset"] = @{ @"x": @(insetX), @"y": @(insetY) };
         skin[@"appearance"] = LDDColorIsDark(kbColor) ? @"dark" : @"light";
         skin[@"key"] = @{ @"background": LDDHexFromColor(mainBg) ?: @"#F2F2F2",
                           @"pressed": LDDHexFromColor(mainPressed) ?: @"#DDDDDD",
@@ -589,9 +654,10 @@ static CGFloat LDDLumaOfColor(UIColor *color) {
         if (bgRel) kb[@"backgroundImage"] = bgRel;
         skin[@"keyboard"] = kb;
 
-        NSLog(@"[wechat] adapted skin: %ld keys, bg=%@(%@) main=%@ special=%@ return=%@",
+        NSLog(@"[wechat] adapted skin: %ld keys, bg=%@(%@) main=%@ special=%@ return=%@ inset=%.3f/%.3f",
               (long)keysMap.count, bgRel ?: @"none", bgSourcePath.lastPathComponent ?: @"-",
-              LDDHexFromColor(mainBg), LDDHexFromColor(specialKeyBg), LDDHexFromColor(returnKeyBg));
+              LDDHexFromColor(mainBg), LDDHexFromColor(specialKeyBg), LDDHexFromColor(returnKeyBg),
+              insetX, insetY);
         return skin;
     } @catch (NSException *e) {
         NSLog(@"[wechat] adapt failed: %@", e.reason);
