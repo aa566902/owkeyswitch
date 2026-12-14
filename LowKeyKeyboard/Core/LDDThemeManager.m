@@ -62,12 +62,12 @@ static NSString *const kLDDEmojiPackEnabledKey = @"emojiPackEnabled";
 // 注意：iOS 16 的系统键盘在独立进程 kbd 中渲染，kbd 的沙盒比 App 更严，
 // 因此这里同时尝试多条路径（写成功哪条算哪条），设置页读取时也会全部扫一遍。
 /// 诊断开关：直接读 plist，不走 LDDPreferencesCopy，避免它自己打日志造成递归。
-/// 每秒最多读一次，调用频率再高也只有这点开销。
+/// 3 秒最多读一次：键盘回调频率很高，这个值只要「打开后几秒内生效」就够了。
 static BOOL LDDDiagEnabledFast(void) {
     static BOOL cached = NO;
     static NSTimeInterval lastCheck = 0;
     NSTimeInterval now = [NSDate date].timeIntervalSince1970;
-    if (now - lastCheck < 1.0) return cached;
+    if (now - lastCheck < 3.0) return cached;
     lastCheck = now;
     NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:
         @"/var/mobile/Library/Preferences/com.lowkey.keyboard.plist"];
@@ -101,10 +101,44 @@ static BOOL LDDVerboseLogProcess(void) {
     return verbose;
 }
 
+/// 日志落盘路径（首次调用时算一次）。rootless：Dopamine 会给所有进程
+/// /var/jb 的 sandbox extension；kbd 等守护进程通常只能沿 /var/jb 这个
+/// bind mount 访问用户目录，所以两条都留着，写成功哪条算哪条。
+static NSArray<NSString *> *LDDDiagPaths(void) {
+    static NSArray<NSString *> *paths;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSMutableArray *arr = [NSMutableArray array];
+        NSFileManager *fm = [NSFileManager defaultManager];
+        if ([fm fileExistsAtPath:@"/var/jb"]) {
+            [fm createDirectoryAtPath:@"/var/jb/tmp" withIntermediateDirectories:YES attributes:nil error:NULL];
+            [arr addObject:@"/var/jb/tmp/lowkey_diag.log"];
+            [fm createDirectoryAtPath:@"/var/jb/var/mobile/Library/Logs"
+                withIntermediateDirectories:YES attributes:nil error:NULL];
+            [arr addObject:@"/var/jb/var/mobile/Library/Logs/lowkey_diag.log"];
+        }
+        [fm createDirectoryAtPath:@"/var/mobile/Library/Logs"
+            withIntermediateDirectories:YES attributes:nil error:NULL];
+        [arr addObject:@"/var/mobile/Library/Logs/lowkey_diag.log"];
+        [arr addObject:@"/tmp/lowkey_diag.log"];
+        NSString *tmp = NSTemporaryDirectory();
+        if (tmp.length) [arr addObject:[tmp stringByAppendingPathComponent:@"lowkey_diag.log"]];
+        paths = [arr copy];
+    });
+    return paths;
+}
+
 void LDDDiagLog(NSString *fmt, ...) {
     // 诊断默认关闭：不打开就一个字节都不写。以前是常年全量记录，
     // 几十个注入进程往同一个文件追加，既拖慢注销也占空间。
     if (!LDDDiagEnabledFast()) return;
+    // 限流：1 秒最多 300 条。键盘回调里若有循环写日志，不至于把主线程拖死。
+    static NSTimeInterval windowStart;
+    static NSUInteger windowCount;
+    NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+    if (now - windowStart > 1.0) { windowStart = now; windowCount = 0; }
+    if (++windowCount > 300) return;
+
     va_list args; va_start(args, fmt);
     NSString *msg = [[NSString alloc] initWithFormat:fmt arguments:args];
     va_end(args);
@@ -124,40 +158,28 @@ void LDDDiagLog(NSString *fmt, ...) {
     NSString *proc = [NSProcessInfo processInfo].processName ?: @"?";
     NSString *line = [NSString stringWithFormat:@"[%@] %@\n", proc, msg];
 
-    static NSArray<NSString *> *paths;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        NSMutableArray *arr = [NSMutableArray array];
-        NSFileManager *fm = [NSFileManager defaultManager];
-        // rootless：Dopamine 会给所有进程 /var/jb 的 sandbox extension
-        if ([fm fileExistsAtPath:@"/var/jb"]) {
-            [fm createDirectoryAtPath:@"/var/jb/tmp" withIntermediateDirectories:YES attributes:nil error:NULL];
-            [arr addObject:@"/var/jb/tmp/lowkey_diag.log"];
-            // kbd 等守护进程通常只能沿 /var/jb 这个 bind mount 访问用户目录
-            [fm createDirectoryAtPath:@"/var/jb/var/mobile/Library/Logs"
-                withIntermediateDirectories:YES attributes:nil error:NULL];
-            [arr addObject:@"/var/jb/var/mobile/Library/Logs/lowkey_diag.log"];
-        }
-        [fm createDirectoryAtPath:@"/var/mobile/Library/Logs"
-            withIntermediateDirectories:YES attributes:nil error:NULL];
-        [arr addObject:@"/var/mobile/Library/Logs/lowkey_diag.log"];
-        [arr addObject:@"/tmp/lowkey_diag.log"];
-        NSString *tmp = NSTemporaryDirectory();
-        if (tmp.length) [arr addObject:[tmp stringByAppendingPathComponent:@"lowkey_diag.log"]];
-        paths = [arr copy];
+    // 1.0.49：改到串行后台队列落盘。以前是同步 fopen/fwrite/fclose 最多 5 个
+    // 路径，而键盘 layoutSubviews / setKeyboardState 里的日志正好在主线程上，
+    // 每按一次键都要等 5 次磁盘写 —— 用户说的「有点卡」有一半来自这里。
+    static dispatch_queue_t q;
+    static dispatch_once_t qonce;
+    dispatch_once(&qonce, ^{
+        q = dispatch_queue_create("com.lowkey.diag.write", DISPATCH_QUEUE_SERIAL);
+        dispatch_set_target_queue(q, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
     });
-
-    const char *utf8 = line.UTF8String;
-    size_t len = strlen(utf8);
-    BOOL wroteAny = NO;
-    for (NSString *p in paths) {
-        FILE *f = fopen(p.UTF8String, "a");
-        if (!f) continue;
-        fwrite(utf8, 1, len, f);
-        fclose(f);
-        wroteAny = YES;
-    }
-    (void)wroteAny;
+    dispatch_async(q, ^{
+        @autoreleasepool {
+            const char *utf8 = line.UTF8String;
+            if (!utf8) return;
+            size_t len = strlen(utf8);
+            for (NSString *p in LDDDiagPaths()) {
+                FILE *f = fopen(p.UTF8String, "a");
+                if (!f) continue;
+                fwrite(utf8, 1, len, f);
+                fclose(f);
+            }
+        }
+    });
 }
 
 static NSArray<NSString *> *LDDSharedPrefsPaths(void) {
@@ -1582,16 +1604,17 @@ static UIImage *LDDEmojiPackRenderCoreText(NSString *emoji, CGFloat pt, CGFloat 
                 attributes:@{ (__bridge id)kCTFontAttributeName: (__bridge id)sized }];
             CTLineRef line = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)as);
             if (line) {
-                // 先量真实墨迹框再居中；量不到（位图字体偶尔给零）就退到排版框。
-                CGRect ib = CTLineGetImageBounds(line, ctx);
-                if (ib.size.width <= 0.01 || ib.size.height <= 0.01) {
-                    CGFloat asc = 0, desc = 0, lead = 0;
-                    double w = CTLineGetTypographicBounds(line, &asc, &desc, &lead);
-                    ib = CGRectMake(0, -desc, (CGFloat)w, (CGFloat)(asc + desc));
-                }
-                CGContextSetTextPosition(ctx,
-                                         (pt - ib.size.width) / 2.0 - ib.origin.x,
-                                         (pt - ib.size.height) / 2.0 - ib.origin.y);
+                // 用排版框（ascent/descent）居中。位图 emoji 的 image bounds
+                // 在部分系统上返回零或超大，用它算位置会把字整个推出画布，
+                // 画出来就是全透明 —— 和「绘制失败」长得一模一样。
+                CGFloat asc = 0, desc = 0, lead = 0;
+                double w = CTLineGetTypographicBounds(line, &asc, &desc, &lead);
+                CGFloat bw = (CGFloat)w, bh = asc + desc;
+                if (bw <= 0.01) bw = pt * 0.84;
+                if (bh <= 0.01) bh = pt * 0.84;
+                // UIKit 的 bitmap context 是 y 向下：基线往下 desc、往上 asc，
+                // 要让 (top+bottom)/2 == pt/2，基线 y = pt/2 + (asc - desc)/2。
+                CGContextSetTextPosition(ctx, (pt - bw) / 2.0, pt / 2.0 + (asc - desc) / 2.0);
                 CTLineDraw(line, ctx);
                 CFRelease(line);
             }
