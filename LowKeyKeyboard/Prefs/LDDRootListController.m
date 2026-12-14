@@ -1665,6 +1665,11 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
     NSString *inputMode = nil;
     NSString *lastRefresh = nil;
     NSString *lastRender = nil;
+    NSString *lastGlobalNotify = nil;
+    NSString *lastGlobalEvaluate = nil;
+    NSString *lastGlobalApplied = nil;
+    NSString *lastGlobalSkip = nil;
+    NSString *lastGlobalCand = nil;
     for (NSString *line in [content componentsSeparatedByString:@"\n"]) {
         if (![line hasPrefix:@"["]) continue;
         NSRange rb = [line rangeOfString:@"]"];
@@ -1685,6 +1690,11 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
         }
         if ([line containsString:@"[render] first key"]) lastRender = line;
         if ([line containsString:@"[refresh]"]) lastRefresh = line;
+        if ([line containsString:@"[global] prefs notify"]) lastGlobalNotify = line;
+        if ([line containsString:@"[global] evaluate"]) lastGlobalEvaluate = line;
+        if ([line containsString:@"[global] applied"]) lastGlobalApplied = line;
+        if ([line containsString:@"[global] SKIP"]) lastGlobalSkip = line;
+        if ([line containsString:@"[global] candidate pass"]) lastGlobalCand = line;
     }
 
     NSMutableString *s = [NSMutableString string];
@@ -1703,6 +1713,83 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
     if (lastRender.length) [s appendFormat:@"\n%@", lastRender];
     if (inputMode.length) [s appendFormat:@"\n当前输入法：%@", inputMode];
     if (lastRefresh.length) [s appendFormat:@"\n%@", lastRefresh];
+
+    // ── 神秘功能专项诊断：把「为什么不生效」直接写成人话 ──
+    LDDThemeManager *mgr = [LDDThemeManager shared];
+    BOOL anyOn = mgr.keyBorderEnabled || mgr.keyRadiusEnabled || mgr.keyGlowEnabled ||
+                 mgr.keyAnimEnabled || mgr.candidateColorEnabled;
+    [s appendString:@"\n— 神秘功能 —"];
+    [s appendFormat:@"\n总开关：%@；候选字：%@(%@)；边框：%@(%@ %.1f)；圆角：%@(%.0f)；光效：%@(%.1f)；动效：%@(%.1f)",
+        mgr.enabled ? @"开" : @"关",
+        mgr.candidateColorEnabled ? @"开" : @"关", mgr.candidateColorHex ?: @"",
+        mgr.keyBorderEnabled ? @"开" : @"关", mgr.keyBorderColorHex ?: @"", mgr.keyBorderWidth,
+        mgr.keyRadiusEnabled ? @"开" : @"关", mgr.keyRadius,
+        mgr.keyGlowEnabled ? @"开" : @"关", mgr.keyGlowRadius,
+        mgr.keyAnimEnabled ? @"开" : @"关", mgr.keyAnimStrength];
+    if (!anyOn) {
+        [s appendString:@"\n· 五组开关全是关闭状态，打开后才会生效"];
+    } else if (!mgr.enabled) {
+        [s appendString:@"\n⚠️ 首页「启用低调键盘」总开关是关的，神秘功能不会生效"];
+    } else if (!lastGlobalNotify && !lastGlobalEvaluate && !lastGlobalApplied && !lastGlobalSkip) {
+        [s appendString:@"\n⚠️ 键盘侧完全没有微调日志：要么装完还没注销/重启，要么键盘布局回调没触发。"];
+        [s appendString:@"\n   请打开任意输入框弹出一次键盘，再回来看这里"];
+    } else {
+        if (!lastGlobalNotify) {
+            [s appendString:@"\n⚠️ 注入进程没收到「设置已改」广播：改完开关后需要注销一次，或重新打开键盘"];
+        } else {
+            [s appendFormat:@"\n✅ 设置广播已送达：%@", lastGlobalNotify];
+        }
+        // 键盘侧最后一次「评估」和「跳过」哪个更新
+        NSRange rEval = [content rangeOfString:lastGlobalEvaluate ?: @"__none__" options:NSBackwardsSearch];
+        NSRange rSkip = [content rangeOfString:lastGlobalSkip ?: @"__none__" options:NSBackwardsSearch];
+        BOOL skipLater = lastGlobalSkip.length && (!lastGlobalEvaluate.length || rSkip.location > rEval.location);
+        if (skipLater) {
+            [s appendFormat:@"\n⚠️ 键盘侧跳过了微调：%@", lastGlobalSkip];
+        } else if (lastGlobalEvaluate.length) {
+            [s appendFormat:@"\n· 最近一次评估：%@", lastGlobalEvaluate];
+        }
+        if (lastGlobalApplied.length) {
+            // 读出 drawn 数，判断是真的画上了还是画了 0 颗
+            NSInteger drawn = -1;
+            NSRange rd = [lastGlobalApplied rangeOfString:@"drawn="];
+            if (rd.location != NSNotFound) drawn = [[lastGlobalApplied substringFromIndex:NSMaxRange(rd)] integerValue];
+            BOOL enabledZero = [lastGlobalApplied rangeOfString:@"enabled=0"].location != NSNotFound;
+            if (enabledZero) {
+                [s appendString:@"\n⚠️ 键盘侧读到总开关=0，微调不会生效（设置面板和键盘读到的偏好不一致）"];
+            } else if (drawn == 0) {
+                [s appendString:@"\n⚠️ 键格画了 0 颗：键盘几何没取到，微调无处可画"];
+            } else if (drawn > 0) {
+                [s appendFormat:@"\n✅ 已画到键盘：%@", lastGlobalApplied];
+            } else {
+                [s appendFormat:@"\n· %@", lastGlobalApplied];
+            }
+            // 偏好不一致检查：面板开着的项，键盘侧是否为 0
+            NSMutableArray<NSString *> *mismatch = [NSMutableArray array];
+            if (mgr.keyBorderEnabled && [lastGlobalApplied rangeOfString:@"border=0"].location != NSNotFound) [mismatch addObject:@"按键边框"];
+            if (mgr.keyRadiusEnabled && [lastGlobalApplied rangeOfString:@"radius=0"].location != NSNotFound) [mismatch addObject:@"按键圆角"];
+            if (mgr.keyGlowEnabled && [lastGlobalApplied rangeOfString:@"glow=0"].location != NSNotFound) [mismatch addObject:@"按键光效"];
+            if (mgr.keyAnimEnabled && [lastGlobalApplied rangeOfString:@"anim=0"].location != NSNotFound) [mismatch addObject:@"按键动效"];
+            if (mgr.candidateColorEnabled && [lastGlobalApplied rangeOfString:@"cand=0"].location != NSNotFound) [mismatch addObject:@"候选字颜色"];
+            if (mismatch.count) {
+                [s appendFormat:@"\n⚠️ 偏好没同步到键盘进程（面板开着但键盘读到关）：%@，试着注销一次", [mismatch componentsJoinedByString:@"、"]];
+            }
+        } else if (!lastGlobalSkip.length) {
+            [s appendString:@"\n⚠️ 键盘侧收到广播但还没执行微调：请弹出一次键盘"];
+        }
+        if (mgr.candidateColorEnabled) {
+            if (!lastGlobalCand.length) {
+                [s appendString:@"\n⚠️ 候选字改色：没执行过候选栏扫描（候选栏还没出现？）"];
+            } else {
+                BOOL noHit = [lastGlobalCand rangeOfString:@"hitViews=0"].location != NSNotFound ||
+                             [lastGlobalCand rangeOfString:@"labels=0"].location != NSNotFound;
+                if (noHit) {
+                    [s appendFormat:@"\n⚠️ 候选字改色没命中候选栏文字：%@", lastGlobalCand];
+                } else {
+                    [s appendFormat:@"\n✅ 候选字改色命中：%@", lastGlobalCand];
+                }
+            }
+        }
+    }
 
     // 冲突排查：同目录里还有哪些 dylib 也引用键盘类。
     // 两个 tweak 同时改键帽背景时，谁最后写谁生效，表现出来就是
