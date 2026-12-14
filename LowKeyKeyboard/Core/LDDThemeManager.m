@@ -1462,6 +1462,9 @@ static CTFontRef LDDEmojiPackFonts[2] = { NULL, NULL };
 static int LDDEmojiPackFontCount = 0;
 static dispatch_once_t LDDEmojiPackFontOnce;
 
+// 前向声明：探测通道的日志里要打印码点文件名，而它定义在下面。
+static NSString *LDDEmojiPackFileName(NSString *emoji);
+
 static void LDDEmojiPackPrepareFonts(void) {
     dispatch_once(&LDDEmojiPackFontOnce, ^{
         CTFontRef f1 = LDDEmojiPackProbeFont();
