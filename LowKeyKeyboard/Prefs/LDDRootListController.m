@@ -11,6 +11,43 @@
 #import "../Core/LDDTheme.h"
 #import "../Core/LDDLexiconManager.h"
 
+static UIColor *LDDHexColor(NSString *hex) {
+    if (![hex isKindOfClass:[NSString class]] || hex.length == 0) return nil;
+    NSString *s = [hex stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if ([s hasPrefix:@"#"]) s = [s substringFromIndex:1];
+    if (s.length == 3) {
+        s = [NSString stringWithFormat:@"%c%c%c%c%c%c",
+             [s characterAtIndex:0], [s characterAtIndex:0],
+             [s characterAtIndex:1], [s characterAtIndex:1],
+             [s characterAtIndex:2], [s characterAtIndex:2]];
+    }
+    if (s.length != 6 && s.length != 8) return nil;
+    unsigned int v = 0;
+    NSScanner *sc = [NSScanner scannerWithString:s];
+    if (![sc scanHexInt:&v]) return nil;
+    if (s.length == 6) {
+        return [UIColor colorWithRed:((v >> 16) & 0xFF) / 255.0 green:((v >> 8) & 0xFF) / 255.0
+                                blue:(v & 0xFF) / 255.0 alpha:1.0];
+    }
+    return [UIColor colorWithRed:((v >> 24) & 0xFF) / 255.0 green:((v >> 16) & 0xFF) / 255.0
+                            blue:((v >> 8) & 0xFF) / 255.0 alpha:(v & 0xFF) / 255.0];
+}
+
+static NSString *LDDHexStringFromColor(UIColor *color) {
+    if (!color) return @"#000000";
+    CGFloat r = 0, g = 0, b = 0, a = 1;
+    if (![color getRed:&r green:&g blue:&b alpha:&a]) {
+        CGFloat w = 0;
+        if ([color getWhite:&w alpha:&a]) { r = g = b = w; }
+    }
+    if (a < 0.999) {
+        return [NSString stringWithFormat:@"#%02X%02X%02X%02X",
+                (int)round(r * 255), (int)round(g * 255), (int)round(b * 255), (int)round(a * 255)];
+    }
+    return [NSString stringWithFormat:@"#%02X%02X%02X",
+            (int)round(r * 255), (int)round(g * 255), (int)round(b * 255)];
+}
+
 #pragma mark - PreferenceLoader 基类声明（运行时由 Preferences 框架提供）
 
 @interface PSListController : UIViewController
@@ -321,7 +358,7 @@ static const CGFloat kLDDDeleteWidth = 74.0;
 
 #pragma mark - 设置控制器
 
-@interface LDDRootListController : PSListController <UIDocumentPickerDelegate, UINavigationControllerDelegate> {
+@interface LDDRootListController : PSListController <UIDocumentPickerDelegate, UINavigationControllerDelegate, UIColorPickerViewControllerDelegate> {
     NSArray *_l_specifiers;
 }
 @property (nonatomic, strong) UIScrollView *scrollView;
@@ -355,6 +392,17 @@ static const CGFloat kLDDDeleteWidth = 74.0;
 @property (nonatomic, strong) NSMutableArray<UIView *> *toolViews;
 - (UIView *)buildToolsEntryCard;
 - (void)openToolsTapped;
+// 按键调节（1.0.63）
+@property (nonatomic, strong) NSMutableDictionary<NSNumber *, UILabel *> *tweakValueLabels;
+@property (nonatomic, strong) NSMutableDictionary<NSNumber *, UIView *> *tweakDetailViews;
+@property (nonatomic, strong) NSMutableDictionary<NSNumber *, UIButton *> *tweakColorButtons;
+@property (nonatomic, assign) NSInteger activeColorTag;
+- (UIView *)buildKeyTweakCard;
+- (void)tweakSwitchChanged:(UISwitch *)sender;
+- (void)tweakSliderChanged:(UISlider *)sender;
+- (void)tweakColorButtonTapped:(UIButton *)sender;
+- (void)updateTweakControlsEnabled;
+- (void)updateTweakColorButton:(UIButton *)button hex:(NSString *)hex;
 - (NSString *)captureStatusText;
 - (void)reloadCaptureRows;
 - (void)startSystemKeyCapture;
@@ -514,6 +562,295 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
     return label;
 }
 
+#pragma mark - 按键调节（1.0.63）
+
+- (UISwitch *)tweakSwitchOn:(BOOL)on tag:(NSInteger)tag color:(UIColor *)tint {
+    UISwitch *sw = [[UISwitch alloc] init];
+    sw.translatesAutoresizingMaskIntoConstraints = NO;
+    sw.on = on;
+    sw.tag = tag;
+    if (tint) sw.onTintColor = tint;
+    sw.transform = CGAffineTransformMakeScale(0.88, 0.88);
+    [sw addTarget:self action:@selector(tweakSwitchChanged:) forControlEvents:UIControlEventValueChanged];
+    return sw;
+}
+
+- (UIView *)tweakHeaderWithIcon:(NSString *)iconName
+                           title:(NSString *)title
+                              sw:(UISwitch *)sw
+                            tint:(UIColor *)tint {
+    UIView *row = [[UIView alloc] init];
+    row.translatesAutoresizingMaskIntoConstraints = NO;
+
+    UIImageView *icon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:iconName]];
+    icon.translatesAutoresizingMaskIntoConstraints = NO;
+    icon.tintColor = tint;
+    icon.contentMode = UIViewContentModeScaleAspectFit;
+    [row addSubview:icon];
+
+    UILabel *lab = [self labelWithText:title
+                                  font:[UIFont systemFontOfSize:14.5 weight:UIFontWeightSemibold]
+                                 color:[UIColor labelColor]];
+    lab.translatesAutoresizingMaskIntoConstraints = NO;
+    [row addSubview:lab];
+    [row addSubview:sw];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [row.heightAnchor constraintEqualToConstant:32],
+        [icon.leadingAnchor constraintEqualToAnchor:row.leadingAnchor],
+        [icon.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
+        [icon.widthAnchor constraintEqualToConstant:20],
+        [icon.heightAnchor constraintEqualToConstant:20],
+        [lab.leadingAnchor constraintEqualToAnchor:icon.trailingAnchor constant:10],
+        [lab.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
+        [lab.trailingAnchor constraintLessThanOrEqualToAnchor:sw.leadingAnchor constant:-8],
+        [sw.trailingAnchor constraintEqualToAnchor:row.trailingAnchor],
+        [sw.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
+    ]];
+    return row;
+}
+
+- (UIView *)tweakSliderRowWithSlider:(UISlider *)slider text:(NSString *)text tag:(NSInteger)tag {
+    UILabel *val = [self labelWithText:text
+                                  font:[UIFont systemFontOfSize:12 weight:UIFontWeightMedium]
+                                 color:[UIColor secondaryLabelColor]];
+    val.translatesAutoresizingMaskIntoConstraints = NO;
+    val.textAlignment = NSTextAlignmentRight;
+    [val.widthAnchor constraintEqualToConstant:54].active = YES;
+    if (!self.tweakValueLabels) self.tweakValueLabels = [NSMutableDictionary dictionary];
+    self.tweakValueLabels[@(tag)] = val;
+
+    UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[slider, val]];
+    row.axis = UILayoutConstraintAxisHorizontal;
+    row.spacing = 8;
+    row.alignment = UIStackViewAlignmentCenter;
+    return row;
+}
+
+- (UISlider *)tweakSliderMin:(float)minV max:(float)maxV value:(float)value tag:(NSInteger)tag {
+    UISlider *sl = [[UISlider alloc] init];
+    sl.translatesAutoresizingMaskIntoConstraints = NO;
+    sl.minimumValue = minV;
+    sl.maximumValue = maxV;
+    sl.value = value;
+    sl.tag = tag;
+    [sl addTarget:self action:@selector(tweakSliderChanged:) forControlEvents:UIControlEventValueChanged];
+    return sl;
+}
+
+- (UIButton *)tweakColorButtonWithHex:(NSString *)hex tag:(NSInteger)tag {
+    UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
+    btn.translatesAutoresizingMaskIntoConstraints = NO;
+    btn.tag = tag;
+    btn.layer.cornerRadius = 8;
+    btn.layer.borderWidth = 1;
+    btn.layer.borderColor = [UIColor separatorColor].CGColor;
+    btn.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
+    [btn addTarget:self action:@selector(tweakColorButtonTapped:) forControlEvents:UIControlEventTouchUpInside];
+    [btn.heightAnchor constraintEqualToConstant:34].active = YES;
+    if (!self.tweakColorButtons) self.tweakColorButtons = [NSMutableDictionary dictionary];
+    self.tweakColorButtons[@(tag)] = btn;
+    [self updateTweakColorButton:btn hex:hex];
+    return btn;
+}
+
+- (void)updateTweakColorButton:(UIButton *)button hex:(NSString *)hex {
+    if (!button) return;
+    NSString *upper = [(hex ?: @"#000000") uppercaseString];
+    UIColor *c = LDDHexColor(upper) ?: [UIColor labelColor];
+    button.backgroundColor = c;
+    [button setTitle:[NSString stringWithFormat:@"点击改色  %@", upper] forState:UIControlStateNormal];
+    CGFloat r = 0, g = 0, b = 0, a = 1;
+    if (![c getRed:&r green:&g blue:&b alpha:&a]) { r = g = b = 0; }
+    CGFloat luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    [button setTitleColor:(luma > 0.6 ? [UIColor blackColor] : [UIColor whiteColor])
+                 forState:UIControlStateNormal];
+}
+
+- (UIView *)tweakDetailStack:(NSArray<UIView *> *)views {
+    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:views];
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.spacing = 8;
+    return stack;
+}
+
+- (UIView *)buildKeyTweakCard {
+    LDDThemeManager *m = [LDDThemeManager shared];
+    self.tweakValueLabels = [NSMutableDictionary dictionary];
+    self.tweakDetailViews = [NSMutableDictionary dictionary];
+    self.tweakColorButtons = [NSMutableDictionary dictionary];
+
+    UIView *card = [[UIView alloc] init];
+    card.translatesAutoresizingMaskIntoConstraints = NO;
+    card.backgroundColor = [UIColor secondarySystemBackgroundColor];
+    card.layer.cornerRadius = 16;
+    if (@available(iOS 13.0, *)) card.layer.cornerCurve = kCACornerCurveContinuous;
+
+    UIStackView *stack = [[UIStackView alloc] init];
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.spacing = 14;
+
+    UILabel *head = [self labelWithText:@"按键调节"
+                                   font:[UIFont systemFontOfSize:15.5 weight:UIFontWeightSemibold]
+                                  color:[UIColor labelColor]];
+    UILabel *sub = [self labelWithText:@"全部默认关闭，打开后立即生效"
+                                  font:[UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular]
+                                 color:[UIColor secondaryLabelColor]];
+    [stack addArrangedSubview:head];
+    [stack addArrangedSubview:sub];
+    [stack setCustomSpacing:2 afterView:head];
+
+    // 1 候选字颜色
+    UISwitch *sw1 = [self tweakSwitchOn:m.candidateColorEnabled tag:1 color:[UIColor systemPurpleColor]];
+    UIView *h1 = [self tweakHeaderWithIcon:@"textformat" title:@"修改候选字颜色" sw:sw1 tint:[UIColor systemPurpleColor]];
+    UIButton *c1 = [self tweakColorButtonWithHex:m.candidateColorHex tag:21];
+    UIView *d1 = [self tweakDetailStack:@[c1]];
+    self.tweakDetailViews[@(1)] = d1;
+    [stack addArrangedSubview:h1];
+    [stack addArrangedSubview:d1];
+    [stack setCustomSpacing:6 afterView:h1];
+
+    // 2 按键边框 + 色值 + 粗细
+    UISwitch *sw2 = [self tweakSwitchOn:m.keyBorderEnabled tag:2 color:[UIColor systemBlueColor]];
+    UIView *h2 = [self tweakHeaderWithIcon:@"square.dashed" title:@"开启按键边框" sw:sw2 tint:[UIColor systemBlueColor]];
+    UIButton *c2 = [self tweakColorButtonWithHex:m.keyBorderColorHex tag:22];
+    UISlider *bwSlider = [self tweakSliderMin:0.5 max:4.0 value:m.keyBorderWidth tag:12];
+    UIView *bwRow = [self tweakSliderRowWithSlider:bwSlider
+                                              text:[NSString stringWithFormat:@"%.1f", m.keyBorderWidth]
+                                               tag:12];
+    UIView *d2 = [self tweakDetailStack:@[c2, bwRow]];
+    self.tweakDetailViews[@(2)] = d2;
+    [stack addArrangedSubview:h2];
+    [stack addArrangedSubview:d2];
+    [stack setCustomSpacing:6 afterView:h2];
+
+    // 3 按键圆角
+    UISwitch *sw3 = [self tweakSwitchOn:m.keyRadiusEnabled tag:3 color:[UIColor systemTealColor]];
+    UIView *h3 = [self tweakHeaderWithIcon:@"app" title:@"按键圆角" sw:sw3 tint:[UIColor systemTealColor]];
+    UISlider *rSlider = [self tweakSliderMin:0.0 max:24.0 value:m.keyRadius tag:13];
+    UIView *rRow = [self tweakSliderRowWithSlider:rSlider
+                                             text:[NSString stringWithFormat:@"%.0f", m.keyRadius]
+                                              tag:13];
+    UIView *d3 = [self tweakDetailStack:@[rRow]];
+    self.tweakDetailViews[@(3)] = d3;
+    [stack addArrangedSubview:h3];
+    [stack addArrangedSubview:d3];
+    [stack setCustomSpacing:6 afterView:h3];
+
+    // 4 按键光效
+    UISwitch *sw4 = [self tweakSwitchOn:m.keyGlowEnabled tag:4 color:[UIColor systemYellowColor]];
+    UIView *h4 = [self tweakHeaderWithIcon:@"lightbulb" title:@"按键光效" sw:sw4 tint:[UIColor systemYellowColor]];
+    UISlider *gSlider = [self tweakSliderMin:0.0 max:20.0 value:m.keyGlowRadius tag:14];
+    UIView *gRow = [self tweakSliderRowWithSlider:gSlider
+                                             text:[NSString stringWithFormat:@"%.0f", m.keyGlowRadius]
+                                              tag:14];
+    UIView *d4 = [self tweakDetailStack:@[gRow]];
+    self.tweakDetailViews[@(4)] = d4;
+    [stack addArrangedSubview:h4];
+    [stack addArrangedSubview:d4];
+    [stack setCustomSpacing:6 afterView:h4];
+
+    // 5 按键动效
+    UISwitch *sw5 = [self tweakSwitchOn:m.keyAnimEnabled tag:5 color:[UIColor systemPinkColor]];
+    UIView *h5 = [self tweakHeaderWithIcon:@"hand.tap" title:@"按键动效" sw:sw5 tint:[UIColor systemPinkColor]];
+    UISlider *aSlider = [self tweakSliderMin:0.0 max:1.0 value:m.keyAnimStrength tag:15];
+    UIView *aRow = [self tweakSliderRowWithSlider:aSlider
+                                             text:[NSString stringWithFormat:@"%.0f%%", m.keyAnimStrength * 100]
+                                              tag:15];
+    UIView *d5 = [self tweakDetailStack:@[aRow]];
+    self.tweakDetailViews[@(5)] = d5;
+    [stack addArrangedSubview:h5];
+    [stack addArrangedSubview:d5];
+    [stack setCustomSpacing:6 afterView:h5];
+
+    [card addSubview:stack];
+    [NSLayoutConstraint activateConstraints:@[
+        [stack.topAnchor constraintEqualToAnchor:card.topAnchor constant:14],
+        [stack.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16],
+        [stack.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16],
+        [stack.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-14],
+    ]];
+
+    [self updateTweakControlsEnabled];
+    return card;
+}
+
+- (void)updateTweakControlsEnabled {
+    LDDThemeManager *m = [LDDThemeManager shared];
+    NSArray<NSNumber *> *flags = @[@(m.candidateColorEnabled), @(m.keyBorderEnabled),
+                                   @(m.keyRadiusEnabled), @(m.keyGlowEnabled), @(m.keyAnimEnabled)];
+    for (NSInteger i = 0; i < flags.count; i++) {
+        UIView *detail = self.tweakDetailViews[@(i + 1)];
+        BOOL on = flags[i].boolValue;
+        detail.alpha = on ? 1.0 : 0.45;
+        detail.userInteractionEnabled = on;
+    }
+}
+
+- (void)tweakSwitchChanged:(UISwitch *)sender {
+    LDDThemeManager *m = [LDDThemeManager shared];
+    switch (sender.tag) {
+        case 1: m.candidateColorEnabled = sender.isOn; break;
+        case 2: m.keyBorderEnabled = sender.isOn; break;
+        case 3: m.keyRadiusEnabled = sender.isOn; break;
+        case 4: m.keyGlowEnabled = sender.isOn; break;
+        case 5: m.keyAnimEnabled = sender.isOn; break;
+        default: break;
+    }
+    [self updateTweakControlsEnabled];
+}
+
+- (void)tweakSliderChanged:(UISlider *)sender {
+    LDDThemeManager *m = [LDDThemeManager shared];
+    UILabel *val = self.tweakValueLabels[@(sender.tag)];
+    switch (sender.tag) {
+        case 12:
+            m.keyBorderWidth = sender.value;
+            val.text = [NSString stringWithFormat:@"%.1f", sender.value];
+            break;
+        case 13:
+            m.keyRadius = sender.value;
+            val.text = [NSString stringWithFormat:@"%.0f", sender.value];
+            break;
+        case 14:
+            m.keyGlowRadius = sender.value;
+            val.text = [NSString stringWithFormat:@"%.0f", sender.value];
+            break;
+        case 15:
+            m.keyAnimStrength = sender.value;
+            val.text = [NSString stringWithFormat:@"%.0f%%", sender.value * 100];
+            break;
+        default: break;
+    }
+}
+
+- (void)tweakColorButtonTapped:(UIButton *)sender {
+    self.activeColorTag = sender.tag;
+    LDDThemeManager *m = [LDDThemeManager shared];
+    NSString *hex = (sender.tag == 21) ? m.candidateColorHex : m.keyBorderColorHex;
+    UIColorPickerViewController *picker = [[UIColorPickerViewController alloc] init];
+    picker.delegate = self;
+    picker.supportsAlpha = (sender.tag == 22);
+    picker.selectedColor = LDDHexColor(hex) ?: [UIColor labelColor];
+    [self presentViewController:picker animated:YES completion:nil];
+}
+
+- (void)colorPickerViewController:(UIColorPickerViewController *)viewController
+                   didSelectColor:(UIColor *)color
+                     continuously:(BOOL)continuously {
+    if (continuously) return;
+    NSString *hex = LDDHexStringFromColor(color);
+    LDDThemeManager *m = [LDDThemeManager shared];
+    if (self.activeColorTag == 21) {
+        m.candidateColorHex = hex;
+    } else if (self.activeColorTag == 22) {
+        m.keyBorderColorHex = hex;
+    }
+    UIButton *btn = self.tweakColorButtons[@(self.activeColorTag)];
+    [self updateTweakColorButton:btn hex:hex];
+}
+
 #pragma mark - 二级页面入口
 
 - (UIView *)buildToolsEntryCard {
@@ -535,7 +872,7 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
     title.translatesAutoresizingMaskIntoConstraints = NO;
     [btn addSubview:title];
 
-    UILabel *desc = [self labelWithText:@"导入素材 · 抓取皮肤 · 表情包 · 词库 · 运行诊断"
+    UILabel *desc = [self labelWithText:@"按键调节 · 导入素材 · 抓取皮肤 · 词库 · 诊断"
                                    font:[UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular]
                                   color:[UIColor secondaryLabelColor]];
     desc.translatesAutoresizingMaskIntoConstraints = NO;
@@ -590,6 +927,8 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
     // 导入 / 抓取 / 表情包 / 词库 / 诊断 全部收进二级页面，这里先收集
     NSMutableArray<UIView *> *toolViews = [NSMutableArray array];
     self.toolViews = toolViews;
+    // 按键调节放二级页面最上面，最常用
+    [toolViews addObject:[self buildKeyTweakCard]];
     self.scrollView = [[UIScrollView alloc] initWithFrame:CGRectZero];
     self.scrollView.translatesAutoresizingMaskIntoConstraints = NO;
     self.scrollView.alwaysBounceVertical = YES;
