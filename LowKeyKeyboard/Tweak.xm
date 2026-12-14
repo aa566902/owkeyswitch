@@ -66,6 +66,8 @@ static NSInteger gLDDApplyVersion = 1;
 static BOOL gLDDDidDumpHierarchy = NO;
 
 static NSArray<NSDictionary *> *LDDKeyplaneKeyRects(UIView *layout);
+static NSArray<NSDictionary *> *LDDGeometryFromKeySubviews(UIView *layout);
+static void LDDStyleKeySubviewsDirectly(UIView *layout, LDDTheme *theme);
 static NSString *LDDKeyplaneName(UIView *layout);
 static NSArray<UIView *> *LDDVisibleKeyboardLayouts(void);
 static void LDDCollectLayoutsInView(UIView *view, NSMutableOrderedSet<UIView *> *out);
@@ -908,7 +910,9 @@ static void LDDApplyCandidateTextColor(UIView *layout, NSArray<UIColor *> *color
             [queue removeObjectAtIndex:0];
             NSString *cls = NSStringFromClass([v class]) ?: @"";
             BOOL hit = [cls rangeOfString:@"Candidate" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-                       [cls rangeOfString:@"Prediction" options:NSCaseInsensitiveSearch].location != NSNotFound;
+                       [cls rangeOfString:@"Prediction" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                       [cls rangeOfString:@"Suggestion" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                       [cls rangeOfString:@"TypedString" options:NSCaseInsensitiveSearch].location != NSNotFound;
             if (hit) {
                 gLDDCandHitViews++;
                 if (hitClasses.count < 6) [hitClasses addObject:cls];
@@ -1086,10 +1090,11 @@ static void LDDApplyKeyImageOverlay(id object, LDDTheme *theme) {
 
     if (!hasSkin && !globalVisual) {
         if (overlay) overlay.hidden = YES;
-        static NSTimeInterval lastOff;
+        static char kLastOffKey;
         NSTimeInterval nowOff = [NSDate date].timeIntervalSince1970;
-        if (gm.candidateColorEnabled || nowOff - lastOff > 8.0) {
-            if (!gm.candidateColorEnabled) lastOff = nowOff;
+        NSNumber *lastOff = objc_getAssociatedObject(layout, &kLastOffKey);
+        if (!lastOff || nowOff - lastOff.doubleValue > 2.0) {
+            objc_setAssociatedObject(layout, &kLastOffKey, @(nowOff), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             LDDDiagLog(@"[global] evaluate layout=%@ enabled=%d theme=%@ systemDefault=%d hasSkin=%d global=%d border=%d radius=%d glow=%d anim=%d cand=%d -> nothing to draw",
                        NSStringFromClass([layout class]), LDDIsEnabled(), theme.name ?: @"(nil)",
                        theme ? theme.systemDefault : 1, hasSkin, globalVisual,
@@ -1105,19 +1110,45 @@ static void LDDApplyKeyImageOverlay(id object, LDDTheme *theme) {
     if (geo.count < 30) geo = LDDComplete26GridGeometry(layout, geo);
     NSString *planeName = LDDKeyplaneName(layout);
     // 仍然不够（原生键盘一个锚点都没有 / 原生皮肤没有几何）：用标准 26 键比例兜底
-    if (geo.count < 30 && LDDIsLetterPlane(planeName)) {
+    if (geo.count < 30 && (LDDIsLetterPlane(planeName) || (!skinActive && globalVisual))) {
         NSArray<NSDictionary *> *fallback = LDDDefaultGridGeometry(layout);
         if (fallback.count > geo.count) geo = fallback;
+    }
+    // 1.0.70：原生模式下如果连标准网格都没拿到，再用真正存在的键视图 frame 兜底。
+    // iOS 16/17 不同小版本里 keyplane 结构变过，按类名/尺寸收集一遍比猜网格稳。
+    if (geo.count < 8 && !skinActive) {
+        NSArray<NSDictionary *> *byViews = LDDGeometryFromKeySubviews(layout);
+        if (byViews.count > geo.count) geo = byViews;
     }
     // 几何拿不到（键盘还没排好 / 这版系统换了 keyplane 结构）也继续：
     // 纯配色皮肤只靠 overlay 铺底色就能生效，不该因为拿不到键位就直接放弃。
     BOOL hasPlaneBg = skinActive && (theme.keyboardBackground != nil || theme.keyboardBackgroundImage != nil);
     if (geo.count < 8 && !hasPlaneBg) {
+        // 1.0.69 之前这里直接 return，且只有边框/光效靠透明键格时才可见。
+        // 1.0.70 起：把边框/圆角/光晕直接画到已存在的键视图上作为最后兜底。
+        if (globalVisual && !skinActive) {
+            LDDStyleKeySubviewsDirectly(layout, theme);
+        }
         if (overlay) overlay.hidden = YES;
         LDDDiagLog(@"[global] SKIP layout=%@ no geometry: plane=%@ bounds=%.0fx%.0f geo=%lu hasSkin=%d global=%d",
                    NSStringFromClass([layout class]), planeName ?: @"", layout.bounds.size.width,
                    layout.bounds.size.height, (unsigned long)geo.count, hasSkin, globalVisual);
         return;
+    }
+
+    {
+        static char kEnterLogKey;
+        NSTimeInterval nowE = [NSDate date].timeIntervalSince1970;
+        NSNumber *lastE = objc_getAssociatedObject(layout, &kEnterLogKey);
+        if (!lastE || nowE - lastE.doubleValue > 1.5) {
+            objc_setAssociatedObject(layout, &kEnterLogKey, @(nowE), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            LDDDiagLog(@"[global] draw pass layout=%@ plane=%@ bounds=%.0fx%.0f geo=%lu skin=%d sd=%d border=%d radius=%d glow=%d anim=%d cand=%d",
+                       NSStringFromClass([layout class]), planeName ?: @"",
+                       layout.bounds.size.width, layout.bounds.size.height,
+                       (unsigned long)geo.count, hasSkin, theme ? theme.systemDefault : 1,
+                       gm.keyBorderEnabled, gm.keyRadiusEnabled, gm.keyGlowEnabled,
+                       gm.keyAnimEnabled, gm.candidateColorEnabled);
+        }
     }
 
     // 当前是哪一页：同一套皮肤里全键盘和九宫格都有 1~9、空格，尺寸差一倍。
@@ -1138,9 +1169,15 @@ static void LDDApplyKeyImageOverlay(id object, LDDTheme *theme) {
         overlay.userInteractionEnabled = NO;
         overlay.tag = 7799;
         overlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        // 1.0.70：zPosition 拉高。只靠 bringSubviewToFront 不够 —— 系统在键盘
+        // 刷新后会重新插入/重排 keyplane 位图视图，覆盖层会被压到下面看不见。
+        // zPosition 属于图层排序，后插入的兄弟视图也盖不住它。
+        overlay.layer.zPosition = 1000.0;
+        overlay.layer.masksToBounds = NO;
         [layout addSubview:overlay];
         objc_setAssociatedObject(layout, &kLDDKeyOverlayKey, overlay, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    overlay.layer.zPosition = 1000.0;
     if (!CGRectEqualToRect(overlay.frame, layout.bounds)) overlay.frame = layout.bounds;
 
     if ([objc_getAssociatedObject(layout, &kLDDKeyOverlaySigKey) isEqual:sig]) {
@@ -1296,10 +1333,15 @@ static void LDDApplyKeyImageOverlay(id object, LDDTheme *theme) {
             drawn++;
         }
     }
+    if (drawn == 0 && globalVisual && !skinActive) {
+        // 网格内容一个都没画出来时，退一步直接给真实键视图描边
+        LDDStyleKeySubviewsDirectly(layout, theme);
+    }
     overlay.hidden = (drawn == 0 && !(skinActive && theme.keyboardBackgroundImage) && overlayBase == nil);
 
     // overlay 永远置于 layout 最上层，避免被 keyplane 位图盖住
     if (overlay.superview) [overlay.superview bringSubviewToFront:overlay];
+    overlay.layer.zPosition = 1000.0;
     LDDDiagLog(@"[overlay] key images drawn=%ld of %lu keys, global=%d (border=%d r=%.1f radius=%d %.1f glow=%d %.1f anim=%d %.2f)",
                (long)drawn, (unsigned long)geo.count, globalVisual,
                gm.keyBorderEnabled, gm.keyBorderWidth,
@@ -1509,8 +1551,12 @@ static void LDDRefreshKeyboards(BOOL force) {
             [layouts addObject:layout];
         }
         for (UIView *layout in layouts) {
-            LDDRegisterLayout(layout);
-            LDDApplyKeyImageOverlay(layout, nil);
+            @try {
+                LDDRegisterLayout(layout);
+                LDDApplyKeyImageOverlay(layout, nil);
+            } @catch (NSException *e) {
+                LDDDiagLog(@"[error] systemDefault apply %@: %@", NSStringFromClass([layout class]), e);
+            }
         }
         LDDDiagLog(@"[global] systemDefault pass: windows=%lu layouts=%lu registry=%lu",
                    (unsigned long)windows.count, (unsigned long)layouts.count,
@@ -2062,6 +2108,97 @@ static BOOL LDDGridFit(const CGFloat *xs, const CGFloat *ys, NSInteger n,
     return YES;
 }
 
+/// 1.0.70：从布局子树里真实存在的键视图收集几何。
+/// 用来兜底那些 keyplane.keys 没有 frame / 结构换代的系统版本。
+static NSArray<NSDictionary *> *LDDGeometryFromKeySubviews(UIView *layout) {
+    if (!layout) return @[];
+    NSMutableArray<NSDictionary *> *out = [NSMutableArray array];
+    NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:layout];
+    NSInteger guard = 0;
+    CGRect bounds = layout.bounds;
+    while (queue.count && guard++ < 1200) {
+        UIView *v = queue.firstObject;
+        [queue removeObjectAtIndex:0];
+        if (v != layout) {
+            NSString *cls = NSStringFromClass([v class]) ?: @"";
+            BOOL looksKey = ([cls rangeOfString:@"KeyView"].location != NSNotFound ||
+                             [cls rangeOfString:@"KeyCap"].location != NSNotFound ||
+                             [cls rangeOfString:@"KeyButton"].location != NSNotFound) &&
+                            [cls rangeOfString:@"Keyplane"].location == NSNotFound &&
+                            [cls rangeOfString:@"Keyboard"].location == NSNotFound;
+            if (looksKey) {
+                CGRect r = [v convertRect:v.bounds toView:layout];
+                if (r.size.width >= 16 && r.size.width <= bounds.size.width &&
+                    r.size.height >= 16 && r.size.height <= 120 &&
+                    CGRectIntersectsRect(r, bounds)) {
+                    [out addObject:@{ @"name": @"",
+                                      @"display": @"",
+                                      @"rect": [NSValue valueWithCGRect:r] }];
+                }
+                continue;
+            }
+        }
+        for (UIView *sub in v.subviews) [queue addObject:sub];
+    }
+    if (out.count) {
+        LDDDiagLog(@"[global] geometry from %lu key subviews (layout bounds=%.0fx%.0f)",
+                   (unsigned long)out.count, bounds.size.width, bounds.size.height);
+    }
+    return out;
+}
+
+/// 1.0.70：最后兜底 —— 直接把圆角/边框/光晕设到真实键视图的 layer 上。
+/// 不走 overlay 网格，哪怕几何提取彻底失败也能看到效果。
+static void LDDStyleKeySubviewsDirectly(UIView *layout, LDDTheme *theme) {
+    if (!layout) return;
+    LDDThemeManager *m = [LDDThemeManager shared];
+    BOOL any = m.keyBorderEnabled || m.keyRadiusEnabled || m.keyGlowEnabled;
+    if (!any) return;
+    CGRect bounds = layout.bounds;
+    NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:layout];
+    NSInteger guard = 0, styled = 0;
+    while (queue.count && guard++ < 1200) {
+        UIView *v = queue.firstObject;
+        [queue removeObjectAtIndex:0];
+        if (v != layout) {
+            NSString *cls = NSStringFromClass([v class]) ?: @"";
+            BOOL looksKey = ([cls rangeOfString:@"KeyView"].location != NSNotFound ||
+                             [cls rangeOfString:@"KeyCap"].location != NSNotFound ||
+                             [cls rangeOfString:@"KeyButton"].location != NSNotFound) &&
+                            [cls rangeOfString:@"Keyplane"].location == NSNotFound &&
+                            [cls rangeOfString:@"Keyboard"].location == NSNotFound;
+            CGRect r = [v convertRect:v.bounds toView:layout];
+            if (looksKey && r.size.width >= 16 && r.size.width <= bounds.size.width &&
+                r.size.height >= 16 && r.size.height <= 120) {
+                CALayer *layer = v.layer;
+                if (m.keyRadiusEnabled) {
+                    CGFloat maxR = MIN(v.bounds.size.width, v.bounds.size.height) / 2.0;
+                    layer.cornerRadius = MIN(MAX(0.0, m.keyRadius), maxR);
+                }
+                if (m.keyBorderEnabled) {
+                    UIColor *bc = LDDColorFromHexString(m.keyBorderColorHex) ?: [UIColor blackColor];
+                    layer.borderWidth = m.keyBorderWidth;
+                    layer.borderColor = bc.CGColor;
+                }
+                if (m.keyGlowEnabled) {
+                    layer.masksToBounds = NO;
+                    layer.shadowColor = [UIColor colorWithHue:0.82 saturation:0.82 brightness:1.0 alpha:1.0].CGColor;
+                    layer.shadowRadius = MAX(0.5, m.keyGlowRadius);
+                    layer.shadowOpacity = 0.55;
+                    layer.shadowOffset = CGSizeZero;
+                    layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:v.bounds
+                                                                  cornerRadius:layer.cornerRadius].CGPath;
+                }
+                styled++;
+                continue;
+            }
+        }
+        for (UIView *sub in v.subviews) [queue addObject:sub];
+    }
+    LDDDiagLog(@"[global] direct key-subview style: styled=%ld layout=%@ bounds=%.0fx%.0f",
+               (long)styled, NSStringFromClass([layout class]), bounds.size.width, bounds.size.height);
+}
+
 static NSArray<NSDictionary *> *LDDComplete26GridGeometry(UIView *layout,
                                                           NSArray<NSDictionary *> *geo) {
     if (!layout || geo.count >= 30) return geo;
@@ -2150,7 +2287,7 @@ static BOOL LDDIsLetterPlane(NSString *plane) {
 
 static NSArray<NSDictionary *> *LDDDefaultGridGeometry(UIView *layout) {
     CGRect b = layout.bounds;
-    if (b.size.width < 200 || b.size.height < 110 || b.size.height > 460) return @[];
+    if (b.size.width < 180 || b.size.height < 90 || b.size.height > 580) return @[];
     CGFloat px = b.size.width / 10.0;
     CGFloat py = b.size.height / 4.0;
     CGFloat keyH = py * 0.86;
@@ -4621,6 +4758,11 @@ static BOOL gLDDLoggedLayoutDump = NO;
 // 类名识别用启发式，能覆盖不同版本的真实类名差异。
 %hook UIKBKeyplaneView
 
+- (void)didMoveToWindow {
+    %orig;
+    dispatch_async(dispatch_get_main_queue(), ^{ LDDRefreshKeyboardsCoalesced(); });
+}
+
 - (void)layoutSubviews {
     %orig;
     @try {
@@ -4687,6 +4829,14 @@ static BOOL gLDDLoggedLayoutDump = NO;
 %end
 
 %hook UIKeyboardLayoutStar
+
+- (void)didMoveToWindow {
+    %orig;
+    LDDRegisterLayout((UIView *)self);
+    // 1.0.70：键盘刚挂到窗口时系统可能还没触发 layoutSubviews，
+    // 补一次合并刷新，保证 overlay 在第一次可见前就准备好。
+    dispatch_async(dispatch_get_main_queue(), ^{ LDDRefreshKeyboardsCoalesced(); });
+}
 
 - (void)layoutSubviews {
     %orig;
@@ -4942,7 +5092,7 @@ static NSString *LDDIMPImageName(Class cls, SEL sel) {
         // 1.0.28：这里不再取 currentTheme（那会触发整轮皮肤扫描 + 图片解码）。
         // 启动阶段只读一个开关值，成本几乎为零；皮肤等键盘真出现时再加载。
         BOOL enabled = [LDDThemeManager shared].enabled;
-        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.69", enabled ? 1 : 0);
+        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.70", enabled ? 1 : 0);
         if (LDDProcessIsKbd() || [bundleID isEqualToString:@"com.apple.kbd"]) {
             // 键盘渲染进程：登录窗口/布局都要靠 hook 登记，进来就开始自检刷新
             LDDStartRefreshPulse();

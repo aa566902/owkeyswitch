@@ -182,28 +182,23 @@ void LDDDiagLog(NSString *fmt, ...) {
     NSString *proc = [NSProcessInfo processInfo].processName ?: @"?";
     NSString *line = [NSString stringWithFormat:@"[%@] %@\n", proc, msg];
 
-    // 1.0.49：改到串行后台队列落盘。以前是同步 fopen/fwrite/fclose 最多 5 个
-    // 路径，而键盘 layoutSubviews / setKeyboardState 里的日志正好在主线程上，
-    // 每按一次键都要等 5 次磁盘写 —— 用户说的「有点卡」有一半来自这里。
-    static dispatch_queue_t q;
-    static dispatch_once_t qonce;
-    dispatch_once(&qonce, ^{
-        q = dispatch_queue_create("com.lowkey.diag.write", DISPATCH_QUEUE_SERIAL);
-        dispatch_set_target_queue(q, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
-    });
-    dispatch_async(q, ^{
-        @autoreleasepool {
-            const char *utf8 = line.UTF8String;
-            if (!utf8) return;
-            size_t len = strlen(utf8);
-            for (NSString *p in LDDDiagPaths()) {
-                FILE *f = fopen(p.UTF8String, "a");
-                if (!f) continue;
-                fwrite(utf8, 1, len, f);
-                fclose(f);
-            }
+    // 1.0.70：诊断日志改回同步落盘。
+    // 为什么：1.0.67-1.0.69 为了性能改成了串行后台队列异步写，但备忘录这类
+    // 宿主 App 在用户切回「设置」复制日志时会被系统立刻挂起，队列里还没执行
+    // 的日志（refresh / global applied / overlay 这些最关键的行）全部丢失，
+    // 拿到的日志正好卡在 [diag] proc 之后，根本看不出键盘侧到底画没画。
+    // 诊断默认关闭，只有用户主动打开才写；限流仍保留 300 条/秒，开销可接受。
+    @autoreleasepool {
+        const char *utf8 = line.UTF8String;
+        if (!utf8) return;
+        size_t len = strlen(utf8);
+        for (NSString *p in LDDDiagPaths()) {
+            FILE *f = fopen(p.UTF8String, "a");
+            if (!f) continue;
+            fwrite(utf8, 1, len, f);
+            fclose(f);
         }
-    });
+    }
 }
 
 static NSArray<NSString *> *LDDSharedPrefsPaths(void) {
