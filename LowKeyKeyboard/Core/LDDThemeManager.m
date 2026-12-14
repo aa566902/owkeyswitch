@@ -787,10 +787,22 @@ static BOOL LDDIsPreferencesProcess(void) {
     if (![ident isKindOfClass:[NSString class]] || ident.length == 0) ident = @"skin";
     ident = [ident stringByReplacingOccurrencesOfString:@"/" withString:@"_"];
 
-    NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:
-                     [@"lowkey-runtime-" stringByAppendingString:ident]];
     NSFileManager *fm = [NSFileManager defaultManager];
-    [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:NULL];
+
+    /// 还原目录：kbd 的 tmp 有时只读，依次退到 /var/jb/tmp、/tmp。
+    /// 这两个位置已被诊断日志验证过可写。
+    NSString *dir = nil;
+    for (NSString *base in @[ NSTemporaryDirectory() ?: @"/tmp",
+                              @"/var/jb/tmp",
+                              @"/tmp" ]) {
+        NSString *cand = [base stringByAppendingPathComponent:
+                          [@"lowkey-runtime-" stringByAppendingString:ident]];
+        if ([fm createDirectoryAtPath:cand withIntermediateDirectories:YES attributes:nil error:NULL]) {
+            dir = cand;
+            break;
+        }
+    }
+    if (dir.length == 0) return nil;
 
     for (NSString *rel in images) {
         NSString *full = [dir stringByAppendingPathComponent:rel];
@@ -824,8 +836,9 @@ static BOOL LDDIsPreferencesProcess(void) {
     @try {
         LDDTheme *t = [self currentTheme];
         if (!t) return;
-        // 快照自己还原出来的临时皮肤不能再打包回 plist（避免无限套娃）
-        if ([t.path hasPrefix:NSTemporaryDirectory()]) return;
+        // 快照自己还原出来的临时皮肤不能再打包回 plist（避免无限套娃）。
+        // 真正的皮肤一定在 .../LowKeyKeyboard/Skins/<id> 下，按这个判。
+        if ([t.path rangeOfString:@"/LowKeyKeyboard/Skins/"].location == NSNotFound) return;
         if (t.systemDefault || t.path.length == 0) {
             if (LDDPreferencesCopyCached(kLDDRuntimeSnapshotKey)) {
                 LDDPreferencesSet(kLDDRuntimeSnapshotKey, nil);
