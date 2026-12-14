@@ -679,6 +679,190 @@ static UIColor *LDDShiftLuma(UIColor *color, CGFloat delta) {
                            alpha:a];
 }
 
+#pragma mark - 全局按键微调（1.0.63：边框 / 圆角 / 光效 / 动效 / 候选字颜色）
+
+/// 解析 #RGB / #RRGGBB / #RRGGBBAA
+static UIColor *LDDColorFromHexString(NSString *hex) {
+    if (hex.length == 0) return nil;
+    NSString *s = [hex stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if ([s hasPrefix:@"#"]) s = [s substringFromIndex:1];
+    if ([s hasPrefix:@"0x"] || [s hasPrefix:@"0X"]) s = [s substringFromIndex:2];
+    if (s.length == 3) {
+        s = [NSString stringWithFormat:@"%c%c%c%c%c%c",
+             [s characterAtIndex:0], [s characterAtIndex:0],
+             [s characterAtIndex:1], [s characterAtIndex:1],
+             [s characterAtIndex:2], [s characterAtIndex:2]];
+    }
+    if (s.length != 6 && s.length != 8) return nil;
+    unsigned int v = 0;
+    NSScanner *sc = [NSScanner scannerWithString:s];
+    if (![sc scanHexInt:&v]) return nil;
+    if (s.length == 6) {
+        return [UIColor colorWithRed:((v >> 16) & 0xFF) / 255.0
+                               green:((v >> 8) & 0xFF) / 255.0
+                                blue:(v & 0xFF) / 255.0
+                               alpha:1.0];
+    }
+    return [UIColor colorWithRed:((v >> 24) & 0xFF) / 255.0
+                           green:((v >> 16) & 0xFF) / 255.0
+                            blue:((v >> 8) & 0xFF) / 255.0
+                           alpha:(v & 0xFF) / 255.0];
+}
+
+/// 把「边框 / 圆角 / 光效」叠到单颗键的容器视图上（容器不裁剪，光晕才画得出来）
+static void LDDApplyGlobalKeyStyle(UIView *cellView, LDDTheme *theme) {
+    if (!cellView) return;
+    LDDThemeManager *m = [LDDThemeManager shared];
+    CGFloat maxR = MIN(cellView.bounds.size.width, cellView.bounds.size.height) / 2.0;
+
+    if (m.keyRadiusEnabled) {
+        CGFloat r = MIN(MAX(0.0, m.keyRadius), maxR);
+        cellView.layer.cornerRadius = r;
+        for (UIView *sub in cellView.subviews) {
+            if ([sub isKindOfClass:[UIImageView class]] || sub.backgroundColor) {
+                sub.layer.cornerRadius = r;
+            }
+        }
+    }
+    if (m.keyBorderEnabled) {
+        UIColor *bc = LDDColorFromHexString(m.keyBorderColorHex) ?: [UIColor blackColor];
+        cellView.layer.borderWidth = m.keyBorderWidth;
+        cellView.layer.borderColor = bc.CGColor;
+    } else {
+        cellView.layer.borderWidth = 0;
+    }
+    if (m.keyGlowEnabled) {
+        UIColor *glow = nil;
+        if (m.keyBorderEnabled) {
+            glow = LDDColorFromHexString(m.keyBorderColorHex);
+        }
+        if (!glow) {
+            // 没开边框时按肤色亮暗选光晕色，浅色键盘上白光是看不见的
+            CGFloat bgLuma = LDDColorLuma(theme.keyStyle.background ?: [UIColor whiteColor]);
+            glow = bgLuma > 0.55 ? [UIColor colorWithWhite:0.0 alpha:0.75] : [UIColor colorWithWhite:1.0 alpha:1.0];
+        }
+        cellView.layer.masksToBounds = NO;
+        cellView.layer.shadowColor = glow.CGColor;
+        cellView.layer.shadowRadius = MAX(0.5, m.keyGlowRadius);
+        cellView.layer.shadowOpacity = 0.9;
+        cellView.layer.shadowOffset = CGSizeZero;
+        cellView.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:cellView.bounds
+                                                               cornerRadius:cellView.layer.cornerRadius].CGPath;
+    } else {
+        cellView.layer.shadowOpacity = 0;
+        cellView.layer.shadowPath = NULL;
+    }
+}
+
+/// 候选栏文字颜色：类名里带 Candidate / Prediction 的子树，所有文字统一改色
+static char kLDDOrigCandidateColorKey;
+static void LDDApplyCandidateColorInView(UIView *view, UIColor *color, BOOL restore, NSInteger depth) {
+    if (!view || depth > 8) return;
+    if ([view isKindOfClass:[UILabel class]]) {
+        UILabel *label = (UILabel *)view;
+        if (restore) {
+            UIColor *orig = objc_getAssociatedObject(label, &kLDDOrigCandidateColorKey);
+            if (orig) {
+                label.textColor = orig;
+                objc_setAssociatedObject(label, &kLDDOrigCandidateColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+        } else if (color) {
+            if (!objc_getAssociatedObject(label, &kLDDOrigCandidateColorKey)) {
+                objc_setAssociatedObject(label, &kLDDOrigCandidateColorKey,
+                                         label.textColor ?: [UIColor labelColor],
+                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            label.textColor = color;
+        }
+    }
+    for (UIView *sub in view.subviews) {
+        LDDApplyCandidateColorInView(sub, color, restore, depth + 1);
+    }
+}
+
+static void LDDApplyCandidateTextColor(UIView *layout, UIColor *color, BOOL restore) {
+    if (!layout) return;
+    UIWindow *win = layout.window;
+    if (!win) return;
+    NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:win];
+    NSInteger guard = 0;
+    while (queue.count && guard++ < 4000) {
+        UIView *v = queue.firstObject;
+        [queue removeObjectAtIndex:0];
+        NSString *cls = NSStringFromClass([v class]) ?: @"";
+        BOOL hit = [cls rangeOfString:@"Candidate" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                   [cls rangeOfString:@"Prediction" options:NSCaseInsensitiveSearch].location != NSNotFound;
+        if (hit) {
+            LDDApplyCandidateColorInView(v, color, restore, 0);
+            continue;   // 命中后整棵子树都处理过了
+        }
+        for (UIView *sub in v.subviews) [queue addObject:sub];
+    }
+}
+
+static char kLDDKeyAnimGestureKey;
+static char kLDDAnimatingCellKey;
+
+@interface UIView (LDDKeyPressAnimation)
+- (void)ldd_handleKeyPressGesture:(UILongPressGestureRecognizer *)gesture;
+@end
+
+@implementation UIView (LDDKeyPressAnimation)
+- (void)ldd_handleKeyPressGesture:(UILongPressGestureRecognizer *)gesture {
+    LDDThemeManager *m = [LDDThemeManager shared];
+    if (!m.keyAnimEnabled) return;
+    UIView *overlay = objc_getAssociatedObject(self, &kLDDKeyOverlayKey);
+    if (!overlay || overlay.hidden) return;
+
+    if (gesture.state == UIGestureRecognizerStateBegan ||
+        gesture.state == UIGestureRecognizerStateChanged) {
+        CGPoint p = [gesture locationInView:overlay];
+        UIView *hit = nil;
+        for (UIView *cell in overlay.subviews) {
+            if (CGRectContainsPoint(cell.frame, p)) { hit = cell; break; }
+        }
+        UIView *prev = objc_getAssociatedObject(self, &kLDDAnimatingCellKey);
+        if (prev && prev != hit) {
+            [UIView animateWithDuration:0.12 animations:^{ prev.transform = CGAffineTransformIdentity; }];
+        }
+        objc_setAssociatedObject(self, &kLDDAnimatingCellKey, hit, OBJC_ASSOCIATION_ASSIGN);
+        if (hit) {
+            CGFloat s = 1.0 - 0.16 * MAX(0.0, MIN(1.0, m.keyAnimStrength));
+            [UIView animateWithDuration:0.06 delay:0
+                                options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
+                             animations:^{ hit.transform = CGAffineTransformMakeScale(s, s); }
+                             completion:nil];
+        }
+    } else if (gesture.state == UIGestureRecognizerStateEnded ||
+               gesture.state == UIGestureRecognizerStateCancelled ||
+               gesture.state == UIGestureRecognizerStateFailed) {
+        UIView *prev = objc_getAssociatedObject(self, &kLDDAnimatingCellKey);
+        objc_setAssociatedObject(self, &kLDDAnimatingCellKey, nil, OBJC_ASSOCIATION_ASSIGN);
+        if (prev) {
+            [UIView animateWithDuration:0.16 delay:0 usingSpringWithDamping:0.55 initialSpringVelocity:0.6
+                                options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
+                             animations:^{ prev.transform = CGAffineTransformIdentity; }
+                             completion:nil];
+        }
+    }
+}
+@end
+
+static void LDDInstallKeyAnimGesture(UIView *layout) {
+    if (!layout) return;
+    if (objc_getAssociatedObject(layout, &kLDDKeyAnimGestureKey)) return;
+    // 透传手势：不拦截触摸，只是顺手看一眼前按下的是哪颗键，给画面里的键帽做缩放
+    UILongPressGestureRecognizer *g = [[UILongPressGestureRecognizer alloc] initWithTarget:layout
+        action:@selector(ldd_handleKeyPressGesture:)];
+    g.minimumPressDuration = 0.0;
+    g.allowableMovement = 1000.0;
+    g.cancelsTouchesInView = NO;
+    g.delaysTouchesBegan = NO;
+    g.delaysTouchesEnded = NO;
+    [layout addGestureRecognizer:g];
+    objc_setAssociatedObject(layout, &kLDDKeyAnimGestureKey, g, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
 static void LDDApplyKeyImageOverlay(id object, LDDTheme *theme) {
     UIView *layout = (UIView *)object;
     if (!layout || !theme) return;
@@ -775,31 +959,35 @@ static void LDDApplyKeyImageOverlay(id object, LDDTheme *theme) {
 
         if (image) {
             // 皮肤图自带透明边距（在微信上那就是键缝），铺到系统键盘上会
-            // 透出底层原生键帽，两层叠在一起。先在下面垫一块同色实心，
-            // 透出来的就只会是皮肤自己的颜色。
+            // 透出底层原生键帽，两层叠在一起。先垫一块同色实心，透出来的
+            // 就只会是皮肤自己的颜色。
+            // 外面这层 cellView 同时承载边框 / 圆角 / 光效（它不裁剪，
+            // 光晕才画得出来；里面的图片自己裁剪圆角）。
             LDDKeyStyle *cellStyle = LDDStyleForKeyName(theme, name ?: display ?: @"");
             UIColor *cellFill = cellStyle.background ?: theme.keyStyle.background;
-            if (cellFill) {
-                UIView *base = [[UIView alloc] initWithFrame:CGRectIntegral(cell)];
-                base.backgroundColor = cellFill;
-                CGFloat baseRadius = cellStyle.cornerRadius > 0 ? cellStyle.cornerRadius
-                                                                : MIN(cell.size.width, cell.size.height) * 0.16;
-                base.layer.cornerRadius = MIN(baseRadius, MIN(cell.size.width, cell.size.height) / 2.0);
-                if (@available(iOS 13.0, *)) base.layer.cornerCurve = kCACornerCurveContinuous;
-                base.userInteractionEnabled = NO;
-                [overlay addSubview:base];
-            }
-            UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectIntegral(cell)];
+            CGFloat cellRadius = cellStyle.cornerRadius > 0 ? cellStyle.cornerRadius
+                                                            : MIN(cell.size.width, cell.size.height) * 0.16;
+            cellRadius = MIN(cellRadius, MIN(cell.size.width, cell.size.height) / 2.0);
+
+            UIView *cellView = [[UIView alloc] initWithFrame:CGRectIntegral(cell)];
+            cellView.backgroundColor = cellFill;
+            cellView.layer.cornerRadius = cellRadius;
+            if (@available(iOS 13.0, *)) cellView.layer.cornerCurve = kCACornerCurveContinuous;
+            cellView.userInteractionEnabled = NO;
+
+            UIImageView *iv = [[UIImageView alloc] initWithFrame:cellView.bounds];
             iv.image = image;
             // 合成图的宽高比就是 keyplane 的键位比例，用 ScaleToFill 正好铺满；
             // ScaleAspectFill 会按原图比例裁切，字符看起来就偏到一边去了。
             iv.contentMode = UIViewContentModeScaleToFill;
             iv.clipsToBounds = YES;
-            // 图片自带的圆角在被拉伸时（空格那种超宽键）会变形，用视图圆角盖回去。
-            iv.layer.cornerRadius = MIN(cell.size.width, cell.size.height) * 0.16;
+            iv.layer.cornerRadius = cellRadius;
             if (@available(iOS 13.0, *)) iv.layer.cornerCurve = kCACornerCurveContinuous;
             iv.userInteractionEnabled = NO;
-            [overlay addSubview:iv];
+            [cellView addSubview:iv];
+
+            LDDApplyGlobalKeyStyle(cellView, theme);
+            [overlay addSubview:cellView];
             drawn++;
             continue;
         }
@@ -818,7 +1006,6 @@ static void LDDApplyKeyImageOverlay(id object, LDDTheme *theme) {
         block.layer.cornerRadius = MIN(radius, MIN(cell.size.width, cell.size.height) / 2.0);
         if (@available(iOS 13.0, *)) block.layer.cornerCurve = kCACornerCurveContinuous;
         block.userInteractionEnabled = NO;
-        [overlay addSubview:block];
 
         NSString *glyph = display;
         if ([glyph isEqualToString:@"空格"] || [glyph.lowercaseString isEqualToString:@"space"]) glyph = @"";
@@ -833,9 +1020,22 @@ static void LDDApplyKeyImageOverlay(id object, LDDTheme *theme) {
             label.font = [UIFont systemFontOfSize:MAX(10.0, rect.size.height * 0.40) weight:UIFontWeightMedium];
             [block addSubview:label];
         }
+        LDDApplyGlobalKeyStyle(block, theme);
+        [overlay addSubview:block];
         drawn++;
     }
     overlay.hidden = (drawn == 0 && theme.keyboardBackgroundImage == nil && overlayBase == nil);
+
+    // 候选字颜色 / 按键动效手势：跟着每次刷新一起挂上
+    LDDThemeManager *gm = [LDDThemeManager shared];
+    if (gm.candidateColorEnabled) {
+        UIColor *cc = LDDColorFromHexString(gm.candidateColorHex) ?: [UIColor labelColor];
+        LDDApplyCandidateTextColor(layout, cc, NO);
+    } else {
+        LDDApplyCandidateTextColor(layout, nil, YES);
+    }
+    LDDInstallKeyAnimGesture(layout);
+
     LDDDiagLog(@"[overlay] key images drawn=%ld of %lu keys", (long)drawn, (unsigned long)geo.count);
 }
 
@@ -857,6 +1057,7 @@ static void LDDRestoreKeyboardBackground(id object) {
     bgView.hidden = YES;
     UIView *overlay = objc_getAssociatedObject(layout, &kLDDKeyOverlayKey);
     overlay.hidden = YES;
+    LDDApplyCandidateTextColor(layout, nil, YES);
     LDDRestoreDockBackground(layout);
 }
 
@@ -4226,7 +4427,7 @@ static BOOL gLDDLoggedLayoutDump = NO;
         // 1.0.28：这里不再取 currentTheme（那会触发整轮皮肤扫描 + 图片解码）。
         // 启动阶段只读一个开关值，成本几乎为零；皮肤等键盘真出现时再加载。
         BOOL enabled = [LDDThemeManager shared].enabled;
-        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.62", enabled ? 1 : 0);
+        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.63", enabled ? 1 : 0);
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
                                         NULL, LDDPreferencesChanged,
                                         (__bridge CFStringRef)LDDThemeDidChangeNotification,
