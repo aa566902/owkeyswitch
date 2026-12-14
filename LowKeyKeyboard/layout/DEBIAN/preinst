@@ -21,8 +21,17 @@ case "$1" in
         for _d in /var/jb/usr/lib/TweakInject /usr/lib/TweakInject; do
             [ -f "$_d/LowKeyKeyboard.dylib" ] && rm -f "$_d/LowKeyKeyboard.dylib" >/dev/null 2>&1
         done
-        # 设置 App 自己的 bundle 缓存：留着旧记录同样会让入口不刷新。
+        # 1.0.50：设置 App 的入口缓存要清「两套路径」。之前只清了 rootful 的
+        # /var/mobile/...，漏了 rootless 真正的 /var/jb/var/mobile/... —— 这就是
+        # 覆盖安装 + 注销后「设置里没有键盘，划掉重进才出现」的根因：注销只重启
+        # backboardd，设置进程没死，还捧着旧的 specifier 列表。
         rm -rf /var/mobile/Library/Caches/com.apple.Preferences >/dev/null 2>&1
+        rm -rf /var/jb/var/mobile/Library/Caches/com.apple.Preferences >/dev/null 2>&1
+        rm -f /var/mobile/Library/Preferences/com.apple.Preferences.plist >/dev/null 2>&1
+        rm -f /var/jb/var/mobile/Library/Preferences/com.apple.Preferences.plist >/dev/null 2>&1
+        # 安装前先把设置进程干掉，避免它在 dpkg 解包期间把旧列表写回缓存。
+        # 用 TERM 不用 -9：设置的写入一般是原子的，强杀更容易留下半个文件。
+        killall Preferences >/dev/null 2>&1
         ;;
 esac
 exit 0
