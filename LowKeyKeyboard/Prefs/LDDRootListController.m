@@ -742,7 +742,7 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
     ];
     for (UIView *v in sections) [root addArrangedSubview:v];
 
-    UILabel *tip = [self labelWithText:@"色值支持 #RRGGBB / #RRGGBBAA；候选字可填多个颜色用逗号分隔。改完点「完成」，回到键盘立即生效。"
+    UILabel *tip = [self labelWithText:@"色值支持 #RRGGBB / #RRGGBBAA（8 位透明度太低会自动按不透明色处理）；候选字可填多个颜色用逗号分隔；圆角作用在边框/光效的轮廓上。改完点「完成」，回到键盘立即生效。"
                                   font:[UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular]
                                  color:[UIColor tertiaryLabelColor]];
     tip.textAlignment = NSTextAlignmentCenter;
@@ -1660,7 +1660,8 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
         return @"还没有诊断记录。\n请先打开备忘录或微信弹出一次键盘，再回到本页查看。";
     }
     NSMutableOrderedSet<NSString *> *procs = [NSMutableOrderedSet orderedSet];
-    NSMutableOrderedSet<NSString *> *kbProcs = [NSMutableOrderedSet orderedSet];
+    NSMutableOrderedSet<NSString *> *kbHosts = [NSMutableOrderedSet orderedSet];
+    BOOL kbdInjected = NO;
     BOOL keyHookFired = NO;
     NSString *inputMode = nil;
     NSString *lastRefresh = nil;
@@ -1670,19 +1671,27 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
     NSString *lastGlobalApplied = nil;
     NSString *lastGlobalSkip = nil;
     NSString *lastGlobalCand = nil;
+    NSInteger bestCandScore = -1;
     for (NSString *line in [content componentsSeparatedByString:@"\n"]) {
         if (![line hasPrefix:@"["]) continue;
         NSRange rb = [line rangeOfString:@"]"];
         if (rb.location == NSNotFound) continue;
         NSString *proc = [line substringWithRange:NSMakeRange(1, rb.location - 1)];
         if ([proc isEqualToString:@"Preferences"]) continue; // 设置面板自身的日志不算
-        if ([line containsString:@"[ctor] pid="]) [procs addObject:proc];
+        if ([line containsString:@"[ctor] pid="]) {
+            [procs addObject:proc];
+            // 1.0.67：真正渲染键盘的是带 UIKBKeyView 的宿主 App 进程，不是 kbd 守护进程
+            if ([line containsString:@"keyview=1"]) [kbHosts addObject:proc];
+        }
         if ([line containsString:@"/usr/libexec/kbd"] || [proc isEqualToString:@"kbd"]) {
-            [kbProcs addObject:proc];
+            kbdInjected = YES;
+        }
+        if ([line containsString:@"[diag] proc="] || [line containsString:@"[diag] current inputMode="]) {
+            [kbHosts addObject:proc];
         }
         if ([line containsString:@"UIKBKeyView layoutSubviews first fired"]) {
             keyHookFired = YES;
-            [kbProcs addObject:proc];
+            [kbHosts addObject:proc];
         }
         if ([line containsString:@"[diag] current inputMode="]) {
             NSRange r = [line rangeOfString:@"[diag] current inputMode="];
@@ -1694,7 +1703,22 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
         if ([line containsString:@"[global] evaluate"]) lastGlobalEvaluate = line;
         if ([line containsString:@"[global] applied"]) lastGlobalApplied = line;
         if ([line containsString:@"[global] SKIP"]) lastGlobalSkip = line;
-        if ([line containsString:@"[global] candidate pass"]) lastGlobalCand = line;
+        if ([line containsString:@"[global] candidate pass"]) {
+            // 候选栏扫描日志：kbd 守护进程没有窗口，它的 windows=0 日志会盖掉
+            // App 进程里的有效结果，所以按「labels > hitViews > windows」打分取最优。
+            NSInteger labels = 0, hits = 0, wins = 0;
+            NSRange rl = [line rangeOfString:@"labels="];
+            if (rl.location != NSNotFound) labels = [[line substringFromIndex:NSMaxRange(rl)] integerValue];
+            NSRange rh = [line rangeOfString:@"hitViews="];
+            if (rh.location != NSNotFound) hits = [[line substringFromIndex:NSMaxRange(rh)] integerValue];
+            NSRange rw = [line rangeOfString:@"windows="];
+            if (rw.location != NSNotFound) wins = [[line substringFromIndex:NSMaxRange(rw)] integerValue];
+            NSInteger score = labels > 0 ? 4 : (hits > 0 ? 3 : (wins > 0 ? 2 : 1));
+            if (score >= bestCandScore) {
+                bestCandScore = score;
+                lastGlobalCand = line;
+            }
+        }
     }
 
     NSMutableString *s = [NSMutableString string];
@@ -1704,10 +1728,12 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
         NSArray *tail = arr.count > 6 ? [arr subarrayWithRange:NSMakeRange(arr.count - 6, 6)] : arr;
         [s appendFormat:@"（最近：%@）", [tail componentsJoinedByString:@", "]];
     }
-    if (kbProcs.count > 0) {
-        [s appendFormat:@"\n✅ 键盘进程已注入：%@", [[kbProcs array] componentsJoinedByString:@", "]];
+    if (kbHosts.count > 0) {
+        [s appendFormat:@"\n✅ 键盘宿主进程已注入：%@", [[kbHosts array] componentsJoinedByString:@", "]];
+    } else if (kbdInjected) {
+        [s appendString:@"\n⚠️ 只看到 kbd 守护进程日志：kbd 没有窗口，系统键盘实际在打开输入框的 App 进程里渲染，请弹出一次键盘再看"];
     } else {
-        [s appendString:@"\n⚠️ 未捕获到键盘进程(kbd)日志"];
+        [s appendString:@"\n⚠️ 未捕获到带键盘类的宿主进程日志"];
     }
     if (keyHookFired) [s appendString:@"\n✅ 已接管键帽 UIKBKeyView"];
     if (lastRender.length) [s appendFormat:@"\n%@", lastRender];
@@ -1780,13 +1806,42 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
             if (!lastGlobalCand.length) {
                 [s appendString:@"\n⚠️ 候选字改色：没执行过候选栏扫描（候选栏还没出现？）"];
             } else {
-                BOOL noHit = [lastGlobalCand rangeOfString:@"hitViews=0"].location != NSNotFound ||
-                             [lastGlobalCand rangeOfString:@"labels=0"].location != NSNotFound;
+                BOOL noHit = [lastGlobalCand rangeOfString:@"hitViews=0"].location != NSNotFound;
+                BOOL noLabel = [lastGlobalCand rangeOfString:@"labels=0"].location != NSNotFound;
                 if (noHit) {
-                    [s appendFormat:@"\n⚠️ 候选字改色没命中候选栏文字：%@", lastGlobalCand];
+                    [s appendString:@"\n⚠️ 候选字改色没找到候选栏容器（hitViews=0）：候选栏类名未命中，或本进程没有窗口"];
+                    [s appendFormat:@"\n   %@", lastGlobalCand];
+                } else if (noLabel) {
+                    [s appendString:@"\n⚠️ 候选字改色找到了候选栏但里面没有可改色的文字：可能是系统改用了非文本视图绘制"];
+                    [s appendFormat:@"\n   %@", lastGlobalCand];
                 } else {
                     [s appendFormat:@"\n✅ 候选字改色命中：%@", lastGlobalCand];
                 }
+            }
+        }
+        // 边框色透明度提醒（1.0.67：低透明度色值已自动按 #111111 兜底）
+        NSString *rawBorder = nil;
+        for (NSString *p in @[@"/var/mobile/Library/Preferences/com.lowkey.keyboard.plist",
+                              @"/var/jb/var/mobile/Library/Preferences/com.lowkey.keyboard.plist"]) {
+            id raw = [NSDictionary dictionaryWithContentsOfFile:p][@"keyBorderColor"];
+            if ([raw isKindOfClass:[NSString class]] && [(NSString *)raw length]) { rawBorder = raw; break; }
+        }
+        if (rawBorder.length && [self lddHexColorHasLowAlpha:rawBorder]) {
+            [s appendFormat:@"\n⚠️ 边框色值 %@ 的末两位是透明度且接近全透明（旧版本存进去的），已自动按 #111111 不透明处理", rawBorder];
+        }
+        if (mgr.keyRadiusEnabled && !mgr.keyBorderEnabled && !mgr.keyGlowEnabled) {
+            [s appendString:@"\n· 圆角只改变边框/光效的轮廓：只开圆角时透明覆盖层看不出变化，请同时打开边框或光效"];
+        }
+        if (lastGlobalApplied.length && [lastGlobalApplied rangeOfString:@"drawn="].location == NSNotFound) {
+            // 无补充
+        } else if (lastGlobalApplied.length) {
+            NSInteger drawn = 0;
+            NSRange rd = [lastGlobalApplied rangeOfString:@"drawn="];
+            if (rd.location != NSNotFound) drawn = [[lastGlobalApplied substringFromIndex:NSMaxRange(rd)] integerValue];
+            if (drawn > 0 && !mgr.keyBorderEnabled && !mgr.keyGlowEnabled && !mgr.keyRadiusEnabled && !mgr.keyAnimEnabled) {
+                // 没有开启任何可见视觉项
+            } else if (drawn > 0) {
+                [s appendString:@"\n· 键格已画上；若仍看不见，检查边框色是否太浅/接近键盘底色，以及是否选择了过小的边框粗细"];
             }
         }
     }
@@ -1806,6 +1861,26 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
     NSString *space = [self lddFreeSpaceText];
     if (space.length) [s appendFormat:@"\n%@", space];
     return s;
+}
+
+- (BOOL)lddHexColorHasLowAlpha:(NSString *)hex {
+    if (![hex isKindOfClass:[NSString class]]) return NO;
+    NSString *s = [[hex stringByTrimmingCharactersInSet:
+                    [NSCharacterSet whitespaceAndNewlineCharacterSet]] lowercaseString];
+    if ([s hasPrefix:@"#"]) s = [s substringFromIndex:1];
+    else if ([s hasPrefix:@"0x"]) s = [s substringFromIndex:2];
+    unsigned int a = 255;
+    if (s.length == 4) {
+        NSScanner *sc = [NSScanner scannerWithString:[s substringWithRange:NSMakeRange(3, 1)]];
+        if (![sc scanHexInt:&a]) return NO;
+        a = a * 17;
+    } else if (s.length == 8) {
+        NSScanner *sc = [NSScanner scannerWithString:[s substringWithRange:NSMakeRange(6, 2)]];
+        if (![sc scanHexInt:&a]) return NO;
+    } else {
+        return NO;
+    }
+    return a < 38; // < 15%
 }
 
 - (NSString *)lddFreeSpaceText {
