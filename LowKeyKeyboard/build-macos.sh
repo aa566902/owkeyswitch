@@ -17,6 +17,14 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+# 维护者脚本位必须可执行。GitHub 网页上传 / 某些 checkout 配置会把 mode 重置成
+# 644，dpkg-deb 打包时会直接失败：
+#   ERROR: maintainer script 'preinst' has bad permissions 644 (must be >=0555)
+# 在打包前统一纠正，避免每次都要手动 chmod。
+for _s in preinst postinst postrm; do
+  [ -f "layout/DEBIAN/$_s" ] && chmod 0755 "layout/DEBIAN/$_s"
+done
+
 echo "====== 环境信息 ======"
 sw_vers
 xcodebuild -version
