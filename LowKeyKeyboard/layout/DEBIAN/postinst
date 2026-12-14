@@ -121,12 +121,13 @@ for _log in /var/mobile/Library/Logs/lowkey_diag.log \
     fi
 done
 
-# 只让设置 App 重新扫一遍入口：
-#   - 用 SIGTERM（killall 默认），不用 -9，避免把别的插件刚写好、还没落盘的
-#     开关值一起带走（1.0.26 之前 -9 kbd + -9 Preferences 就是冲突来源）
-#   - 完全不碰 kbd：键盘进程由「注销生效」自然重启，SIGKILL 会让同进程里的
-#     其他键盘插件状态错乱
-killall Preferences >/dev/null 2>&1
+# 只让设置 App 下次打开时重新扫一遍入口：
+#   - 必须内核级强杀（SIGKILL）：后台冻结的设置进程不处理 SIGTERM，装完从
+#     App 切换器切回还是旧进程、旧列表；用户手动划掉重进（=SIGKILL）才出现，
+#     就是这个道理。改 -9 后切回即冷启动重扫，无需注销。
+#   - 偏好开关值由 cfprefsd 落盘管理，强杀设置不会丢；1.0.26 的错乱是同时
+#     -9 kbd 造成的，这里只 -9 Preferences，绝不碰 kbd。
+killall -9 Preferences >/dev/null 2>&1
 
 # 留一份现场，排查「设置里看不到」时直接看这个文件
 mkdir -p /var/mobile/Library/Logs >/dev/null 2>&1
