@@ -64,9 +64,9 @@ BUNDLE_NAME = LowKeyKeyboardPrefs
 # 1.0.19 起面板恢复成 1.0.5 那套纯代码卡片式 UI（大标题 / 开关卡 / 皮肤缩略图列表 /
 # 导入 ZIP / 皮肤格式说明）。之前用 Root.plist 驱动的原生列表，iOS 16 上 PSGroupCell
 # 的多行 footerText 高度算不对，长文本会叠在一起，所以退回自绘。
-LowKeyKeyboardPrefs_FILES = Prefs/LDDRootListController.m Core/LDDTheme.m Core/LDDThemeManager.m Core/LDDZipArchive.m Core/LDDZipWriter.m
+LowKeyKeyboardPrefs_FILES = Prefs/LDDRootListController.m Core/LDDTheme.m Core/LDDThemeManager.m Core/LDDZipArchive.m Core/LDDZipWriter.m Core/LDDLexiconManager.m
 LowKeyKeyboardPrefs_CFLAGS = -Os -fobjc-arc -I$(SRCROOT)/Core -Wno-unused-function -Wno-deprecated-declarations -Wno-unused-variable
-LowKeyKeyboardPrefs_LIBRARIES = z
+LowKeyKeyboardPrefs_LIBRARIES = z sqlite3
 # Preferences 是私有框架，SDK 里没有它的 .tbd，直接 -framework Preferences 会报
 # "framework 'Preferences' not found"。设置面板本来就在 Preferences 进程里加载，
 # PS* 符号由宿主进程提供，所以用 dynamic_lookup 即可（这也是绝大多数
