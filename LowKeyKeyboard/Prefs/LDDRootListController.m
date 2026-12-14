@@ -437,9 +437,72 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
 @interface LDDToolsController : UIViewController
 @property (nonatomic, strong) NSArray<UIView *> *views;
 @property (nonatomic, copy) NSString *pageTitle;
+@property (nonatomic, strong) UIScrollView *scrollView;
+@property (nonatomic, assign) CGFloat keyboardOverlap;
+- (void)lddKeyboardWillChangeFrame:(NSNotification *)note;
+- (void)lddTextFieldBeganEditing:(NSNotification *)note;
 @end
 
 @implementation LDDToolsController
+
+- (UIView *)lddFirstResponderIn:(UIView *)view {
+    if (!view) return nil;
+    if (view.isFirstResponder) return view;
+    for (UIView *sub in view.subviews) {
+        UIView *r = [self lddFirstResponderIn:sub];
+        if (r) return r;
+    }
+    return nil;
+}
+
+- (void)lddScrollResponderVisible:(UIView *)responder overlap:(CGFloat)overlap {
+    if (!responder || !self.scrollView) return;
+    CGRect r = [responder convertRect:responder.bounds toView:self.scrollView];
+    CGFloat visibleH = self.scrollView.bounds.size.height - overlap;
+    if (visibleH < 80) visibleH = 80;
+    CGFloat top = self.scrollView.contentOffset.y;
+    CGFloat bottom = top + visibleH;
+    if (r.origin.y < top + 12 || CGRectGetMaxY(r) + 24 > bottom) {
+        CGFloat y = MAX(-self.scrollView.contentInset.top, CGRectGetMaxY(r) + 28 - visibleH);
+        [self.scrollView setContentOffset:CGPointMake(0, y) animated:YES];
+    }
+}
+
+- (void)lddKeyboardWillChangeFrame:(NSNotification *)note {
+    if (!self.scrollView || !self.isViewLoaded) return;
+    CGFloat overlap = 0.0;
+    if (![note.name isEqualToString:UIKeyboardWillHideNotification]) {
+        CGRect end = [note.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue];
+        CGRect kb = [self.view convertRect:end fromView:nil];
+        overlap = MAX(0.0, self.view.bounds.size.height - kb.origin.y);
+    }
+    self.keyboardOverlap = overlap;
+    UIEdgeInsets inset = self.scrollView.contentInset;
+    inset.bottom = overlap > 0 ? overlap + 16 : 0;
+    self.scrollView.contentInset = inset;
+    self.scrollView.scrollIndicatorInsets = inset;
+    if (overlap > 0) {
+        UIView *fr = [self lddFirstResponderIn:self.scrollView];
+        if (fr) {
+            // 等键盘动画开始后再滚，避免和 UIKit 自身的滚动打架
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                [self lddScrollResponderVisible:fr overlap:overlap];
+            });
+        }
+    }
+}
+
+- (void)lddTextFieldBeganEditing:(NSNotification *)note {
+    UIView *tf = note.object;
+    if (![tf isKindOfClass:[UIView class]] || !self.scrollView) return;
+    if (![tf isDescendantOfView:self.scrollView]) return;
+    CGFloat overlap = self.keyboardOverlap > 40.0 ? self.keyboardOverlap : 280.0;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [self lddScrollResponderVisible:tf overlap:overlap];
+    });
+}
 
 - (void)viewDidLoad {
     [super viewDidLoad];
@@ -449,7 +512,9 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
     UIScrollView *scrollView = [[UIScrollView alloc] initWithFrame:CGRectZero];
     scrollView.translatesAutoresizingMaskIntoConstraints = NO;
     scrollView.alwaysBounceVertical = YES;
+    scrollView.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
     scrollView.contentInset = UIEdgeInsetsMake(8, 0, 36, 0);
+    self.scrollView = scrollView;
     [self.view addSubview:scrollView];
 
     [NSLayoutConstraint activateConstraints:@[
@@ -477,6 +542,20 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
     for (UIView *v in self.views) {
         [stack addArrangedSubview:v];
     }
+
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(lddKeyboardWillChangeFrame:)
+                                                 name:UIKeyboardWillChangeFrameNotification object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(lddKeyboardWillChangeFrame:)
+                                                 name:UIKeyboardWillHideNotification object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(lddTextFieldBeganEditing:)
+                                                 name:UITextFieldTextDidBeginEditingNotification object:nil];
+}
+
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
 }
 
 @end
@@ -700,9 +779,6 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
     LDDThemeManager *m = [LDDThemeManager shared];
     NSMutableArray<UITextField *> *fields = [NSMutableArray array];
 
-    UISwitch *swHideLogo = [self tweakSwitchOn:m.hideLogo tag:6];
-    UISwitch *swHideBg = [self tweakSwitchOn:m.hideBackground tag:7];
-
     UISwitch *sw1 = [self tweakSwitchOn:m.candidateColorEnabled tag:1];
     UITextField *f1 = [self tweakFieldWithText:m.candidateColorHex tag:31
                                    placeholder:@"#C9B6E4,#A288E3,#E6D49F" decimal:NO];
@@ -740,10 +816,6 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
     root.alignment = UIStackViewAlignmentFill;
 
     NSArray<UIView *> *sections = @[
-        [self tweakSectionHeader:@"隐藏设置"],
-        [self tweakRowTitle:@"隐藏 Logo" control:swHideLogo],
-        [self tweakRowTitle:@"隐藏工具栏按钮背景" control:swHideBg],
-
         [self tweakSectionHeader:@"候选字颜色"],
         [self tweakRowTitle:@"修改候选字颜色" control:sw1],
         [self tweakRowTitle:@"候选字色值" control:f1],
@@ -797,8 +869,6 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
         case 3: m.keyRadiusEnabled = sender.isOn; break;
         case 4: m.keyGlowEnabled = sender.isOn; break;
         case 5: m.keyAnimEnabled = sender.isOn; break;
-        case 6: m.hideLogo = sender.isOn; break;
-        case 7: m.hideBackground = sender.isOn; break;
         case 8: m.adaptKeyPrimeX = sender.isOn; break;
         default: break;
     }
@@ -1779,12 +1849,10 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
     LDDThemeManager *mgr = [LDDThemeManager shared];
     BOOL anyOn = mgr.keyBorderEnabled || mgr.keyRadiusEnabled || mgr.keyGlowEnabled ||
                  mgr.keyAnimEnabled || mgr.candidateColorEnabled ||
-                 mgr.hideLogo || mgr.hideBackground || mgr.adaptKeyPrimeX;
+                 mgr.adaptKeyPrimeX;
     [s appendString:@"\n— 神秘功能 —"];
-    [s appendFormat:@"\n总开关：%@；隐藏Logo：%@；隐藏工具栏背景：%@；候选字：%@(%@)；边框：%@(%@ %.1f)；圆角：%@(%.0f)；光效：%@(%.1f×)；动效：%@(%.1f×)；KeyPrimeX：%@",
+    [s appendFormat:@"\n总开关：%@；候选字：%@(%@)；边框：%@(%@ %.1f)；圆角：%@(%.0f)；光效：%@(%.1f×)；动效：%@(%.1f×)；KeyPrimeX：%@",
         mgr.enabled ? @"开" : @"关",
-        mgr.hideLogo ? @"开" : @"关",
-        mgr.hideBackground ? @"开" : @"关",
         mgr.candidateColorEnabled ? @"开" : @"关", mgr.candidateColorHex ?: @"",
         mgr.keyBorderEnabled ? @"开" : @"关", mgr.keyBorderColorHex ?: @"", mgr.keyBorderWidth,
         mgr.keyRadiusEnabled ? @"开" : @"关", mgr.keyRadius,
