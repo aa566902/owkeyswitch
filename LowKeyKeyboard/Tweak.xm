@@ -523,6 +523,49 @@ static void LDDApplyStyleToKeyView(id object, LDDTheme *theme) {
 
 #pragma mark - 键盘底板
 
+static char kLDDDockOrigKey;
+
+/// 键盘底部那条「地球 / 麦克风」栏是独立的 UIKeyboardDockView，不挂在
+/// UIKeyboardLayoutStar 下面。只换键区的话，底下还是原生的浅灰，
+/// 整体看起来就是「在原生键盘上叠了一层」。这里把它一起染成皮肤底色。
+static void LDDApplyDockBackground(UIView *layout, LDDTheme *theme) {
+    UIColor *color = theme.keyboardBackground;
+    if (!color) return;
+    UIView *host = layout.superview;
+    NSInteger guard = 0;
+    while (host && guard++ < 3) {
+        for (UIView *sub in host.subviews) {
+            NSString *cn = NSStringFromClass([sub class]) ?: @"";
+            if ([cn rangeOfString:@"Dock" options:NSCaseInsensitiveSearch].location == NSNotFound) continue;
+            if (sub.bounds.size.height < 20) continue;
+            if (!objc_getAssociatedObject(sub, &kLDDDockOrigKey)) {
+                objc_setAssociatedObject(sub, &kLDDDockOrigKey,
+                                         sub.backgroundColor ?: [UIColor clearColor],
+                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            if (![sub.backgroundColor isEqual:color]) sub.backgroundColor = color;
+        }
+        host = host.superview;
+    }
+}
+
+static void LDDRestoreDockBackground(UIView *layout) {
+    UIView *host = layout.superview;
+    NSInteger guard = 0;
+    while (host && guard++ < 3) {
+        for (UIView *sub in host.subviews) {
+            NSString *cn = NSStringFromClass([sub class]) ?: @"";
+            if ([cn rangeOfString:@"Dock" options:NSCaseInsensitiveSearch].location == NSNotFound) continue;
+            UIColor *orig = objc_getAssociatedObject(sub, &kLDDDockOrigKey);
+            if (orig) {
+                sub.backgroundColor = orig;
+                objc_setAssociatedObject(sub, &kLDDDockOrigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+        }
+        host = host.superview;
+    }
+}
+
 static void LDDApplyKeyboardBackground(id object, LDDTheme *theme) {
     UIView *layout = (UIView *)object;
     if (!layout || !theme) return;
@@ -570,6 +613,8 @@ static void LDDApplyKeyboardBackground(id object, LDDTheme *theme) {
     } else if (bgView) {
         bgView.hidden = YES;
     }
+
+    LDDApplyDockBackground(layout, theme);
 }
 
 #pragma mark - 逐键贴图叠加层
@@ -584,12 +629,15 @@ static void LDDApplyKeyImageOverlay(id object, LDDTheme *theme) {
     UIView *layout = (UIView *)object;
     if (!layout || !theme) return;
     UIView *overlay = objc_getAssociatedObject(layout, &kLDDKeyOverlayKey);
-    if (theme.keyImagePaths.count == 0 && theme.planeKeyImagePaths.count == 0) {
+    if (theme.keyImagePaths.count == 0 && theme.planeKeyImagePaths.count == 0 &&
+        theme.keyboardBackgroundImage == nil && theme.keyboardBackground == nil) {
         if (overlay) overlay.hidden = YES;
         return;
     }
     NSArray<NSDictionary *> *geo = LDDKeyplaneKeyRects(layout);
-    if (geo.count < 8) {
+    // 几何拿不到（键盘还没排好 / 这版系统换了 keyplane 结构）也继续：
+    // 纯配色皮肤只靠 overlay 铺底色就能生效，不该因为拿不到键位就直接放弃。
+    if (geo.count < 8 && theme.keyboardBackground == nil && theme.keyboardBackgroundImage == nil) {
         if (overlay) overlay.hidden = YES;
         return;
     }
@@ -611,6 +659,12 @@ static void LDDApplyKeyImageOverlay(id object, LDDTheme *theme) {
         [layout addSubview:overlay];
         objc_setAssociatedObject(layout, &kLDDKeyOverlayKey, overlay, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    // overlay 本身保持透明：底色交给下面的底板图层 / host。
+    // 只有「有底板图」时才在 overlay 里铺一张图，那种情况才是真的整块替换；
+    // 纯配色皮肤如果给 overlay 刷底色，键帽和底色一旦接近就会糊成一片白。
+    if (![overlay.backgroundColor isEqual:[UIColor clearColor]]) {
+        overlay.backgroundColor = [UIColor clearColor];
+    }
     if (!CGRectEqualToRect(overlay.frame, layout.bounds)) overlay.frame = layout.bounds;
     if ([objc_getAssociatedObject(layout, &kLDDKeyOverlaySigKey) isEqual:sig]) {
         overlay.hidden = NO;
@@ -618,6 +672,20 @@ static void LDDApplyKeyImageOverlay(id object, LDDTheme *theme) {
     }
     objc_setAssociatedObject(layout, &kLDDKeyOverlaySigKey, sig, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     for (UIView *old in [overlay.subviews copy]) [old removeFromSuperview];
+
+    // 底板图也贴在 overlay 里，而不是插到 host 的第 0 层。
+    // 系统键盘的宿主视图上还有自带的不透明背景层，插在下面永远看不见 —
+    // 这就是「皮肤只剩键帽、底板还是原生」的原因。overlay 在最上层，
+    // 底板图放这里才真的铺得上去。
+    if (theme.keyboardBackgroundImage) {
+        UIImageView *bg = [[UIImageView alloc] initWithFrame:overlay.bounds];
+        bg.image = theme.keyboardBackgroundImage;
+        bg.contentMode = UIViewContentModeScaleAspectFill;
+        bg.clipsToBounds = YES;
+        bg.userInteractionEnabled = NO;
+        bg.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [overlay addSubview:bg];
+    }
 
     NSInteger drawn = 0;
     for (NSDictionary *key in geo) {
@@ -630,7 +698,9 @@ static void LDDApplyKeyImageOverlay(id object, LDDTheme *theme) {
         if (image) {
             UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectIntegral(rect)];
             iv.image = image;
-            iv.contentMode = UIViewContentModeScaleAspectFill;
+            // 合成图的宽高比就是 keyplane 的键位比例，用 ScaleToFill 正好铺满；
+            // ScaleAspectFill 会按原图比例裁切，字符看起来就偏到一边去了。
+            iv.contentMode = UIViewContentModeScaleToFill;
             iv.clipsToBounds = YES;
             iv.userInteractionEnabled = NO;
             [overlay addSubview:iv];
@@ -669,7 +739,7 @@ static void LDDApplyKeyImageOverlay(id object, LDDTheme *theme) {
         }
         drawn++;
     }
-    overlay.hidden = (drawn == 0);
+    overlay.hidden = (drawn == 0 && theme.keyboardBackgroundImage == nil);
     LDDDiagLog(@"[overlay] key images drawn=%ld of %lu keys", (long)drawn, (unsigned long)geo.count);
 }
 
@@ -691,6 +761,7 @@ static void LDDRestoreKeyboardBackground(id object) {
     bgView.hidden = YES;
     UIView *overlay = objc_getAssociatedObject(layout, &kLDDKeyOverlayKey);
     overlay.hidden = YES;
+    LDDRestoreDockBackground(layout);
 }
 
 #pragma mark - 刷新 / 清理
@@ -3933,7 +4004,7 @@ static BOOL gLDDLoggedLayoutDump = NO;
         // 1.0.28：这里不再取 currentTheme（那会触发整轮皮肤扫描 + 图片解码）。
         // 启动阶段只读一个开关值，成本几乎为零；皮肤等键盘真出现时再加载。
         BOOL enabled = [LDDThemeManager shared].enabled;
-        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.56", enabled ? 1 : 0);
+        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.57", enabled ? 1 : 0);
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
                                         NULL, LDDPreferencesChanged,
                                         (__bridge CFStringRef)LDDThemeDidChangeNotification,
