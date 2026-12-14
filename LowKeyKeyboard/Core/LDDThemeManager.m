@@ -1034,28 +1034,19 @@ static NSString *LDDCurrentInterfaceStyle(void) {
 
     NSString *displayName = zipPath.lastPathComponent.stringByDeletingPathExtension;
 
-    // 微信输入法私有皮肤（t26_pinyin.ini / t9_pinyin.ini）优先走专用适配器：
-    // 它会把每个键位的键帽图取主色 + 自绘字符合成标准键帽，再生成 keys 映射，
-    // 让系统键盘的字母键也能被逐键贴图覆盖（通用解析器认不出这套格式）。
-    BOOL isWeChat = [LDDWeChatSkinAdapter isWeChatSkinAtDirectory:skinRoot];
-    NSDictionary *skinDict = isWeChat
-        ? [LDDWeChatSkinAdapter skinDictionaryForDirectory:skinRoot suggestedName:displayName]
-        : nil;
-    if (!skinDict) {
-        if (isWeChat) {
-            // 明确认出来了却解析失败：别再退回通用解析器生成一个「空皮肤」——
-            // 那样用户看到的是「导入成功、卡片打勾，但键盘一点不变」，更难查。
-            LDDDiagLog(@"[import] wechat skin recognized but adapter failed: %@", skinRoot);
-            [fm removeItemAtPath:temp error:NULL];
-            if (error) {
-                *error = [NSError errorWithDomain:@"com.lowkey.keyboard" code:12 userInfo:@{
-                    NSLocalizedDescriptionKey: @"识别为微信输入法皮肤，但解析失败（键位配置或素材不完整）"
-                }];
-            }
-            return nil;
+    // 只支持系统原生键盘皮肤。微信输入法 / 百度输入法的私有皮肤格式不再适配，
+    // 认出来就直接拒绝，别退回通用解析器造一个「导入成功但没变化」的空皮肤。
+    if ([LDDWeChatSkinAdapter isWeChatSkinAtDirectory:skinRoot]) {
+        LDDDiagLog(@"[import] third-party input skin rejected: %@", skinRoot);
+        [fm removeItemAtPath:temp error:NULL];
+        if (error) {
+            *error = [NSError errorWithDomain:@"com.lowkey.keyboard" code:13 userInfo:@{
+                NSLocalizedDescriptionKey: @"仅支持系统原生键盘皮肤包，不支持微信输入法皮肤"
+            }];
         }
-        skinDict = [LDDThemeAdapter skinDictionaryForDirectory:skinRoot suggestedName:displayName];
+        return nil;
     }
+    NSDictionary *skinDict = [LDDThemeAdapter skinDictionaryForDirectory:skinRoot suggestedName:displayName];
     if (!skinDict) {
         [fm removeItemAtPath:temp error:NULL];
         if (error) {
