@@ -239,7 +239,9 @@ static const CGFloat kLDDDeleteWidth = 74.0;
     if (when.length) [parts addObject:when];
     id count = info[@"count"];
     if ([count respondsToSelector:@selector(integerValue)] && [count integerValue] > 0) {
-        [parts addObject:[NSString stringWithFormat:@"%@ 键", count]];
+        // 表情包按「个」算，键盘按「键」算
+        BOOL isEmoji = [info[@"kind"] isEqualToString:@"emoji"];
+        [parts addObject:[NSString stringWithFormat:@"%@ %@", count, isEmoji ? @"个表情" : @"键"]];
     }
     [parts addObject:@"点按分享"];
 
@@ -331,6 +333,9 @@ static const CGFloat kLDDDeleteWidth = 74.0;
 @property (nonatomic, strong) UIButton *captureActionButton;
 @property (nonatomic, strong) UIStackView *captureListStack;
 @property (nonatomic, strong) UILabel *captureEmptyLabel;
+@property (nonatomic, strong) UISwitch *emojiSwitch;
+@property (nonatomic, strong) UILabel *emojiStatusLabel;
+@property (nonatomic, strong) UIButton *emojiButton;
 @property (nonatomic, strong) UISwitch *diagSwitch;
 @property (nonatomic, strong) UILabel *diagStatusLabel;
 @property (nonatomic, strong) UIButton *diagCopyButton;
@@ -339,6 +344,8 @@ static const CGFloat kLDDDeleteWidth = 74.0;
 - (void)startSystemKeyCapture;
 - (void)shareCaptureZip:(NSString *)zipPath;
 - (void)handleCaptureFinishedNotification;
+- (void)emojiSwitchChanged:(UISwitch *)sender;
+- (void)generateEmojiPackTapped;
 @end
 
 /// 自动抓取发生在别的进程（App / kbd）里，抓完会发这条 Darwin 通知。
@@ -717,7 +724,7 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
     self.captureListStack.axis = UILayoutConstraintAxisVertical;
     self.captureListStack.spacing = 6;
 
-    self.captureEmptyLabel = [self labelWithText:@"还没有记录。打开开关后，系统键盘一出现就自动抓取，生成一条带时间的 ZIP；微信 / 搜狗这类第三方输入法抓不到。记录点一下分享，左滑删除。"
+    self.captureEmptyLabel = [self labelWithText:@"还没有记录。打开开关后，系统键盘一出现就自动抓取，生成一条带时间的 ZIP；微信 / 搜狗这类第三方输入法没有系统键位，抓不到（表情包不受影响，见下方）。记录点一下分享，左滑删除。"
                                             font:[UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular]
                                            color:[UIColor tertiaryLabelColor]];
     self.captureEmptyLabel.numberOfLines = 3;
@@ -739,6 +746,84 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
         [capStack.bottomAnchor constraintEqualToAnchor:captureCard.bottomAnchor constant:-14],
     ]];
     [stack addArrangedSubview:captureCard];
+
+    // ── 抓取系统表情包：独立开关 + 一个「生成整套」按钮（1.0.44）
+    //    表情直接从系统 emoji 字体渲染，不看键盘视图，所以微信 / 搜狗这类
+    //    第三方输入法上也能抓 —— 和上面「抓取系统键盘皮肤」是两件事。
+    UIView *emojiCard = [[UIView alloc] init];
+    emojiCard.translatesAutoresizingMaskIntoConstraints = NO;
+    emojiCard.backgroundColor = [UIColor secondarySystemBackgroundColor];
+    emojiCard.layer.cornerRadius = 16;
+    if (@available(iOS 13.0, *)) emojiCard.layer.cornerCurve = kCACornerCurveContinuous;
+
+    UIView *emojiTitleRow = [[UIView alloc] init];
+    emojiTitleRow.translatesAutoresizingMaskIntoConstraints = NO;
+
+    UIImageView *emojiIcon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"face.smiling"]];
+    emojiIcon.translatesAutoresizingMaskIntoConstraints = NO;
+    emojiIcon.tintColor = [UIColor systemOrangeColor];
+    emojiIcon.contentMode = UIViewContentModeScaleAspectFit;
+    [emojiTitleRow addSubview:emojiIcon];
+
+    UILabel *emojiTitle = [self labelWithText:@"抓取系统表情包"
+                                        font:[UIFont systemFontOfSize:15.5 weight:UIFontWeightSemibold]
+                                       color:[UIColor labelColor]];
+    emojiTitle.translatesAutoresizingMaskIntoConstraints = NO;
+    [emojiTitleRow addSubview:emojiTitle];
+
+    self.emojiSwitch = [[UISwitch alloc] init];
+    self.emojiSwitch.translatesAutoresizingMaskIntoConstraints = NO;
+    self.emojiSwitch.onTintColor = [UIColor systemOrangeColor];
+    self.emojiSwitch.transform = CGAffineTransformMakeScale(0.88, 0.88);
+    [self.emojiSwitch addTarget:self action:@selector(emojiSwitchChanged:) forControlEvents:UIControlEventValueChanged];
+    [emojiTitleRow addSubview:self.emojiSwitch];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [emojiIcon.leadingAnchor constraintEqualToAnchor:emojiTitleRow.leadingAnchor],
+        [emojiIcon.centerYAnchor constraintEqualToAnchor:emojiTitleRow.centerYAnchor],
+        [emojiIcon.widthAnchor constraintEqualToConstant:20],
+        [emojiIcon.heightAnchor constraintEqualToConstant:20],
+        [emojiTitle.leadingAnchor constraintEqualToAnchor:emojiIcon.trailingAnchor constant:10],
+        [emojiTitle.topAnchor constraintEqualToAnchor:emojiTitleRow.topAnchor],
+        [emojiTitle.bottomAnchor constraintEqualToAnchor:emojiTitleRow.bottomAnchor],
+        [emojiTitle.trailingAnchor constraintLessThanOrEqualToAnchor:self.emojiSwitch.leadingAnchor constant:-8],
+        [self.emojiSwitch.trailingAnchor constraintEqualToAnchor:emojiTitleRow.trailingAnchor],
+        [self.emojiSwitch.centerYAnchor constraintEqualToAnchor:emojiTitleRow.centerYAnchor],
+        [emojiTitleRow.heightAnchor constraintGreaterThanOrEqualToConstant:32],
+    ]];
+
+    self.emojiStatusLabel = [self labelWithText:@"从系统字体直接生成整套表情（iPhone 约 1400 个），透明背景、按码点命名。和当前输入法无关，微信 / 搜狗键盘上也能抓。打开开关后，键盘一出现会问一次。"
+                                          font:[UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular]
+                                         color:[UIColor secondaryLabelColor]];
+    self.emojiStatusLabel.numberOfLines = 4;
+
+    self.emojiButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.emojiButton.translatesAutoresizingMaskIntoConstraints = NO;
+    self.emojiButton.backgroundColor = [UIColor tertiarySystemBackgroundColor];
+    self.emojiButton.layer.cornerRadius = 10;
+    [self.emojiButton setTitle:@"  生成整套表情" forState:UIControlStateNormal];
+    [self.emojiButton setImage:[UIImage systemImageNamed:@"square.and.arrow.down"] forState:UIControlStateNormal];
+    self.emojiButton.tintColor = [UIColor systemOrangeColor];
+    self.emojiButton.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
+    [self.emojiButton addTarget:self action:@selector(generateEmojiPackTapped) forControlEvents:UIControlEventTouchUpInside];
+    [self.emojiButton.heightAnchor constraintEqualToConstant:42].active = YES;
+
+    UIStackView *emojiStack = [[UIStackView alloc] initWithArrangedSubviews:
+        @[emojiTitleRow, self.emojiStatusLabel, self.emojiButton]];
+    emojiStack.translatesAutoresizingMaskIntoConstraints = NO;
+    emojiStack.axis = UILayoutConstraintAxisVertical;
+    emojiStack.spacing = 10;
+    [emojiStack setCustomSpacing:4 afterView:emojiTitleRow];
+    [emojiStack setCustomSpacing:8 afterView:self.emojiStatusLabel];
+    [emojiCard addSubview:emojiStack];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [emojiStack.topAnchor constraintEqualToAnchor:emojiCard.topAnchor constant:14],
+        [emojiStack.leadingAnchor constraintEqualToAnchor:emojiCard.leadingAnchor constant:16],
+        [emojiStack.trailingAnchor constraintEqualToAnchor:emojiCard.trailingAnchor constant:-16],
+        [emojiStack.bottomAnchor constraintEqualToAnchor:emojiCard.bottomAnchor constant:-14],
+    ]];
+    [stack addArrangedSubview:emojiCard];
 
     // ── 皮肤格式说明（内置，自制皮肤时对照用）
     UIView *formatCard = [[UIView alloc] init];
@@ -908,6 +993,9 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
         self.captureActionButton.alpha = 1.0;
     }
     [self reloadCaptureRows];
+
+    // 表情包开关（默认关）：与抓键盘完全独立
+    if (self.emojiSwitch) self.emojiSwitch.on = manager.emojiPackEnabled;
 
     // 诊断开关（默认关）
     if (self.diagSwitch) self.diagSwitch.on = manager.diagnosticsEnabled;
@@ -1117,6 +1205,39 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
     [feedback impactOccurred];
 }
 
+- (void)emojiSwitchChanged:(UISwitch *)sender {
+    [LDDThemeManager shared].emojiPackEnabled = sender.isOn;
+    UIImpactFeedbackGenerator *feedback = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+    [feedback impactOccurred];
+}
+
+/// 手动生成整套表情。不用等键盘：渲染在后台队列，进度直接写到按钮和说明上，
+/// 生成完自动刷新下面的「抓取记录」。
+- (void)generateEmojiPackTapped {
+    if (!self.emojiButton.enabled) return;
+    self.emojiButton.enabled = NO;
+    [self.emojiButton setTitle:@"  正在生成…" forState:UIControlStateNormal];
+    self.emojiStatusLabel.text = @"正在读取系统表情字体…";
+
+    __weak typeof(self) weakSelf = self;
+    [[LDDThemeManager shared] generateEmojiPackWithProgress:^(CGFloat progress, NSInteger done, NSInteger total) {
+        weakSelf.emojiStatusLabel.text = [NSString stringWithFormat:@"正在生成… %ld / %ld", (long)done, (long)total];
+        [weakSelf.emojiButton setTitle:[NSString stringWithFormat:@"  %ld%%", (long)(progress * 100)]
+                              forState:UIControlStateNormal];
+    } completion:^(NSString *zip, NSInteger count, NSString *errorText) {
+        weakSelf.emojiButton.enabled = YES;
+        [weakSelf.emojiButton setTitle:@"  生成整套表情" forState:UIControlStateNormal];
+        if (zip.length) {
+            weakSelf.emojiStatusLabel.text = [NSString stringWithFormat:
+                @"已生成 %ld 个表情，保存在「抓取记录」最上面一条（%@）。",
+                (long)count, zip.lastPathComponent];
+            [weakSelf reloadCaptureRows];
+        } else {
+            weakSelf.emojiStatusLabel.text = errorText.length ? errorText : @"生成失败，请再试一次";
+        }
+    }];
+}
+
 - (void)diagSwitchChanged:(UISwitch *)sender {
     [LDDThemeManager shared].diagnosticsEnabled = sender.isOn;
     if (!sender.isOn) {
@@ -1229,7 +1350,7 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
     [feedback impactOccurred];
 
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"已排队，等键盘出现"
-        message:@"回到任意 App 点一下输入框，系统键盘完全弹出后会自动逐键截图并命名。\n用系统「英文 / 拼音」键盘；微信输入法、搜狗这类第三方键盘不归系统管，抓不到。\n抓完回到本页，记录会出现在卡片下方，点一下即可分享。"
+        message:@"回到任意 App 点一下输入框，系统键盘完全弹出后会自动逐键截图并命名。\n用系统「英文 / 拼音」键盘；微信输入法、搜狗这类第三方键盘不归系统管，抓不到。\n要表情请用下方「抓取系统表情包 → 生成整套表情」，那个和输入法无关。\n抓完回到本页，记录会出现在卡片下方，点一下即可分享。"
         preferredStyle:UIAlertControllerStyleAlert];
     [ac addAction:[UIAlertAction actionWithTitle:@"知道了" style:UIAlertActionStyleDefault handler:nil]];
     [self presentViewController:ac animated:YES completion:nil];
