@@ -66,6 +66,8 @@ static BOOL gLDDDidDumpHierarchy = NO;
 
 static NSArray<NSDictionary *> *LDDKeyplaneKeyRects(UIView *layout);
 static NSString *LDDKeyplaneName(UIView *layout);
+static NSArray<NSDictionary *> *LDDComplete26GridGeometry(UIView *layout,
+                                                          NSArray<NSDictionary *> *geo);
 
 // 表情键盘（1.0.43）：表情页不是 keyplane，是 CollectionView 网格，
 // 走单独的一条抓取链路，这里先声明，抓取入口要在文件靠前的位置用到。
@@ -687,6 +689,9 @@ static void LDDApplyKeyImageOverlay(id object, LDDTheme *theme) {
         return;
     }
     NSArray<NSDictionary *> *geo = LDDKeyplaneKeyRects(layout);
+    // iOS 16 的字母键多数没有独立 frame，只读得到零星几颗。补齐成整张 26 键
+    // 网格，否则皮肤只盖住那几颗键，其余还是原生键帽，看起来就是「叠了一层」。
+    if (geo.count < 30) geo = LDDComplete26GridGeometry(layout, geo);
     // 几何拿不到（键盘还没排好 / 这版系统换了 keyplane 结构）也继续：
     // 纯配色皮肤只靠 overlay 铺底色就能生效，不该因为拿不到键位就直接放弃。
     if (geo.count < 8 && theme.keyboardBackground == nil && theme.keyboardBackgroundImage == nil) {
@@ -769,6 +774,21 @@ static void LDDApplyKeyImageOverlay(id object, LDDTheme *theme) {
         }
 
         if (image) {
+            // 皮肤图自带透明边距（在微信上那就是键缝），铺到系统键盘上会
+            // 透出底层原生键帽，两层叠在一起。先在下面垫一块同色实心，
+            // 透出来的就只会是皮肤自己的颜色。
+            LDDKeyStyle *cellStyle = LDDStyleForKeyName(theme, name ?: display ?: @"");
+            UIColor *cellFill = cellStyle.background ?: theme.keyStyle.background;
+            if (cellFill) {
+                UIView *base = [[UIView alloc] initWithFrame:CGRectIntegral(cell)];
+                base.backgroundColor = cellFill;
+                CGFloat baseRadius = cellStyle.cornerRadius > 0 ? cellStyle.cornerRadius
+                                                                : MIN(cell.size.width, cell.size.height) * 0.16;
+                base.layer.cornerRadius = MIN(baseRadius, MIN(cell.size.width, cell.size.height) / 2.0);
+                if (@available(iOS 13.0, *)) base.layer.cornerCurve = kCACornerCurveContinuous;
+                base.userInteractionEnabled = NO;
+                [overlay addSubview:base];
+            }
             UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectIntegral(cell)];
             iv.image = image;
             // 合成图的宽高比就是 keyplane 的键位比例，用 ScaleToFill 正好铺满；
@@ -1345,7 +1365,10 @@ static NSArray<NSDictionary *> *LDDKeyplaneKeyRects(UIView *layout) {
                           @"display": display ?: @"",
                           @"rect": [NSValue valueWithCGRect:rect] }];
     }
-    if (raw.count < 6) return result;
+    // 以前这里要求至少 6 个键才继续，结果 iOS 16 上字母键大多没有独立
+    // frame，整块键区被当成「没几何」丢掉，皮肤一颗键都铺不上。
+    // 现在有几个就用几个：先拿到零星锚点，再由网格补全把其余键填出来。
+    if (raw.count == 0) return result;
 
     CGRect bounds = layout.bounds;
     CGRect unionRect = CGRectZero;
@@ -1403,6 +1426,129 @@ static NSArray<NSDictionary *> *LDDKeyplaneKeyRects(UIView *layout) {
                              @"rect": [NSValue valueWithCGRect:mapped] }];
     }
     return result;
+}
+
+#pragma mark - 26 键网格补全
+
+// iOS 16 的字母键由整块 keyplane 位图渲染，UIKBTree 里大多没有独立 frame，
+// LDDKeyplaneKeyRects 只能捞到零星几颗。皮肤于是只铺上这几颗，其余全是原生
+// 键帽 —— 看起来就是「在原生键盘上叠了一层」。
+// 下面用标准 26 键列网格把缺的键补出来：拿已知键的 (行, 列) 反推键距，再按
+// 同样的键距把整张表铺满。网格是 QWERTY 的通用排法，跟具体皮肤无关。
+
+typedef struct {
+    const char *name;
+    const char *display;
+    CGFloat row;
+    CGFloat col;      // 绝对列，以「一个字母键宽」为单位，每行共 10 列
+    CGFloat span;     // 占几列
+} LDDGridKey;
+
+static const LDDGridKey kLDDGrid26Keys[] = {
+    {"q", "q", 0, 0.0, 1}, {"w", "w", 0, 1.0, 1}, {"e", "e", 0, 2.0, 1}, {"r", "r", 0, 3.0, 1},
+    {"t", "t", 0, 4.0, 1}, {"y", "y", 0, 5.0, 1}, {"u", "u", 0, 6.0, 1}, {"i", "i", 0, 7.0, 1},
+    {"o", "o", 0, 8.0, 1}, {"p", "p", 0, 9.0, 1},
+    {"a", "a", 1, 0.5, 1}, {"s", "s", 1, 1.5, 1}, {"d", "d", 1, 2.5, 1}, {"f", "f", 1, 3.5, 1},
+    {"g", "g", 1, 4.5, 1}, {"h", "h", 1, 5.5, 1}, {"j", "j", 1, 6.5, 1}, {"k", "k", 1, 7.5, 1},
+    {"l", "l", 1, 8.5, 1},
+    {"z", "z", 2, 1.5, 1}, {"x", "x", 2, 2.5, 1}, {"c", "c", 2, 3.5, 1}, {"v", "v", 2, 4.5, 1},
+    {"b", "b", 2, 5.5, 1}, {"n", "n", 2, 6.5, 1}, {"m", "m", 2, 7.5, 1},
+    {"Shift-Key", "⇧", 2, 0.0, 1.5}, {"Delete-Key", "⌫", 2, 8.5, 1.5},
+    {"More-Key", "123", 3, 0.0, 1.5}, {"International-Key", "🌐", 3, 1.5, 1.5},
+    {"Space-Key", "空格", 3, 3.0, 4.0}, {"Return-Key", "换行", 3, 7.0, 3.0},
+};
+
+/// 一维最小二乘拟合 y = a + b*x
+static BOOL LDDGridFit(const CGFloat *xs, const CGFloat *ys, NSInteger n,
+                       CGFloat *aOut, CGFloat *bOut) {
+    if (n < 2) return NO;
+    CGFloat sumX = 0, sumY = 0, sumXX = 0, sumXY = 0;
+    for (NSInteger i = 0; i < n; i++) {
+        sumX += xs[i]; sumY += ys[i];
+        sumXX += xs[i] * xs[i]; sumXY += xs[i] * ys[i];
+    }
+    CGFloat denom = (CGFloat)n * sumXX - sumX * sumX;
+    if (fabs(denom) < 0.001) return NO;
+    CGFloat b = ((CGFloat)n * sumXY - sumX * sumY) / denom;
+    CGFloat a = (sumY - b * sumX) / (CGFloat)n;
+    *aOut = a; *bOut = b;
+    return YES;
+}
+
+static NSArray<NSDictionary *> *LDDComplete26GridGeometry(UIView *layout,
+                                                          NSArray<NSDictionary *> *geo) {
+    if (!layout || geo.count >= 30) return geo;
+    CGRect bounds = layout.bounds;
+    if (bounds.size.width < 120 || bounds.size.height < 120) return geo;
+
+    size_t total = sizeof(kLDDGrid26Keys) / sizeof(kLDDGrid26Keys[0]);
+    NSMutableArray<NSDictionary *> *anchors = [NSMutableArray array];
+    for (size_t i = 0; i < total; i++) {
+        NSString *nm = [NSString stringWithUTF8String:kLDDGrid26Keys[i].name];
+        for (NSDictionary *d in geo) {
+            if (![d[@"name"] isEqualToString:nm]) continue;
+            CGRect r = [(NSValue *)d[@"rect"] CGRectValue];
+            if (r.size.width >= 8 && r.size.height >= 8) {
+                [anchors addObject:@{ @"g": @(i), @"r": [NSValue valueWithCGRect:r] }];
+            }
+            break;
+        }
+    }
+    if (anchors.count < 3) return geo;      // 锚点太少，宁可不补
+
+    CGFloat cols[24], xs[24], rowIdx[24], ys[24];
+    NSInteger nx = 0, ny = 0;
+    CGFloat row0Y = -1;
+    for (NSDictionary *a in anchors) {
+        const LDDGridKey *g = &kLDDGrid26Keys[[a[@"g"] unsignedIntegerValue]];
+        CGRect r = [(NSValue *)a[@"r"] CGRectValue];
+        if (nx < 24) { cols[nx] = g->col; xs[nx] = r.origin.x; nx++; }
+        if (ny < 24) { rowIdx[ny] = g->row; ys[ny] = r.origin.y; ny++; }
+        if (g->row == 0 && row0Y < 0) row0Y = r.origin.y;
+    }
+
+    CGFloat ox = 0, px = 0, oy = 0, py = 0;
+    BOOL okX = LDDGridFit(cols, xs, nx, &ox, &px);
+    BOOL okY = LDDGridFit(rowIdx, ys, ny, &oy, &py);
+    // 兜底：锚点全落在同一行/同一列时线性拟合退化，用键盘自己的宽高估键距
+    if (!okX) { px = bounds.size.width / 10.0; ox = 0; okX = (px > 8); }
+    if (!okY) {
+        if (row0Y < 0) return geo;
+        py = bounds.size.height / 4.05;
+        oy = row0Y;
+        okY = (py > 8);
+    }
+    if (!okX || !okY) return geo;
+    // 合理性校验：键距必须落在正常键盘的量级里，否则说明锚点是别的平面
+    if (px < bounds.size.width / 14.0 || px > bounds.size.width / 6.0) return geo;
+    if (py < bounds.size.height / 7.0 || py > bounds.size.height / 2.8) return geo;
+    if (ox < -12 || ox > bounds.size.width * 0.25) return geo;
+    if (oy < -12 || oy > bounds.size.height * 0.30) return geo;
+
+    CGFloat keyH = py * 0.88;
+    CGFloat padY = (py - keyH) / 2.0;
+    NSMutableArray<NSDictionary *> *out = [NSMutableArray arrayWithArray:geo];
+    NSMutableArray<NSString *> *have = [NSMutableArray array];
+    for (NSDictionary *d in geo) {
+        if ([d[@"name"] length]) [have addObject:d[@"name"]];
+    }
+    NSInteger added = 0;
+    for (size_t i = 0; i < total; i++) {
+        const LDDGridKey *g = &kLDDGrid26Keys[i];
+        NSString *nm = [NSString stringWithUTF8String:g->name];
+        if ([have containsObject:nm]) continue;
+        CGRect r = CGRectMake(ox + g->col * px, oy + g->row * py + padY, g->span * px, keyH);
+        if (r.size.width < 8 || r.size.height < 8) continue;
+        [out addObject:@{ @"name": nm,
+                          @"display": [NSString stringWithUTF8String:g->display],
+                          @"rect": [NSValue valueWithCGRect:r] }];
+        added++;
+    }
+    if (added > 0) {
+        LDDDiagLog(@"[grid] completed 26-key geometry: anchors=%lu px=%.1f py=%.1f origin=%.1f,%.1f added=%ld",
+                   (unsigned long)anchors.count, px, py, ox, oy, (long)added);
+    }
+    return out;
 }
 
 static NSArray<UIView *> *LDDCaptureKeysInLayout(UIView *layout) {
@@ -4080,7 +4226,7 @@ static BOOL gLDDLoggedLayoutDump = NO;
         // 1.0.28：这里不再取 currentTheme（那会触发整轮皮肤扫描 + 图片解码）。
         // 启动阶段只读一个开关值，成本几乎为零；皮肤等键盘真出现时再加载。
         BOOL enabled = [LDDThemeManager shared].enabled;
-        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.60", enabled ? 1 : 0);
+        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.61", enabled ? 1 : 0);
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
                                         NULL, LDDPreferencesChanged,
                                         (__bridge CFStringRef)LDDThemeDidChangeNotification,
