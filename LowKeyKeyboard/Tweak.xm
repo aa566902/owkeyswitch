@@ -58,6 +58,7 @@ static char kLDDGlyphLabelKey;            // 自绘字符标签
 static char kLDDBGKey;                    // 底板背景图
 static char kLDDHostOrigColorKey;         // 底板原背景色
 static char kLDDLayoutOrigColorKey;       // 键盘平面原背景色
+static char kLDDKeyplaneScanTimeKey;      // 1.0.49：keyplane 子树上次扫描时间
 
 static NSInteger gLDDApplyVersion = 1;
 static BOOL gLDDDidDumpHierarchy = NO;
@@ -724,6 +725,23 @@ static void LDDRemoveOverrideForKeyView(UIView *view) {
     [label removeFromSuperview];
     objc_setAssociatedObject(view, &kLDDGlyphLabelKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(view, &kLDDAppliedVersionKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static void LDDRefreshKeyboards(BOOL force);
+
+/// 1.0.49：合并高频刷新。
+/// setKeyboardState 在打字时会连续触发（每敲一个字、候选栏刷新一次），
+/// 每次都全树遍历所有窗口 + 所有键帽，就是「有点卡」的直接来源。
+/// 这里 120ms 内只跑最后一次 —— 键盘外观变化本来就慢于这个间隔。
+static void LDDRefreshKeyboardsCoalesced(void) {
+    static BOOL scheduled;
+    if (scheduled) return;   // 只在主线程调用，无需加锁
+    scheduled = YES;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        scheduled = NO;
+        LDDRefreshKeyboards(YES);
+    });
 }
 
 static void LDDRefreshKeyboards(BOOL force) {
@@ -3536,25 +3554,30 @@ static void LDDAutoCaptureAsk(UIView *layout) {
 /// 键盘布局每次 layoutSubviews / 键盘出现时调用。
 /// 开关关着时只读一次最新的开关值就返回，开销可以忽略。
 static void LDDAutoCaptureKick(UIView *layout, NSString *reason) {
+    // 1.0.49：先限频，再碰偏好。
+    // 以前顺序是「读 captureEnabled（读盘）→ 读 emojiPackEnabled（读盘）→
+    // hasEmojiPackCapture（读整份抓取记录）→ 最后才限频」，而键盘每来一次
+    // layoutSubviews 就调一次这个函数，等于每帧好几次磁盘 I/O —— 这是
+    // 用户反馈「打字卡顿」的最大单项。现在 1.2 秒内只探一次。
+    static NSTimeInterval lastProbe = 0;
+    static NSTimeInterval lastOffLog = 0;
+    NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+    if (now - lastProbe < 1.2) return;
+    lastProbe = now;
+
     LDDThemeManager *manager = [LDDThemeManager shared];
     BOOL captureOn = manager.captureEnabled;
-    // 表情包是独立开关：抓键盘关着也能单独问一次（表情不走键盘视图）
-    BOOL emojiOn = manager.emojiPackEnabled && ![manager hasEmojiPackCapture];
+    // 表情包是独立开关：抓键盘关着也能单独来一次（表情不走键盘视图）
+    BOOL emojiOn = !captureOn && manager.emojiPackEnabled && ![manager hasEmojiPackCapture];
     if (!captureOn && !emojiOn) {
         // 关着的时候也留一行：下次日志里能直接看出「是开关关着」，
         // 而不是「开了却没反应」。10 秒最多一行，不刷屏。
-        static NSTimeInterval lastOffLog = 0;
-        NSTimeInterval now = [NSDate date].timeIntervalSince1970;
         if (now - lastOffLog > 10.0) {
             lastOffLog = now;
             LDDDiagLog(@"[capture] auto off (switch disabled), skip %@", reason ?: @"?");
         }
         return;
     }
-    static NSTimeInterval lastKick = 0;
-    NSTimeInterval now = [NSDate date].timeIntervalSince1970;
-    if (now - lastKick < 1.2) return;      // 布局回调很密，限个速
-    lastKick = now;
     if (reason) LDDDiagLog(@"[capture] auto armed (%@)", reason);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.26 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{ LDDAutoCaptureAsk(layout); });
@@ -3600,6 +3623,14 @@ static BOOL gLDDLoggedLayoutDump = NO;
 - (void)layoutSubviews {
     %orig;
     @try {
+        // 1.0.49：同一块 keyplane 200ms 内只扫一次。
+        // 原来每次布局都递归整棵子树，每个节点做一次类名字符串比较；一屏 30+
+        // 键帽、打字时布局回调又密，这部分开销能明显感觉到。
+        NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+        NSNumber *last = objc_getAssociatedObject(self, &kLDDKeyplaneScanTimeKey);
+        if (last && now - last.doubleValue < 0.2) return;
+        objc_setAssociatedObject(self, &kLDDKeyplaneScanTimeKey, @(now),
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         // 只做登记，绝不在这里递归刷整棵子树：keyplane 是整块键盘，
         // 从这里往下刷一旦命中容器视图就会把整个键盘涂成一色。
         LDDRegisterKeyViewsIn((UIView *)self);
@@ -3703,8 +3734,11 @@ static BOOL gLDDLoggedLayoutDump = NO;
 
 - (void)setKeyboardState:(id)state {
     %orig;
+    // 1.0.49：原来这里是 dispatch_async(main) + 每次全树刷新。打字时
+    // setKeyboardState 会被连续调用（每个字符一次），全树遍历上千个视图，
+    // 主线程直接卡住。改成 120ms 合并。
     dispatch_async(dispatch_get_main_queue(), ^{
-        LDDRefreshKeyboards(YES);
+        LDDRefreshKeyboardsCoalesced();
         // 切页面（全键盘 <-> 九宫格 / 数字 / 符号）不一定触发 layoutSubviews，
         // 这里补一次自动抓取，保证「显示哪一页就抓哪一页」。
         LDDAutoCaptureKick(nil, @"state");
@@ -3801,6 +3835,27 @@ static BOOL gLDDLoggedLayoutDump = NO;
             }
         }
     }
+    // 1.0.49：不进没有键盘的系统守护进程。
+    // 实测日志里 runningboardd / backboardd / WebKit 的网络与渲染进程都被注入
+    // 并装上了全套 hook：每个进程白背一份镜像、多注册 4 个 Darwin 通知，对换肤
+    // 毫无用处，却实打实拖慢开机和后台（用户反馈「手机有点卡」）。这些进程的
+    // exe 路径是固定的，在 %init 之前直接判掉，hook 一个都不装。
+    {
+        char np[1024] = {0};
+        uint32_t npSize = sizeof(np);
+        _NSGetExecutablePath(np, &npSize);
+        static const char *noKeyboard[] = {
+            "/runningboardd", "/backboardd", "/launchd", "/cfprefsd", "/distnoted",
+            "/WebKit.Networking", "/WebKit.WebContent", "/WebKit.GPU", "/WebKit.NetworkingXPC",
+            "/securityd", "/logd", "/powerd", "/assertiond", "/watchdogd", "/sysdiagnosed",
+        };
+        for (size_t i = 0; i < sizeof(noKeyboard) / sizeof(noKeyboard[0]); i++) {
+            if (strstr(np, noKeyboard[i]) != NULL) {
+                LDDDiagLog(@"[ctor] skip non-keyboard daemon %s", np);
+                return;
+            }
+        }
+    }
     %init;   // 默认分组（键盘渲染相关 hook）
     @autoreleasepool {
         char exePath[1024] = {0};
@@ -3816,7 +3871,7 @@ static BOOL gLDDLoggedLayoutDump = NO;
         // 1.0.28：这里不再取 currentTheme（那会触发整轮皮肤扫描 + 图片解码）。
         // 启动阶段只读一个开关值，成本几乎为零；皮肤等键盘真出现时再加载。
         BOOL enabled = [LDDThemeManager shared].enabled;
-        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.48", enabled ? 1 : 0);
+        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.49", enabled ? 1 : 0);
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
                                         NULL, LDDPreferencesChanged,
                                         (__bridge CFStringRef)LDDThemeDidChangeNotification,
