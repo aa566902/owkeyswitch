@@ -351,6 +351,10 @@ static const CGFloat kLDDDeleteWidth = 74.0;
 @property (nonatomic, strong) UISwitch *diagSwitch;
 @property (nonatomic, strong) UILabel *diagStatusLabel;
 @property (nonatomic, strong) UIButton *diagCopyButton;
+/// 收进「更多功能」二级页面的卡片（导入素材 / 抓取 / 表情包 / 词库 / 诊断）
+@property (nonatomic, strong) NSMutableArray<UIView *> *toolViews;
+- (UIView *)buildToolsEntryCard;
+- (void)openToolsTapped;
 - (NSString *)captureStatusText;
 - (void)reloadCaptureRows;
 - (void)startSystemKeyCapture;
@@ -379,6 +383,54 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
         }
     });
 }
+
+/// 「更多功能」二级页面：导入素材 / 抓取皮肤格式 / 抓取系统键盘皮肤 /
+/// 抓取系统表情包 / 词库 / 运行诊断 都在这里，首页只留皮肤选择。
+@interface LDDToolsController : UIViewController
+@property (nonatomic, strong) NSArray<UIView *> *views;
+@end
+
+@implementation LDDToolsController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"更多功能";
+    self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
+
+    UIScrollView *scrollView = [[UIScrollView alloc] initWithFrame:CGRectZero];
+    scrollView.translatesAutoresizingMaskIntoConstraints = NO;
+    scrollView.alwaysBounceVertical = YES;
+    scrollView.contentInset = UIEdgeInsetsMake(8, 0, 36, 0);
+    [self.view addSubview:scrollView];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [scrollView.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor],
+        [scrollView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [scrollView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [scrollView.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+    ]];
+
+    // 和首页同一套布局：stack 挂在 contentLayoutGuide 上，否则滚不动
+    UIStackView *stack = [[UIStackView alloc] init];
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.spacing = 18;
+    [scrollView addSubview:stack];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [stack.topAnchor constraintEqualToAnchor:scrollView.contentLayoutGuide.topAnchor constant:18],
+        [stack.leadingAnchor constraintEqualToAnchor:scrollView.contentLayoutGuide.leadingAnchor constant:20],
+        [stack.trailingAnchor constraintEqualToAnchor:scrollView.contentLayoutGuide.trailingAnchor constant:-20],
+        [stack.bottomAnchor constraintEqualToAnchor:scrollView.contentLayoutGuide.bottomAnchor constant:-24],
+        [stack.widthAnchor constraintEqualToAnchor:scrollView.frameLayoutGuide.widthAnchor constant:-40],
+    ]];
+
+    for (UIView *v in self.views) {
+        [stack addArrangedSubview:v];
+    }
+}
+
+@end
 
 @implementation LDDRootListController
 
@@ -462,7 +514,82 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
     return label;
 }
 
+#pragma mark - 二级页面入口
+
+- (UIView *)buildToolsEntryCard {
+    UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
+    btn.translatesAutoresizingMaskIntoConstraints = NO;
+    btn.backgroundColor = [UIColor secondarySystemBackgroundColor];
+    btn.layer.cornerRadius = 16;
+    if (@available(iOS 13.0, *)) btn.layer.cornerCurve = kCACornerCurveContinuous;
+
+    UIImageView *icon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"square.grid.2x2"]];
+    icon.translatesAutoresizingMaskIntoConstraints = NO;
+    icon.tintColor = [UIColor systemBlueColor];
+    icon.contentMode = UIViewContentModeScaleAspectFit;
+    [btn addSubview:icon];
+
+    UILabel *title = [self labelWithText:@"更多功能"
+                                    font:[UIFont systemFontOfSize:15.5 weight:UIFontWeightSemibold]
+                                   color:[UIColor labelColor]];
+    title.translatesAutoresizingMaskIntoConstraints = NO;
+    [btn addSubview:title];
+
+    UILabel *desc = [self labelWithText:@"导入素材 · 抓取皮肤 · 表情包 · 词库 · 运行诊断"
+                                   font:[UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular]
+                                  color:[UIColor secondaryLabelColor]];
+    desc.translatesAutoresizingMaskIntoConstraints = NO;
+    desc.adjustsFontSizeToFitWidth = YES;
+    desc.minimumScaleFactor = 0.8;
+    [btn addSubview:desc];
+
+    UIImageView *chevron = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"chevron.right"]];
+    chevron.translatesAutoresizingMaskIntoConstraints = NO;
+    chevron.tintColor = [UIColor tertiaryLabelColor];
+    chevron.contentMode = UIViewContentModeScaleAspectFit;
+    [btn addSubview:chevron];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [btn.heightAnchor constraintEqualToConstant:66],
+        [icon.leadingAnchor constraintEqualToAnchor:btn.leadingAnchor constant:18],
+        [icon.centerYAnchor constraintEqualToAnchor:btn.centerYAnchor],
+        [icon.widthAnchor constraintEqualToConstant:22],
+        [icon.heightAnchor constraintEqualToConstant:22],
+
+        [title.leadingAnchor constraintEqualToAnchor:icon.trailingAnchor constant:12],
+        [title.topAnchor constraintEqualToAnchor:btn.topAnchor constant:15],
+        [title.trailingAnchor constraintLessThanOrEqualToAnchor:chevron.leadingAnchor constant:-8],
+
+        [desc.leadingAnchor constraintEqualToAnchor:title.leadingAnchor],
+        [desc.topAnchor constraintEqualToAnchor:title.bottomAnchor constant:3],
+        [desc.trailingAnchor constraintLessThanOrEqualToAnchor:chevron.leadingAnchor constant:-8],
+
+        [chevron.trailingAnchor constraintEqualToAnchor:btn.trailingAnchor constant:-16],
+        [chevron.centerYAnchor constraintEqualToAnchor:btn.centerYAnchor],
+        [chevron.widthAnchor constraintEqualToConstant:12],
+        [chevron.heightAnchor constraintEqualToConstant:16],
+    ]];
+
+    [btn addTarget:self action:@selector(openToolsTapped) forControlEvents:UIControlEventTouchUpInside];
+    return btn;
+}
+
+- (void)openToolsTapped {
+    LDDToolsController *vc = [[LDDToolsController alloc] init];
+    vc.views = [self.toolViews copy];
+    if (self.navigationController) {
+        [self.navigationController pushViewController:vc animated:YES];
+    } else {
+        // 兜底：个别宿主没给导航控制器，就自己包一层
+        UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
+        [self presentViewController:nav animated:YES completion:nil];
+    }
+}
+
 - (void)buildInterface {
+    // 导入 / 抓取 / 表情包 / 词库 / 诊断 全部收进二级页面，这里先收集
+    NSMutableArray<UIView *> *toolViews = [NSMutableArray array];
+    self.toolViews = toolViews;
     self.scrollView = [[UIScrollView alloc] initWithFrame:CGRectZero];
     self.scrollView.translatesAutoresizingMaskIntoConstraints = NO;
     self.scrollView.alwaysBounceVertical = YES;
@@ -634,7 +761,10 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
         [importDesc.trailingAnchor constraintEqualToAnchor:importButton.trailingAnchor constant:-16],
     ]];
     [importButton addTarget:self action:@selector(importTapped) forControlEvents:UIControlEventTouchUpInside];
-    [stack addArrangedSubview:importButton];
+    [toolViews addObject:importButton];
+
+    // ── 二级页面入口：导入 / 抓取 / 表情包 / 词库 / 诊断 都收进去，首页只留皮肤
+    [stack addArrangedSubview:[self buildToolsEntryCard]];
 
     // ── 抓取皮肤格式：把当前皮肤导出成一份可直接改的标准皮肤包
     UIButton *exportButton = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -680,7 +810,7 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
         [exportDesc.trailingAnchor constraintEqualToAnchor:exportButton.trailingAnchor constant:-16],
     ]];
     [exportButton addTarget:self action:@selector(exportFormatTapped) forControlEvents:UIControlEventTouchUpInside];
-    [stack addArrangedSubview:exportButton];
+    [toolViews addObject:exportButton];
 
     // ── 抓取系统键盘皮肤：一个总开关 + 一个「抓当前键盘」按钮 + 历史记录
     UIView *captureCard = [[UIView alloc] init];
@@ -771,7 +901,7 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
         [capStack.trailingAnchor constraintEqualToAnchor:captureCard.trailingAnchor constant:-16],
         [capStack.bottomAnchor constraintEqualToAnchor:captureCard.bottomAnchor constant:-14],
     ]];
-    [stack addArrangedSubview:captureCard];
+    [toolViews addObject:captureCard];
 
     // ── 抓取系统表情包：独立开关 + 一个「生成整套」按钮（1.0.44）
     //    表情直接从系统 emoji 字体渲染，不看键盘视图，所以微信 / 搜狗这类
@@ -849,7 +979,7 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
         [emojiStack.trailingAnchor constraintEqualToAnchor:emojiCard.trailingAnchor constant:-16],
         [emojiStack.bottomAnchor constraintEqualToAnchor:emojiCard.bottomAnchor constant:-14],
     ]];
-    [stack addArrangedSubview:emojiCard];
+    [toolViews addObject:emojiCard];
 
     // ── 词库（1.0.52）：开关 + 状态 + 注入/导入/清除
     //    往 iOS 系统用户词典写「拼音 → 词」，让这些词出现在系统候选栏。
@@ -940,7 +1070,7 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
         [lexStack.trailingAnchor constraintEqualToAnchor:lexCard.trailingAnchor constant:-16],
         [lexStack.bottomAnchor constraintEqualToAnchor:lexCard.bottomAnchor constant:-14],
     ]];
-    [stack addArrangedSubview:lexCard];
+    [toolViews addObject:lexCard];
 
     // ── 皮肤格式说明（内置，自制皮肤时对照用）
     UIView *formatCard = [[UIView alloc] init];
@@ -990,7 +1120,7 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
         [formatBody.trailingAnchor constraintEqualToAnchor:formatTitle.trailingAnchor],
         [formatBody.bottomAnchor constraintEqualToAnchor:formatCard.bottomAnchor constant:-15],
     ]];
-    [stack addArrangedSubview:formatCard];
+    [toolViews addObject:formatCard];
 
     // ── 诊断卡片：默认关闭，需要排查时再打开；关闭会清掉上一次的记录
     UIView *diagCard = [[UIView alloc] init];
@@ -1055,7 +1185,7 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
         [diagStack.trailingAnchor constraintEqualToAnchor:diagCard.trailingAnchor constant:-16],
         [diagStack.bottomAnchor constraintEqualToAnchor:diagCard.bottomAnchor constant:-14],
     ]];
-    [stack addArrangedSubview:diagCard];
+    [toolViews addObject:diagCard];
 
     // ── 底部说明
     UILabel *footer = [self labelWithText:@"皮肤仅重绘键盘外观，不读取任何输入内容。\n导入的素材保存在 /var/mobile/Library/LowKeyKeyboard"
