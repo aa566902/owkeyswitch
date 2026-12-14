@@ -6,6 +6,7 @@
 #import "LDDThemeManager.h"
 #import "LDDZipArchive.h"
 #import "LDDZipWriter.h"
+#import "LDDWeChatSkinAdapter.h"
 #import <CoreText/CoreText.h>
 
 // Darwin notification 名称务必 <= 31 字符，否则 notify_register 会静默失败，
@@ -779,7 +780,13 @@ static NSString *LDDCurrentInterfaceStyle(void) {
 
     NSString *displayName = zipPath.lastPathComponent.stringByDeletingPathExtension;
 
-    NSDictionary *skinDict = [LDDThemeAdapter skinDictionaryForDirectory:skinRoot suggestedName:displayName];
+    // 微信输入法私有皮肤（t26_pinyin.ini / t9_pinyin.ini）优先走专用适配器：
+    // 它会把每个键位的键帽图取主色 + 自绘字符合成标准键帽，再生成 keys 映射，
+    // 让系统键盘的字母键也能被逐键贴图覆盖（通用解析器认不出这套格式）。
+    NSDictionary *skinDict = [LDDWeChatSkinAdapter skinDictionaryForDirectory:skinRoot suggestedName:displayName];
+    if (!skinDict) {
+        skinDict = [LDDThemeAdapter skinDictionaryForDirectory:skinRoot suggestedName:displayName];
+    }
     if (!skinDict) {
         [fm removeItemAtPath:temp error:NULL];
         if (error) {
