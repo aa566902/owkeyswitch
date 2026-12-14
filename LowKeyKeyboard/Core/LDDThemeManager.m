@@ -1590,43 +1590,118 @@ static BOOL LDDEmojiPackImageHasInk(UIImage *image) {
 // （1.0.48 的空白检测挪进了 LDDEmojiPackProbeChannel：先用几颗必存在的表情
 //   选通道，全空就当场报错，不像以前那样等第一颗字符表成员才暴露。）
 
-/// CoreText 直画：newly created bitmap context 的 text matrix 是单位阵但不带
-/// 任何缩放，直接 CTLineDraw 常常一个字都不出来，必须先设 textMatrix。
-/// 这条路径在后台线程也能画彩色 emoji 位图，是批量生成的主力。
+/// 量一张图里"真的有颜色"的像素框（像素坐标，左上原点）。
+/// 不直接读 CGImage 的 dataProvider —— 它的行序 / 通道位置在不同位图上不统一，
+/// 拿到的 bbox 可能是上下颠倒的，裁剪就会错位。这里用自己创建的 RGBA 上下文
+/// 重画一遍（alpha 固定在每像素第 4 字节），并翻转 CTM 让第 0 行就是图像顶部。
+static CGRect LDDEmojiPackInkBounds(UIImage *image) {
+    CGImageRef src = image.CGImage;
+    if (!src) return CGRectNull;
+    size_t w = CGImageGetWidth(src), h = CGImageGetHeight(src);
+    if (w == 0 || h == 0) return CGRectNull;
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    if (!cs) return CGRectNull;
+    CGContextRef c = CGBitmapContextCreate(NULL, w, h, 8, w * 4, cs,
+                                           kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(cs);
+    if (!c) return CGRectNull;
+    CGContextClearRect(c, CGRectMake(0, 0, w, h));
+    CGContextTranslateCTM(c, 0, h);
+    CGContextScaleCTM(c, 1, -1);
+    CGContextDrawImage(c, CGRectMake(0, 0, w, h), src);
+    UInt8 *bytes = CGBitmapContextGetData(c);
+    size_t minX = w, minY = h, maxX = 0, maxY = 0;
+    BOOL found = NO;
+    for (size_t y = 0; y < h; y++) {
+        const UInt8 *row = bytes + y * (w * 4);
+        for (size_t x = 0; x < w; x++) {
+            if (row[x * 4 + 3] > 8) {
+                found = YES;
+                if (x < minX) minX = x;
+                if (x > maxX) maxX = x;
+                if (y < minY) minY = y;
+                if (y > maxY) maxY = y;
+            }
+        }
+    }
+    CGContextRelease(c);
+    if (!found) return CGRectNull;
+    return CGRectMake((CGFloat)minX, (CGFloat)minY,
+                      (CGFloat)(maxX - minX + 1), (CGFloat)(maxY - minY + 1));
+}
+
+/// 把 big 里真正有墨迹的部分裁出来，等比缩放到 pt 的 88%，居中贴到
+/// pt×pt 的透明画布。留 6% 边距，避免相邻表情贴边、大小参差。
+static UIImage *LDDEmojiPackCropAndCenter(UIImage *big, CGFloat pt, CGFloat scale) {
+    CGRect inkPx = LDDEmojiPackInkBounds(big);
+    if (CGRectIsNull(inkPx) || inkPx.size.width < 1 || inkPx.size.height < 1) return nil;
+    CGImageRef bigCG = big.CGImage;
+    if (!bigCG) return nil;
+    // CGImageCreateWithImageInRect 用左下原点像素坐标；inkPx 是左上原点，转一下。
+    size_t h = CGImageGetHeight(bigCG);
+    CGRect crop = CGRectMake(inkPx.origin.x,
+                             (CGFloat)h - CGRectGetMaxY(inkPx),
+                             inkPx.size.width, inkPx.size.height);
+    CGImageRef sub = CGImageCreateWithImageInRect(bigCG, crop);
+    if (!sub) return nil;
+    UIImage *uiSub = [UIImage imageWithCGImage:sub
+                                         scale:(big.scale > 0 ? big.scale : scale)
+                                   orientation:UIImageOrientationUp];
+    CGImageRelease(sub);
+    // 等比缩放居中，留 6% 边距；UIKit 的 drawInRect 是左上原点，朝向不会颠倒。
+    CGFloat avail = pt * 0.88;
+    CGFloat sw = uiSub.size.width, sh = uiSub.size.height;
+    if (sw < 0.01 || sh < 0.01) return nil;
+    CGFloat k = MIN(avail / sw, avail / sh);
+    CGFloat dw = sw * k, dh = sh * k;
+    CGRect dst = CGRectMake((pt - dw) / 2.0, (pt - dh) / 2.0, dw, dh);
+    UIGraphicsBeginImageContextWithOptions(CGSizeMake(pt, pt), NO, scale);
+    [uiSub drawInRect:dst];
+    UIImage *out = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    return out;
+}
+
+/// CoreText 直画（1.0.50 重写）：先把字画到一张 3 倍大的中转画布上，量出
+/// 真实墨迹框，再把墨迹等比缩放、居中贴回 pt×pt。
+///
+/// 1.0.49 用字体的 typographic bounds（asc/desc）算基线，看着 alpha=255 探测
+/// 通过了，实则 emoji 是彩色位图，实际绘制位置和字体 metric 差一大截 —— 整颗
+/// 字被推到画布下方，下半张脸画到框外被裁掉，用户看到的就是「表情不完整」。
+/// 现在完全不依赖字体 metric：画布够大就不会裁，画完按真实像素框裁剪居中，
+/// 无论系统怎么排字，出来的都是完整、居中、大小一致的表情。
 static UIImage *LDDEmojiPackRenderCoreText(NSString *emoji, CGFloat pt, CGFloat scale, int fontIndex) {
     if (emoji.length == 0 || pt < 4) return nil;
     if (fontIndex < 0 || fontIndex >= LDDEmojiPackFontCount) return nil;
-    UIGraphicsBeginImageContextWithOptions(CGSizeMake(pt, pt), NO, scale > 0 ? scale : 3.0);
+    CGFloat sc = scale > 0 ? scale : 3.0;
+    CGFloat bigPt = pt * 3.0;   // 中转画布放大 3 倍，给排字偏移留足余量
+    UIGraphicsBeginImageContextWithOptions(CGSizeMake(bigPt, bigPt), NO, sc);
     CGContextRef ctx = UIGraphicsGetCurrentContext();
     if (ctx) {
         CGContextSetTextMatrix(ctx, CGAffineTransformIdentity);
         CGContextSetAllowsAntialiasing(ctx, true);
-        CTFontRef sized = CTFontCreateCopyWithAttributes(LDDEmojiPackFonts[fontIndex], pt * 0.84, NULL, NULL);
+        CTFontRef sized = CTFontCreateCopyWithAttributes(LDDEmojiPackFonts[fontIndex], bigPt * 0.68, NULL, NULL);
         if (sized) {
             NSAttributedString *as = [[NSAttributedString alloc] initWithString:emoji
                 attributes:@{ (__bridge id)kCTFontAttributeName: (__bridge id)sized }];
             CTLineRef line = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)as);
             if (line) {
-                // 用排版框（ascent/descent）居中。位图 emoji 的 image bounds
-                // 在部分系统上返回零或超大，用它算位置会把字整个推出画布，
-                // 画出来就是全透明 —— 和「绘制失败」长得一模一样。
+                // 这里只需粗略放中间：画布够大，偏一点也绝不会被裁。
+                // 真正的对齐交给后面按墨迹框裁剪那一步。
                 CGFloat asc = 0, desc = 0, lead = 0;
                 double w = CTLineGetTypographicBounds(line, &asc, &desc, &lead);
-                CGFloat bw = (CGFloat)w, bh = asc + desc;
-                if (bw <= 0.01) bw = pt * 0.84;
-                if (bh <= 0.01) bh = pt * 0.84;
-                // UIKit 的 bitmap context 是 y 向下：基线往下 desc、往上 asc，
-                // 要让 (top+bottom)/2 == pt/2，基线 y = pt/2 + (asc - desc)/2。
-                CGContextSetTextPosition(ctx, (pt - bw) / 2.0, pt / 2.0 + (asc - desc) / 2.0);
+                CGFloat bw = (CGFloat)w;
+                if (bw <= 0.01) bw = bigPt * 0.68;
+                CGContextSetTextPosition(ctx, (bigPt - bw) / 2.0, bigPt / 2.0 + (asc - desc) / 2.0);
                 CTLineDraw(line, ctx);
                 CFRelease(line);
             }
             CFRelease(sized);
         }
     }
-    UIImage *out = UIGraphicsGetImageFromCurrentImageContext();
+    UIImage *big = UIGraphicsGetImageFromCurrentImageContext();
     UIGraphicsEndImageContext();
-    return out;
+    return LDDEmojiPackCropAndCenter(big, pt, sc);
 }
 
 /// UIKit 文本通道：必须回主线程。有些 iOS 上 .AppleColorEmojiUI 的位图
@@ -1634,29 +1709,33 @@ static UIImage *LDDEmojiPackRenderCoreText(NSString *emoji, CGFloat pt, CGFloat 
 /// 主线程内部还有两条子路径：老 API + drawInRect，其次 ImageRenderer。
 static UIImage *LDDEmojiPackRenderUIKitMain(NSString *emoji, CGFloat pt, CGFloat scale) {
     if (emoji.length == 0 || pt < 4) return nil;
+    CGFloat sc = scale > 0 ? scale : 3.0;
+    CGFloat bigPt = pt * 3.0;   // 和 CoreText 通道一致：大画布 + 按墨迹裁剪居中
     __block UIImage *img = nil;
     void (^work)(void) = ^{
         NSMutableParagraphStyle *ps = [NSMutableParagraphStyle new];
         ps.alignment = NSTextAlignmentCenter;
         NSDictionary *attrs = @{
-            NSFontAttributeName: [UIFont systemFontOfSize:pt * 0.84],
+            NSFontAttributeName: [UIFont systemFontOfSize:bigPt * 0.68],
             NSParagraphStyleAttributeName: ps,
         };
         // A：老 API。色彩空间固定 sRGB/ARGB8888，emoji 位图不容易被丢。
-        UIGraphicsBeginImageContextWithOptions(CGSizeMake(pt, pt), NO, scale > 0 ? scale : 3.0);
-        [emoji drawInRect:CGRectMake(0, 0, pt, pt) withAttributes:attrs];
+        UIGraphicsBeginImageContextWithOptions(CGSizeMake(bigPt, bigPt), NO, sc);
+        [emoji drawInRect:CGRectMake(0, 0, bigPt, bigPt) withAttributes:attrs];
         UIImage *a = UIGraphicsGetImageFromCurrentImageContext();
         UIGraphicsEndImageContext();
-        if (a && LDDEmojiPackImageAlphaMax(a) > 8) { img = a; return; }
-        // B：ImageRenderer（1.0.47 用的就是它，后台线程下可能全透明，主线程再试一次）
-        UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
-        fmt.scale = scale > 0 ? scale : 3.0;
-        fmt.opaque = NO;
-        UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(pt, pt) format:fmt];
-        UIImage *b = [r imageWithActions:^(UIGraphicsImageRendererContext *c) {
-            [emoji drawInRect:CGRectMake(0, 0, pt, pt) withAttributes:attrs];
-        }];
-        img = b ?: a;
+        UIImage *chosen = (a && LDDEmojiPackImageAlphaMax(a) > 8) ? a : nil;
+        if (!chosen) {
+            // B：ImageRenderer（1.0.47 用的就是它，后台线程下可能全透明，主线程再试一次）
+            UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
+            fmt.scale = sc;
+            fmt.opaque = NO;
+            UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(bigPt, bigPt) format:fmt];
+            chosen = [r imageWithActions:^(UIGraphicsImageRendererContext *c) {
+                [emoji drawInRect:CGRectMake(0, 0, bigPt, bigPt) withAttributes:attrs];
+            }];
+        }
+        img = chosen ? LDDEmojiPackCropAndCenter(chosen, pt, sc) : nil;
     };
     if ([NSThread isMainThread]) {
         work();
