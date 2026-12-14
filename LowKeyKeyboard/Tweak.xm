@@ -524,46 +524,78 @@ static void LDDApplyStyleToKeyView(id object, LDDTheme *theme) {
 #pragma mark - 键盘底板
 
 static char kLDDDockOrigKey;
+static char kLDDDockListKey;
 
-/// 键盘底部那条「地球 / 麦克风」栏是独立的 UIKeyboardDockView，不挂在
+/// 在子树里找「底部那条栏」：类名带 Dock（UIKeyboardDockView / _UIKeyboardDockView），
+/// 或者类名带 Bottom 且高度在一条栏的范围内（不同 iOS 版本命名不一样）。
+static void LDDCollectDockViews(UIView *root, NSInteger depth, NSMutableArray<UIView *> *out) {
+    if (depth < 0 || out.count > 8) return;
+    for (UIView *sub in root.subviews) {
+        NSString *cn = NSStringFromClass([sub class]) ?: @"";
+        BOOL byName = [cn rangeOfString:@"Dock" options:NSCaseInsensitiveSearch].location != NSNotFound;
+        BOOL byGeom = [cn rangeOfString:@"Bottom" options:NSCaseInsensitiveSearch].location != NSNotFound;
+        if (byName || byGeom) {
+            if (sub.bounds.size.width > 120 && sub.bounds.size.height >= 20 && sub.bounds.size.height <= 100) {
+                [out addObject:sub];
+            }
+        }
+        LDDCollectDockViews(sub, depth - 1, out);
+    }
+}
+
+/// 缓存找到的 dock 视图：键盘布局每次 layoutSubviews 都会走一遍，
+/// 每次都全树扫一遍太贵，找到一次就记住，视图没了再重找。
+static NSArray<UIView *> *LDDDockViewsForLayout(UIView *layout) {
+    NSMutableArray<UIView *> *cached = objc_getAssociatedObject(layout, &kLDDDockListKey);
+    if (cached.count) {
+        BOOL alive = YES;
+        for (UIView *v in cached) { if (!v.superview) { alive = NO; break; } }
+        if (alive) return cached;
+    }
+    NSMutableArray<UIView *> *found = [NSMutableArray array];
+    UIView *node = layout;
+    for (NSInteger up = 0; node && up < 6; up++) {
+        LDDCollectDockViews(node, 3, found);
+        node = node.superview;
+    }
+    objc_setAssociatedObject(layout, &kLDDDockListKey, found, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return found;
+}
+
+/// 键盘底部那条「地球 / 麦克风」栏是独立的 dock 视图，不挂在
 /// UIKeyboardLayoutStar 下面。只换键区的话，底下还是原生的浅灰，
 /// 整体看起来就是「在原生键盘上叠了一层」。这里把它一起染成皮肤底色。
 static void LDDApplyDockBackground(UIView *layout, LDDTheme *theme) {
-    UIColor *color = theme.keyboardBackground;
+    UIColor *color = theme.keyboardBackground ?: theme.keyStyle.background;
     if (!color) return;
-    UIView *host = layout.superview;
-    NSInteger guard = 0;
-    while (host && guard++ < 3) {
-        for (UIView *sub in host.subviews) {
-            NSString *cn = NSStringFromClass([sub class]) ?: @"";
-            if ([cn rangeOfString:@"Dock" options:NSCaseInsensitiveSearch].location == NSNotFound) continue;
-            if (sub.bounds.size.height < 20) continue;
-            if (!objc_getAssociatedObject(sub, &kLDDDockOrigKey)) {
-                objc_setAssociatedObject(sub, &kLDDDockOrigKey,
-                                         sub.backgroundColor ?: [UIColor clearColor],
-                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            }
-            if (![sub.backgroundColor isEqual:color]) sub.backgroundColor = color;
+    NSInteger n = 0;
+    for (UIView *sub in LDDDockViewsForLayout(layout)) {
+        if (!objc_getAssociatedObject(sub, &kLDDDockOrigKey)) {
+            objc_setAssociatedObject(sub, &kLDDDockOrigKey,
+                                     sub.backgroundColor ?: [UIColor clearColor],
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
-        host = host.superview;
+        if (![sub.backgroundColor isEqual:color]) sub.backgroundColor = color;
+        n++;
+    }
+    if (n > 0) {
+        static NSInteger sLastDockCount = -1;
+        if (n != sLastDockCount) {
+            sLastDockCount = n;
+            LDDDiagLog(@"[dock] tinted %ld views", (long)n);
+        }
     }
 }
 
 static void LDDRestoreDockBackground(UIView *layout) {
-    UIView *host = layout.superview;
-    NSInteger guard = 0;
-    while (host && guard++ < 3) {
-        for (UIView *sub in host.subviews) {
-            NSString *cn = NSStringFromClass([sub class]) ?: @"";
-            if ([cn rangeOfString:@"Dock" options:NSCaseInsensitiveSearch].location == NSNotFound) continue;
-            UIColor *orig = objc_getAssociatedObject(sub, &kLDDDockOrigKey);
-            if (orig) {
-                sub.backgroundColor = orig;
-                objc_setAssociatedObject(sub, &kLDDDockOrigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            }
+    for (UIView *sub in LDDDockViewsForLayout(layout)) {
+        UIColor *orig = objc_getAssociatedObject(sub, &kLDDDockOrigKey);
+        if (orig) {
+            sub.backgroundColor = orig;
+            objc_setAssociatedObject(sub, &kLDDDockOrigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
-        host = host.superview;
     }
+    objc_setAssociatedObject(layout, &kLDDDockListKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 static void LDDApplyKeyboardBackground(id object, LDDTheme *theme) {
@@ -4036,7 +4068,7 @@ static BOOL gLDDLoggedLayoutDump = NO;
         // 1.0.28：这里不再取 currentTheme（那会触发整轮皮肤扫描 + 图片解码）。
         // 启动阶段只读一个开关值，成本几乎为零；皮肤等键盘真出现时再加载。
         BOOL enabled = [LDDThemeManager shared].enabled;
-        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.57", enabled ? 1 : 0);
+        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.58", enabled ? 1 : 0);
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
                                         NULL, LDDPreferencesChanged,
                                         (__bridge CFStringRef)LDDThemeDidChangeNotification,
