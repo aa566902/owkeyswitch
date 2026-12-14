@@ -774,12 +774,21 @@ static void LDDApplyGlobalKeyStyle(UIView *cellView, LDDTheme *theme) {
 
 /// 候选栏文字颜色：类名里带 Candidate / Prediction 的子树，按顺序循环上色
 static char kLDDOrigCandidateColorKey;
+static char kLDDOrigCandidateAttrKey;
+static NSInteger gLDDCandHitViews = 0;
+static NSInteger gLDDCandLabels = 0;
+
 static void LDDApplyCandidateColorInView(UIView *view, NSArray<UIColor *> *colors, BOOL restore,
                                          NSInteger depth, NSInteger *labelIndex) {
     if (!view || depth > 10) return;
     if ([view isKindOfClass:[UILabel class]]) {
         UILabel *label = (UILabel *)view;
         if (restore) {
+            NSAttributedString *origAttr = objc_getAssociatedObject(label, &kLDDOrigCandidateAttrKey);
+            if (origAttr) {
+                label.attributedText = origAttr;
+                objc_setAssociatedObject(label, &kLDDOrigCandidateAttrKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
             UIColor *orig = objc_getAssociatedObject(label, &kLDDOrigCandidateColorKey);
             if (orig) {
                 label.textColor = orig;
@@ -787,12 +796,27 @@ static void LDDApplyCandidateColorInView(UIView *view, NSArray<UIColor *> *color
             }
         } else if (colors.count) {
             UIColor *color = colors[(NSUInteger)(*labelIndex) % colors.count];
-            if (!objc_getAssociatedObject(label, &kLDDOrigCandidateColorKey)) {
-                objc_setAssociatedObject(label, &kLDDOrigCandidateColorKey,
-                                         label.textColor ?: [UIColor labelColor],
-                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            if (label.attributedText.length) {
+                // 候选词是 attributedText 时，颜色属性优先于 textColor，必须改属性
+                if (!objc_getAssociatedObject(label, &kLDDOrigCandidateAttrKey)) {
+                    objc_setAssociatedObject(label, &kLDDOrigCandidateAttrKey, label.attributedText,
+                                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
+                NSMutableAttributedString *m = [label.attributedText mutableCopy];
+                if (m.length) {
+                    [m addAttribute:NSForegroundColorAttributeName value:color
+                              range:NSMakeRange(0, m.length)];
+                    label.attributedText = m;
+                }
+            } else {
+                if (!objc_getAssociatedObject(label, &kLDDOrigCandidateColorKey)) {
+                    objc_setAssociatedObject(label, &kLDDOrigCandidateColorKey,
+                                             label.textColor ?: [UIColor labelColor],
+                                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
+                if (!label.textColor || ![label.textColor isEqual:color]) label.textColor = color;
             }
-            if (!label.textColor || ![label.textColor isEqual:color]) label.textColor = color;
+            gLDDCandLabels++;
             (*labelIndex)++;
         }
     }
@@ -805,8 +829,12 @@ static void LDDApplyCandidateColorInView(UIView *view, NSArray<UIColor *> *color
 static void LDDApplyCandidateTextColor(UIView *layout, NSArray<UIColor *> *colors, BOOL restore) {
     NSInteger labelIndex = 0;
     NSInteger guard = 0;
+    NSInteger windowsScanned = 0;
+    gLDDCandHitViews = 0;
+    gLDDCandLabels = 0;
     for (UIWindow *win in LDDAppWindows()) {
         if (!win || win.hidden) continue;
+        windowsScanned++;
         NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:win];
         while (queue.count && guard++ < 6000) {
             UIView *v = queue.firstObject;
@@ -815,11 +843,17 @@ static void LDDApplyCandidateTextColor(UIView *layout, NSArray<UIColor *> *color
             BOOL hit = [cls rangeOfString:@"Candidate" options:NSCaseInsensitiveSearch].location != NSNotFound ||
                        [cls rangeOfString:@"Prediction" options:NSCaseInsensitiveSearch].location != NSNotFound;
             if (hit) {
+                gLDDCandHitViews++;
                 LDDApplyCandidateColorInView(v, colors, restore, 0, &labelIndex);
                 continue;
             }
             for (UIView *sub in v.subviews) [queue addObject:sub];
         }
+    }
+    if (!restore) {
+        LDDDiagLog(@"[global] candidate pass: windows=%ld hitViews=%ld labels=%ld colors=%lu",
+                   (long)windowsScanned, (long)gLDDCandHitViews, (long)gLDDCandLabels,
+                   (unsigned long)colors.count);
     }
 }
 
@@ -843,9 +877,12 @@ static void LDDApplyCandidateColorInSubtree(UIView *view) {
         NSArray<UIColor *> *colors = LDDColorListFromHexString(gm.candidateColorHex);
         if (colors.count == 0) colors = @[[UIColor labelColor]];
         NSInteger idx = 0;
+        gLDDCandLabels = 0;
         LDDApplyCandidateColorInView(view, colors, NO, 0, &idx);
+        LDDDiagLog(@"[global] candidate subtree %@ labels=%ld", NSStringFromClass([view class]), (long)gLDDCandLabels);
     } @catch (__unused NSException *e) {}
 }
+
 static char kLDDKeyAnimGestureKey;
 static char kLDDAnimatingCellKey;
 
@@ -956,6 +993,16 @@ static void LDDApplyKeyImageOverlay(id object, LDDTheme *theme) {
 
     if (!hasSkin && !globalVisual) {
         if (overlay) overlay.hidden = YES;
+        static NSTimeInterval lastOff;
+        NSTimeInterval nowOff = [NSDate date].timeIntervalSince1970;
+        if (gm.candidateColorEnabled || nowOff - lastOff > 8.0) {
+            if (!gm.candidateColorEnabled) lastOff = nowOff;
+            LDDDiagLog(@"[global] evaluate layout=%@ enabled=%d theme=%@ systemDefault=%d hasSkin=%d global=%d border=%d radius=%d glow=%d anim=%d cand=%d -> nothing to draw",
+                       NSStringFromClass([layout class]), LDDIsEnabled(), theme.name ?: @"(nil)",
+                       theme ? theme.systemDefault : 1, hasSkin, globalVisual,
+                       gm.keyBorderEnabled, gm.keyRadiusEnabled, gm.keyGlowEnabled, gm.keyAnimEnabled,
+                       gm.candidateColorEnabled);
+        }
         return;
     }
 
@@ -974,6 +1021,9 @@ static void LDDApplyKeyImageOverlay(id object, LDDTheme *theme) {
     BOOL hasPlaneBg = skinActive && (theme.keyboardBackground != nil || theme.keyboardBackgroundImage != nil);
     if (geo.count < 8 && !hasPlaneBg) {
         if (overlay) overlay.hidden = YES;
+        LDDDiagLog(@"[global] SKIP layout=%@ no geometry: plane=%@ bounds=%.0fx%.0f geo=%lu hasSkin=%d global=%d",
+                   NSStringFromClass([layout class]), planeName ?: @"", layout.bounds.size.width,
+                   layout.bounds.size.height, (unsigned long)geo.count, hasSkin, globalVisual);
         return;
     }
 
@@ -1002,6 +1052,10 @@ static void LDDApplyKeyImageOverlay(id object, LDDTheme *theme) {
 
     if ([objc_getAssociatedObject(layout, &kLDDKeyOverlaySigKey) isEqual:sig]) {
         overlay.hidden = NO;
+        // 键盘重排时 keyplane 视图可能被重新插到上层，overlay 要保持在最上面
+        if (overlay.superview && overlay.superview.subviews.lastObject != overlay) {
+            [overlay.superview bringSubviewToFront:overlay];
+        }
         return;
     }
     objc_setAssociatedObject(layout, &kLDDKeyOverlaySigKey, sig, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -1138,12 +1192,23 @@ static void LDDApplyKeyImageOverlay(id object, LDDTheme *theme) {
     }
     overlay.hidden = (drawn == 0 && !(skinActive && theme.keyboardBackgroundImage) && overlayBase == nil);
 
+    // overlay 永远置于 layout 最上层，避免被 keyplane 位图盖住
+    if (overlay.superview) [overlay.superview bringSubviewToFront:overlay];
     LDDDiagLog(@"[overlay] key images drawn=%ld of %lu keys, global=%d (border=%d r=%.1f radius=%d %.1f glow=%d %.1f anim=%d %.2f)",
                (long)drawn, (unsigned long)geo.count, globalVisual,
                gm.keyBorderEnabled, gm.keyBorderWidth,
                gm.keyRadiusEnabled, gm.keyRadius,
                gm.keyGlowEnabled, gm.keyGlowRadius,
                gm.keyAnimEnabled, gm.keyAnimStrength);
+    LDDDiagLog(@"[global] applied layout=%@ plane=%@ bounds=%.0fx%.0f geo=%lu drawn=%ld hasSkin=%d enabled=%d systemDefault=%d border=%d(%@ %.1f) radius=%d(%.1f) glow=%d(%.1f) anim=%d(%.1f) cand=%d(%@)",
+               NSStringFromClass([layout class]), planeName ?: @"", layout.bounds.size.width,
+               layout.bounds.size.height, (unsigned long)geo.count, (long)drawn, hasSkin,
+               LDDIsEnabled(), theme ? theme.systemDefault : 1,
+               gm.keyBorderEnabled, gm.keyBorderColorHex ?: @"", gm.keyBorderWidth,
+               gm.keyRadiusEnabled, gm.keyRadius,
+               gm.keyGlowEnabled, gm.keyGlowRadius,
+               gm.keyAnimEnabled, gm.keyAnimStrength,
+               gm.candidateColorEnabled, gm.candidateColorHex ?: @"");
 }
 
 static void LDDRestoreKeyboardBackground(id object) {
@@ -4309,6 +4374,13 @@ static void LDDAutoCaptureKick(UIView *layout, NSString *reason) {
 
 static void LDDPreferencesChanged(CFNotificationCenterRef center, void *observer,
                                   CFStringRef name, const void *object, CFDictionaryRef userInfo) {    gLDDApplyVersion += 1;
+    @try {
+        LDDThemeManager *m = [LDDThemeManager shared];
+        LDDDiagLog(@"[global] prefs notify: enabled=%d border=%d(%@ %.1f) radius=%d(%.1f) glow=%d(%.1f) anim=%d(%.1f) cand=%d(%@)",
+                   m.enabled, m.keyBorderEnabled, m.keyBorderColorHex ?: @"", m.keyBorderWidth,
+                   m.keyRadiusEnabled, m.keyRadius, m.keyGlowEnabled, m.keyGlowRadius,
+                   m.keyAnimEnabled, m.keyAnimStrength, m.candidateColorEnabled, m.candidateColorHex ?: @"");
+    } @catch (__unused NSException *e) {}
     LDDInvalidatePrefsCache();
     dispatch_async(dispatch_get_main_queue(), ^{
         [[LDDThemeManager shared] reloadThemes];
@@ -4618,7 +4690,7 @@ static BOOL gLDDLoggedLayoutDump = NO;
         // 1.0.28：这里不再取 currentTheme（那会触发整轮皮肤扫描 + 图片解码）。
         // 启动阶段只读一个开关值，成本几乎为零；皮肤等键盘真出现时再加载。
         BOOL enabled = [LDDThemeManager shared].enabled;
-        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.65", enabled ? 1 : 0);
+        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.66", enabled ? 1 : 0);
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
                                         NULL, LDDPreferencesChanged,
                                         (__bridge CFStringRef)LDDThemeDidChangeNotification,
