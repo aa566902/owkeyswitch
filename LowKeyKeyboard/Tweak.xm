@@ -3391,14 +3391,9 @@ static void LDDConfirmedCaptureRun(UIView *fallback, NSInteger attempt) {
 static void LDDAutoCaptureAsk(UIView *layout) {
     LDDThemeManager *manager = [LDDThemeManager shared];
 
-    // 系统表情包：不看键盘类型，也不看有没有 keyplane。第三方输入法（微信 /
-    // 搜狗）照样能抓，因为它读的是系统 emoji 字体，不是键盘视图。
-    // 抓过一次（记录里有「全套」）就不再自动问，免得每次弹键盘都弹框。
-    if (manager.emojiPackEnabled && ![manager hasEmojiPackCapture] && !LDDAskAlreadyAsked(@"emojipack")) {
-        [gLDDAskAsked addObject:@"emojipack"];
-        LDDAutoCaptureAskEmojiPack();
-        return;
-    }
+    // 表情包不再在键盘弹出时询问：它跟当前键盘、输入法都无关，打开面板里的
+    // 开关就已经在 Preferences 里生成完了。留着这个询问只会在每次弹键盘时
+    // 冒出一张卡（而且是在「抓键盘」开关关着的时候也会弹），非常吵。
 
     if (!manager.captureEnabled) return;
 
@@ -3821,7 +3816,7 @@ static BOOL gLDDLoggedLayoutDump = NO;
         // 1.0.28：这里不再取 currentTheme（那会触发整轮皮肤扫描 + 图片解码）。
         // 启动阶段只读一个开关值，成本几乎为零；皮肤等键盘真出现时再加载。
         BOOL enabled = [LDDThemeManager shared].enabled;
-        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.46", enabled ? 1 : 0);
+        LDDDiagLog(@"[ctor] manager ready, enabled=%d build=1.0.47", enabled ? 1 : 0);
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
                                         NULL, LDDPreferencesChanged,
                                         (__bridge CFStringRef)LDDThemeDidChangeNotification,
