@@ -31,9 +31,11 @@ include $(THEOS)/makefiles/common.mk
 
 TWEAK_NAME = LowKeyKeyboard
 LowKeyKeyboard_FILES = Tweak.xm Core/LDDTheme.m Core/LDDThemeManager.m Core/LDDZipArchive.m Core/LDDZipWriter.m
-# -O2：实测 -Os / -Oz 在这个项目上反而更大（-Oz 让 ARC 代码膨胀约 26KB），
-# 保持 -O2 是体积和速度的最优解。真正能减体积的是拆分核心类（见 1.0.50 计划）。
-LowKeyKeyboard_CFLAGS = -O2 -fobjc-arc -I$(SRCROOT)/Core -Wno-unused-function -Wno-deprecated-declarations -Wno-unused-variable
+# -Os：1.0.49 起显式开优化。之前没写 -O，Theos 按 -O0 编译（所以旧版体积最小、
+# 但每个函数都没有内联和寄存器优化，是「打字卡顿」的一部分原因）。
+# 实测三档：-O0 228KB / -Os 230KB / -O2 237KB / -Oz 257KB（deb），
+# -Os 在体积几乎不变的前提下拿到绝大部分性能收益，故选它。
+LowKeyKeyboard_CFLAGS = -Os -fobjc-arc -I$(SRCROOT)/Core -Wno-unused-function -Wno-deprecated-declarations -Wno-unused-variable
 # -fixup_chains：强制 Apple ld64 写 LC_DYLD_CHAINED_FIXUPS。
 # arm64e 进程（设置 / Preferences）在 iOS 15+ 只接受这种格式；没有它，
 # dylib 在设置进程里会静默不加载（bad bind opcode），入口永远不会出现。
@@ -63,7 +65,7 @@ BUNDLE_NAME = LowKeyKeyboardPrefs
 # 导入 ZIP / 皮肤格式说明）。之前用 Root.plist 驱动的原生列表，iOS 16 上 PSGroupCell
 # 的多行 footerText 高度算不对，长文本会叠在一起，所以退回自绘。
 LowKeyKeyboardPrefs_FILES = Prefs/LDDRootListController.m Core/LDDTheme.m Core/LDDThemeManager.m Core/LDDZipArchive.m Core/LDDZipWriter.m
-LowKeyKeyboardPrefs_CFLAGS = -O2 -fobjc-arc -I$(SRCROOT)/Core -Wno-unused-function -Wno-deprecated-declarations -Wno-unused-variable
+LowKeyKeyboardPrefs_CFLAGS = -Os -fobjc-arc -I$(SRCROOT)/Core -Wno-unused-function -Wno-deprecated-declarations -Wno-unused-variable
 LowKeyKeyboardPrefs_LIBRARIES = z
 # Preferences 是私有框架，SDK 里没有它的 .tbd，直接 -framework Preferences 会报
 # "framework 'Preferences' not found"。设置面板本来就在 Preferences 进程里加载，
