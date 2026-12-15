@@ -72,7 +72,38 @@ static NSString *LKTImportBaseDirectory(void) {
         [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:NULL];
         if ([fm isWritableFileAtPath:dir]) return dir;
     }
-    return LKT_THEMES_DIR_LEGACY;
+    return nil;
+}
+
+// 从文件选择器 URL 读取 ZIP：兼容 iCloud 未下载文件 / 安全作用域 URL
+static NSData *LKTReadPickedFile(NSURL *url, NSError **outErr) {
+    if (!url) return nil;
+    NSData *data = [NSData dataWithContentsOfURL:url options:0 error:NULL];
+    if (data.length > 0) return data;
+
+    __block NSData *coordData = nil;
+    __block NSError *coordErr = nil;
+    NSFileCoordinator *coord = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
+    [coord coordinateReadingItemAtURL:url
+                              options:NSFileCoordinatorReadingWithoutChanges
+                                error:&coordErr
+                           byAccessor:^(NSURL *newURL) {
+        coordData = [NSData dataWithContentsOfURL:newURL options:0 error:NULL];
+    }];
+    if (coordData.length > 0) return coordData;
+
+    NSString *tmpPath = [NSTemporaryDirectory() stringByAppendingPathComponent:
+                         [NSString stringWithFormat:@"lkt_import_%@.zip", NSUUID.UUID.UUIDString]];
+    NSError *cpErr = nil;
+    if ([[NSFileManager defaultManager] copyItemAtURL:url
+                                                toURL:[NSURL fileURLWithPath:tmpPath]
+                                                error:&cpErr]) {
+        coordData = [NSData dataWithContentsOfFile:tmpPath];
+        [[NSFileManager defaultManager] removeItemAtPath:tmpPath error:NULL];
+        if (coordData.length > 0) return coordData;
+    }
+    if (outErr) *outErr = coordErr ?: cpErr;
+    return nil;
 }
 
 static BOOL LKTReadPrefBool(NSString *key) {
@@ -425,7 +456,8 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     if (!url) return;
     BOOL scoped = [url startAccessingSecurityScopedResource];
 
-    NSData *data = [NSData dataWithContentsOfURL:url];
+    NSError *readErr = nil;
+    NSData *data = LKTReadPickedFile(url, &readErr);
     NSString *name = [[[url lastPathComponent] stringByDeletingPathExtension]
                       stringByReplacingOccurrencesOfString:@" " withString:@"_"];
     NSMutableString *safe = [NSMutableString string];
@@ -440,8 +472,20 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
 
     NSError *err = nil;
     NSString *base = LKTImportBaseDirectory();
-    NSString *dest = [base stringByAppendingPathComponent:safe];
-    BOOL ok = data ? LKTUnzipData(data, dest, &err) : NO;
+    BOOL ok = NO;
+    if (!data) {
+        NSString *detail = readErr.localizedDescription
+            ? [NSString stringWithFormat:@"（%@）", readErr.localizedDescription] : @"";
+        err = [NSError errorWithDomain:@"com.yg.lowkeytheme" code:1 userInfo:@{
+            NSLocalizedDescriptionKey: [NSString stringWithFormat:
+                @"无法读取所选 ZIP 文件%@。请先把文件下载到「文件」App 本机目录，或换一个 ZIP 再试。", detail]}];
+    } else if (!base) {
+        err = [NSError errorWithDomain:@"com.yg.lowkeytheme" code:1 userInfo:@{
+            NSLocalizedDescriptionKey: @"无法写入主题目录（/var/jb/Library/LowKeyTheme/Themes 权限不足），请重新安装插件后再试。"}];
+    } else {
+        NSString *dest = [base stringByAppendingPathComponent:safe];
+        ok = LKTUnzipDataNamed(data, dest, safe, &err);
+    }
 
     if (scoped) [url stopAccessingSecurityScopedResource];
 

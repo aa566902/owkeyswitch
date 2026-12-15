@@ -45,7 +45,7 @@ LowKeyTheme_LIBRARIES :=
 BUNDLE_NAME := LowKeyThemePrefs
 LowKeyThemePrefs_FILES := LKTRootController.m LKTCells.m MiniUnzip.m
 LowKeyThemePrefs_INSTALL_PATH := /Library/PreferenceBundles
-LowKeyThemePrefs_FRAMEWORKS := UIKit UniformTypeIdentifiers QuartzCore
+LowKeyThemePrefs_FRAMEWORKS := UIKit Foundation UniformTypeIdentifiers QuartzCore
 # Preferences 私有框架不在公开 SDK 中，接口已在 LKTPrefs.h 手写声明，
 # 运行时由 Preferences 进程提供实现（-undefined dynamic_lookup），无需链接。
 LowKeyThemePrefs_LIBRARIES := z

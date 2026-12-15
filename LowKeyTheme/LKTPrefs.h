@@ -16,3 +16,4 @@
 
 // MiniUnzip：纯 C 实现的 zip 解压（stored + deflate，zlib inflate）
 BOOL LKTUnzipData(NSData *data, NSString *destDir, NSError **error);
+BOOL LKTUnzipDataNamed(NSData *data, NSString *destDir, NSString *themeName, NSError **error);
