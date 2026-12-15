@@ -17,7 +17,7 @@
 #define LKT_THEMES_DIR_LEGACY @"/var/mobile/Library/Application Support/LowKeyTheme/Themes"
 #define LKT_DIAG_DIR          @"/var/jb/Library/LowKeyTheme/diag"
 
-#define LKT_VERSION           "1.7.21"
+#define LKT_VERSION           "1.7.22"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -152,7 +152,7 @@ static void LKTNoteUIReq(NSString *tag, NSString *name, BOOL hit) {
             }
             return;
         }
-        if (gUIReqNames.count >= 300) return;
+        if (gUIReqNames.count >= 520) return;
         gUIReqIndex[base] = @(gUIReqNames.count);
         [gUIReqNames addObject:[NSString stringWithFormat:@"%@=%@", base, hit ? @"H" : @"M"]];
     }
@@ -1382,17 +1382,22 @@ static NSArray<NSString *> *LKTCandidateBundleIDsForPath(NSString *path) {
 static UIImage *LKTSystemImageForPathUncached(NSString *path) {
     if (!gEnabled || ![path isKindOfClass:[NSString class]] || path.length == 0) return nil;
     if ([path rangeOfString:@"/LowKeyTheme/"].location != NSNotFound) return nil;
-    if ([path hasPrefix:@"/var/jb/"]) return nil;   // 越狱插件的 PreferenceBundles/应用目录：不是系统图
+    // 真实 App 沙盒（微信等）一律不碰
     if ([path rangeOfString:@"/var/containers/Bundle/Application/"].location != NSNotFound) return nil;
     if ([path rangeOfString:@"/var/mobile/Containers/"].location != NSNotFound) return nil;
-    // 只接受系统卷路径（设置/系统框架/系统 App）
+    // 允许系统卷 + 越狱插件目录（SnowBoard 同款：按图片名回退匹配主题）。
+    // 越狱插件 PreferenceBundles 提供的系统 UI 图（如 oneUIPreferences.bundle/Connectivity@3.png）
+    // 在 iOS 16 设置里会被系统实际加载，排除 /var/jb 会导致设置内 UI 永远替换不上。
+    // 通用名（icon/appicon 等）仍由后面的 LKTIsGenericImageKey 保护，只做精确 bundle 匹配，避免串图。
     if (![path hasPrefix:@"/System/Library/"] && ![path hasPrefix:@"/System/Applications/"] &&
-        ![path hasPrefix:@"/Applications/"] && ![path hasPrefix:@"/private/preboot/"]) {
+        ![path hasPrefix:@"/Applications/"] && ![path hasPrefix:@"/private/preboot/"] &&
+        ![path hasPrefix:@"/var/jb/"]) {
         return nil;
     }
     NSString *ext = path.pathExtension.lowercaseString;
     if (![ext isEqualToString:@"png"] && ![ext isEqualToString:@"jpg"] &&
-        ![ext isEqualToString:@"jpeg"]) return nil;
+        ![ext isEqualToString:@"jpeg"] && ![ext isEqualToString:@"pdf"] &&
+        ![ext isEqualToString:@"svg"]) return nil;
     NSString *file = path.lastPathComponent;
     if (file.length == 0) return nil;
     // 图标遮罩（AppIconMask 等）重定向到主题遮罩
@@ -1771,7 +1776,8 @@ static UIImage *LKTThemedIconForBid(NSString *bid) {
 static BOOL LKTIsImageExt(NSString *ext) {
     if (![ext isKindOfClass:[NSString class]] || ext.length == 0) return NO;
     NSString *lo = ext.lowercaseString;
-    return [lo isEqualToString:@"png"] || [lo isEqualToString:@"jpg"] || [lo isEqualToString:@"jpeg"];
+    return [lo isEqualToString:@"png"] || [lo isEqualToString:@"jpg"] || [lo isEqualToString:@"jpeg"] ||
+           [lo isEqualToString:@"pdf"] || [lo isEqualToString:@"svg"];
 }
 
 static BOOL LKTShouldLookupThemedResource(NSString *name, NSString *ext) {
@@ -1788,29 +1794,46 @@ static NSString *LKTThemedBundleResourcePath(NSString *name, NSString *ext, NSSt
     return LKTUIPathForNameInBundle(name, bid);
 }
 
+static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ext) {
+    NSString *b = [bid isKindOfClass:[NSString class]] && bid.length ? bid.lowercaseString : @"-";
+    NSString *n = [name isKindOfClass:[NSString class]] ? name : @"(nil)";
+    NSString *e = [ext isKindOfClass:[NSString class]] ? ext : @"";
+    if (n.length > 60) n = [n substringToIndex:60];
+    return [NSString stringWithFormat:@"%@|%@|%@", b, n, e];
+}
+
 %hook NSBundle
 - (NSString *)pathForResource:(NSString *)name ofType:(NSString *)ext {
-    NSString *bid = nil;
-    @try { bid = self.bundleIdentifier; } @catch (NSException *e) { (void)e; }
-    NSString *p = LKTThemedBundleResourcePath(name, ext, bid);
-    LKTStat(@"ui.pathForResource:", p != nil);
-    if (p) { LKTNoteUIReq(@"res", name, YES); return p; }
+    if (gEnabled && LKTShouldLookupThemedResource(name, ext)) {
+        NSString *bid = nil;
+        @try { bid = self.bundleIdentifier; } @catch (NSException *e) { (void)e; }
+        NSString *p = LKTThemedBundleResourcePath(name, ext, bid);
+        LKTStat(@"ui.pathForResource:", p != nil);
+        LKTNoteUIReq(@"res", LKTResourceReqLabel(bid, name, ext), p != nil);
+        if (p) return p;
+    }
     return %orig;
 }
 - (NSString *)pathForResource:(NSString *)name ofType:(NSString *)ext inDirectory:(NSString *)subpath {
-    NSString *bid = nil;
-    @try { bid = self.bundleIdentifier; } @catch (NSException *e) { (void)e; }
-    NSString *p = LKTThemedBundleResourcePath(name, ext, bid);
-    LKTStat(@"ui.pathForResourceInDir:", p != nil);
-    if (p) { LKTNoteUIReq(@"resDir", name, YES); return p; }
+    if (gEnabled && LKTShouldLookupThemedResource(name, ext)) {
+        NSString *bid = nil;
+        @try { bid = self.bundleIdentifier; } @catch (NSException *e) { (void)e; }
+        NSString *p = LKTThemedBundleResourcePath(name, ext, bid);
+        LKTStat(@"ui.pathForResourceInDir:", p != nil);
+        LKTNoteUIReq(@"resDir", LKTResourceReqLabel(bid, name, ext), p != nil);
+        if (p) return p;
+    }
     return %orig;
 }
 - (NSURL *)URLForResource:(NSString *)name withExtension:(NSString *)ext {
-    NSString *bid = nil;
-    @try { bid = self.bundleIdentifier; } @catch (NSException *e) { (void)e; }
-    NSString *p = LKTThemedBundleResourcePath(name, ext, bid);
-    LKTStat(@"ui.URLForResource:", p != nil);
-    if (p) { LKTNoteUIReq(@"url", name, YES); return [NSURL fileURLWithPath:p]; }
+    if (gEnabled && LKTShouldLookupThemedResource(name, ext)) {
+        NSString *bid = nil;
+        @try { bid = self.bundleIdentifier; } @catch (NSException *e) { (void)e; }
+        NSString *p = LKTThemedBundleResourcePath(name, ext, bid);
+        LKTStat(@"ui.URLForResource:", p != nil);
+        LKTNoteUIReq(@"url", LKTResourceReqLabel(bid, name, ext), p != nil);
+        if (p) return [NSURL fileURLWithPath:p];
+    }
     return %orig;
 }
 %end
@@ -1819,7 +1842,7 @@ static NSString *LKTThemedBundleResourcePath(NSString *name, NSString *ext, NSSt
 - (UIImage *)imageNamed:(NSString *)name configuration:(id)configuration cachingOptions:(unsigned long long)options attachCatalogImage:(BOOL)attach {
     UIImage *t = LKTImageNamed(name);
     LKTStat(@"ui.assetManager:", t != nil);
-    LKTNoteUIReq(@"asset", name, t != nil);
+    LKTNoteUIReq(@"asset", name.length ? name : @"(nil)", t != nil);
     if (t) return t;
     LKTNoteUIMiss(name, @"<asset>");
     return %orig;
