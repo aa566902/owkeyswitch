@@ -34,7 +34,8 @@ INSTALL_TARGET_PROCESSES := SpringBoard Preferences
 # ================= 注入端：主题引擎 =================
 TWEAK_NAME := LowKeyTheme
 LowKeyTheme_FILES := Tweak.xm
-LowKeyTheme_CFLAGS := -fobjc-arc
+# 安全版：图标 hook 已用 #if 0 关闭，相关专属函数保留但不调用，允许 unused 以免 -Werror 报错
+LowKeyTheme_CFLAGS := -fobjc-arc -Wno-unused-function
 LowKeyTheme_FRAMEWORKS := UIKit Foundation
 # Logos 用 internal 生成器：直接走 objc runtime（method_setImplementation），
 # 不链接 CydiaSubstrate，产物无越狱运行时依赖。

@@ -53,7 +53,6 @@ static NSString     *gDiagMaskFiles = nil;
 static NSMutableDictionary<NSString *, NSMutableArray<NSNumber *> *> *gStats = nil;
 
 static void LKTWriteDiag(void);
-static id LKTIconForView(id view);
 static BOOL LKTThemeHasIconForBundle(NSString *bundleID);
 static NSString *LKTClockDiag(void);
 static NSUInteger LKTUICount(void);
@@ -865,6 +864,12 @@ static NSString *LKTBundleIDForIcon(id icon) {
     return nil;
 }
 
+// ============================================================================
+// v1.7.9 安全版：从这里到 "#endif 安全版结束" 之间的图标/遮罩/UI hook 全部关闭。
+// 这些全局 hook 在打开文件夹、进入设置等场景高频触发，抛异常即导致 SpringBoard 崩溃。
+// 只保留 %hook UIColor 系统配色（稳定、生效）。用 -Wno-unused-function 允许保留的函数不被调用。
+// ============================================================================
+#if 0
 // ---------- 运行时通用图标缓存 hook（适配不同 iOS 版本 SBHIconImageCache 方法名） ----------
 typedef struct {
     __unsafe_unretained Class cls;
@@ -1461,6 +1466,13 @@ static void LKTRefreshIconImageView(id view) {
 }
 %end
 
+#endif // ===== 关闭图标/遮罩/UI 图片 hook 结束；仅保留下方配色 hook =====
+
+// 热重载通知回调（不依赖图标 hook，安全版仍需保留，供设置面板即时生效配色）
+static void LKTReloadNotification(CFNotificationCenterRef center, void *observer, CFStringRef name, const void *object, CFDictionaryRef userInfo) {
+    @autoreleasepool { LKTLoadConfig(); }
+}
+
 // ================= 系统配色换肤 =================
 %hook UIColor
 + (UIColor *)systemBackgroundColor             { return LKTColor(@"SystemBackground", %orig); }
@@ -1502,14 +1514,8 @@ static void LKTRefreshIconImageView(id view) {
         gStats = [NSMutableDictionary dictionary];
         LKTLoadConfig();
         // ===== v1.7.9 安全模式根治 =====
-        // 移除 3 个“运行时遍历所有类 + 强制替换方法实现”的动态 hook：
-        //   LKTInstallIconCacheHooks / LKTInstallIconViewHooks / LKTInstallSafeModelHooks
-        // 它们靠 LKTOrigFor 按 self 的类深度“跨类”找原实现。父类与子类命中同一个
-        // selector 时，子类原实现内部的 [super ...] 会再次进入 hook，LKTOrigFor
-        // 又取回子类 orig，形成无限递归 → 栈溢出 → SpringBoard 崩溃。
-        // “点开文件夹”会创建 SBFolderIconImageView 等子类视图，精准踩中该递归。
-        // 图标 / 遮罩 / 系统UI 全部改由下方标准 Logos %hook 完成
-        // （与 SnowBoard 同款：%orig 由注入运行时安全管理，不递归）。
+        // 已用 #if 0 关闭全部图标/遮罩/UI 图片 hook（详见文件上方说明），
+        // 只保留 %hook UIColor 系统配色。彻底避免打开文件夹/设置时图标 hook 崩溃。
         if (gDiagEnabled) {
             LKTPrepareDiagDumps();
             LKTWriteDiag();
