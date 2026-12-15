@@ -17,7 +17,7 @@
 #define LKT_THEMES_DIR_LEGACY @"/var/mobile/Library/Application Support/LowKeyTheme/Themes"
 #define LKT_DIAG_DIR          @"/var/jb/Library/LowKeyTheme/diag"
 
-#define LKT_VERSION           "1.7.17"
+#define LKT_VERSION           "1.7.18"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -59,6 +59,17 @@ static NSMutableArray<NSString *> *gUIMissNames = nil;
 static NSMutableArray<NSString *> *gUIReqNames = nil;  // 记录系统实际请求过的图片名（含命中/未命中）
 static NSMutableArray<NSString *> *gIconReqNames = nil; // 记录请求过的图标 bundleID（含命中/未命中）
 static NSMutableArray<NSString *> *gUIPathNames = nil;  // 记录文件路径形式的系统图片请求（完整路径 + 判定）
+static NSMutableDictionary<NSString *, NSNumber *> *gUIReqIndex = nil; // name -> index，O(1) 去重
+static NSMutableSet<NSString *> *gUIPathSeen = nil;
+static NSMutableSet<NSString *> *gUIMissSeen = nil;
+static NSMutableSet<NSString *> *gIconReqSeen = nil;
+static NSMutableDictionary<NSString *, id> *gPathCache = nil; // 系统路径 -> UIImage/NSNull，避免重复匹配与读盘
+static NSMutableDictionary<NSString *, id> *gImageKeep = nil; // 强持有返回给系统的图像，绝不自动驱逐（防 UAF）
+static NSArray<NSString *> *gSortedBundleIDs = nil;
+static dispatch_queue_t gDiagQueue = NULL;
+static NSString *gPendingDiagText = nil;
+static NSString *gPendingDiagPath = nil;
+static BOOL gDiagScheduled = NO;
 static NSString     *gDiagCuiInfo = nil;
 static dispatch_source_t gDiagTimer = NULL;
 static BOOL          gCoreProc = NO;      // SpringBoard / Preferences / Spotlight（写诊断）
@@ -83,10 +94,12 @@ static NSUInteger LKTUICount(void);
 static void LKTNoteUIMiss(NSString *name, NSString *bid) {
     if (!gDiagEnabled || !gEnabled || ![name isKindOfClass:[NSString class]] || name.length == 0) return;
     @synchronized(gStats) {
-        if (!gUIMissNames) gUIMissNames = [NSMutableArray array];
+        if (!gUIMissNames) { gUIMissNames = [NSMutableArray array]; gUIMissSeen = [NSMutableSet set]; }
         if (gUIMissNames.count >= 80) return;
         NSString *s = (bid.length > 0) ? [NSString stringWithFormat:@"%@|%@", name, bid] : name;
-        if (![gUIMissNames containsObject:s]) [gUIMissNames addObject:s];
+        if ([gUIMissSeen containsObject:s]) return;
+        [gUIMissSeen addObject:s];
+        [gUIMissNames addObject:s];
     }
 }
 
@@ -96,49 +109,52 @@ static void LKTNoteIconReq(NSString *bid, BOOL hit) {
     if (![bid isKindOfClass:[NSString class]] || bid.length == 0) bid = @"(nil)";
     if (bid.length > 60) bid = [bid substringToIndex:60];
     @synchronized(gStats) {
-        if (!gIconReqNames) gIconReqNames = [NSMutableArray array];
+        if (!gIconReqNames) { gIconReqNames = [NSMutableArray array]; gIconReqSeen = [NSMutableSet set]; }
         if (gIconReqNames.count >= 120) return;
-        NSString *suffix = [NSString stringWithFormat:@"=%@", bid];
-        for (NSString *e in gIconReqNames) {
-            if ([e hasSuffix:suffix]) return;
-        }
-        [gIconReqNames addObject:[NSString stringWithFormat:@"%@%@", hit ? @"H" : @"M", suffix]];
+        if ([gIconReqSeen containsObject:bid]) return;
+        [gIconReqSeen addObject:bid];
+        [gIconReqNames addObject:[NSString stringWithFormat:@"%@=%@", hit ? @"H" : @"M", bid]];
     }
 }
 
-// 记录文件路径形式（imageWithContentsOfFile:/initWithContentsOfFile:）的请求及判定
+// 记录文件路径形式（imageWithContentsOfFile:/imageAtPath:）的请求及判定
 static void LKTNoteUIPath(NSString *path, BOOL hit, NSString *bid) {
     if (!gDiagEnabled || !gEnabled) return;
     if (![path isKindOfClass:[NSString class]] || path.length == 0) return;
+    if (gUIPathNames.count >= 150) return;
     NSString *p = path;
     if (p.length > 180) p = [p substringFromIndex:p.length - 180];
     NSString *shortBid = (bid.length ? bid : @"-");
     @synchronized(gStats) {
-        if (!gUIPathNames) gUIPathNames = [NSMutableArray array];
+        if (!gUIPathNames) { gUIPathNames = [NSMutableArray array]; gUIPathSeen = [NSMutableSet set]; }
         if (gUIPathNames.count >= 150) return;
         NSString *entry = [NSString stringWithFormat:@"%@|%@|%@", hit ? @"H" : @"M", shortBid, p];
-        for (NSString *e in gUIPathNames) if ([e isEqualToString:entry]) return;
+        if ([gUIPathSeen containsObject:entry]) return;
+        [gUIPathSeen addObject:entry];
         [gUIPathNames addObject:entry];
     }
 }
 
-// 记录系统实际请求过的图片名（按名字去重，最多 300 条），用于定位名称差异
+// 记录系统实际请求过的图片名（按名字去重，最多 300 条），O(1) 去重，避免高频图片请求时线性扫描拖死主线程
 static void LKTNoteUIReq(NSString *tag, NSString *name, BOOL hit) {
     if (!gDiagEnabled || !gEnabled || ![name isKindOfClass:[NSString class]] || name.length == 0) return;
     if (name.length > 80) name = [name substringToIndex:80];
+    NSString *base = [NSString stringWithFormat:@"%@:%@", tag, name];
     @synchronized(gStats) {
-        if (!gUIReqNames) gUIReqNames = [NSMutableArray array];
-        NSString *suffix = [NSString stringWithFormat:@":%@=", name];
-        for (NSUInteger i = 0; i < gUIReqNames.count; i++) {
-            NSString *e = gUIReqNames[i];
-            if ([e rangeOfString:suffix].location == NSNotFound) continue;
-            if (hit && [e hasSuffix:@"=M"]) {
-                gUIReqNames[i] = [NSString stringWithFormat:@"%@%@H", tag, suffix];
+        if (!gUIReqNames) { gUIReqNames = [NSMutableArray array]; gUIReqIndex = [NSMutableDictionary dictionary]; }
+        NSNumber *idx = gUIReqIndex[base];
+        if (idx) {
+            if (hit) {
+                NSUInteger i = idx.unsignedIntegerValue;
+                if (i < gUIReqNames.count && [gUIReqNames[i] hasSuffix:@"=M"]) {
+                    gUIReqNames[i] = [base stringByAppendingString:@"=H"];
+                }
             }
             return;
         }
         if (gUIReqNames.count >= 300) return;
-        [gUIReqNames addObject:[NSString stringWithFormat:@"%@:%@=%@", tag, name, hit ? @"H" : @"M"]];
+        gUIReqIndex[base] = @(gUIReqNames.count);
+        [gUIReqNames addObject:[NSString stringWithFormat:@"%@=%@", base, hit ? @"H" : @"M"]];
     }
 }
 
@@ -413,14 +429,19 @@ static void LKTWriteDiag(void) {
         if (!gDiagClock) gDiagClock = LKTClockDiag();
         if (gDiagClock.length) [text appendFormat:@"clock=%@\n", gDiagClock];
         if (gDiagCuiInfo.length) [text appendFormat:@"cui=%@\n", gDiagCuiInfo];
-        if (gStats.count > 0) {
+        NSUInteger statsCount = 0;
+        @synchronized(gStats) { statsCount = gStats.count; }
+        if (statsCount > 0) {
             NSMutableArray<NSString *> *lines = [NSMutableArray array];
-            NSArray<NSString *> *keys = [[gStats allKeys] sortedArrayUsingSelector:@selector(compare:)];
-            for (NSString *k in keys) {
-                NSArray<NSNumber *> *a = gStats[k];
-                [lines addObject:[NSString stringWithFormat:@"%@ 总调用=%lu 命中=%lu", k,
-                                  (unsigned long)a[0].unsignedIntegerValue,
-                                  (unsigned long)a[1].unsignedIntegerValue]];
+            @synchronized(gStats) {
+                NSArray<NSString *> *keys = [[gStats allKeys] sortedArrayUsingSelector:@selector(compare:)];
+                for (NSString *k in keys) {
+                    NSArray<NSNumber *> *a = gStats[k];
+                    if (![a isKindOfClass:[NSArray class]] || a.count < 2) continue;
+                    [lines addObject:[NSString stringWithFormat:@"%@ 总调用=%lu 命中=%lu", k,
+                                      (unsigned long)a[0].unsignedIntegerValue,
+                                      (unsigned long)a[1].unsignedIntegerValue]];
+                }
             }
             [text appendFormat:@"stats=%@\n", [lines componentsJoinedByString:@"; "]];
         }
@@ -459,13 +480,13 @@ static void LKTWriteDiag(void) {
                 if (![k hasPrefix:@"~"]) [ks addObject:k];
             }
             [ks sortUsingSelector:@selector(compare:)];
-            NSUInteger n = MIN(ks.count, (NSUInteger)200);
+            NSUInteger n = MIN(ks.count, (NSUInteger)120);
             NSArray<NSString *> *sample = n ? [ks subarrayWithRange:NSMakeRange(0, n)] : @[];
             [text appendFormat:@"uikeys(%lu)=%@\n", (unsigned long)ks.count,
              [sample componentsJoinedByString:@", "]];
         }
         if (gUIBundleIndex.count > 0) {
-            NSArray<NSString *> *bids = [[gUIBundleIndex allKeys] sortedArrayUsingSelector:@selector(compare:)];
+            NSArray<NSString *> *bids = gSortedBundleIDs ?: [[gUIBundleIndex allKeys] sortedArrayUsingSelector:@selector(compare:)];
             NSMutableArray<NSString *> *summ = [NSMutableArray array];
             for (NSString *b in bids) {
                 [summ addObject:[NSString stringWithFormat:@"%@:%lu", b, (unsigned long)[gUIBundleIndex[b] count]]];
@@ -474,10 +495,8 @@ static void LKTWriteDiag(void) {
              [summ componentsJoinedByString:@", "]];
             NSArray<NSString *> *focus = @[@"com.apple.preferences", @"com.apple.preferences-ui-framework",
                                            @"com.apple.preferences-framework", @"preferences", @"preferencesui",
-                                           @"com.apple.coreglyphs", @"com.apple.springboard",
-                                           @"appearancemodule.bundle", @"com.apple.preferences.bundle",
-                                           @"com.apple.preferences-framework.bundle"];
-            NSUInteger bn = MIN(bids.count, (NSUInteger)12);
+                                           @"com.apple.coreglyphs", @"com.apple.springboard"];
+            NSUInteger bn = MIN(bids.count, (NSUInteger)8);
             NSMutableArray<NSString *> *emit = [NSMutableArray array];
             for (NSUInteger bi = 0; bi < bn; bi++) [emit addObject:bids[bi]];
             for (NSString *f in focus) {
@@ -490,7 +509,7 @@ static void LKTWriteDiag(void) {
                 }
                 [bks sortUsingSelector:@selector(compare:)];
                 BOOL isFocus = [focus containsObject:b];
-                NSUInteger kn = MIN(bks.count, isFocus ? (NSUInteger)400 : (NSUInteger)25);
+                NSUInteger kn = MIN(bks.count, isFocus ? (NSUInteger)60 : (NSUInteger)20);
                 NSArray<NSString *> *sample = kn ? [bks subarrayWithRange:NSMakeRange(0, kn)] : @[];
                 [text appendFormat:@"uibkeys[%@](%lu)=%@\n", b, (unsigned long)bks.count,
                  [sample componentsJoinedByString:@", "]];
@@ -503,7 +522,33 @@ static void LKTWriteDiag(void) {
             [text appendString:@"trace=(空)\n"];
         }
         NSString *path = [LKT_DIAG_DIR stringByAppendingPathComponent:[safe stringByAppendingString:@".txt"]];
-        [text writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+        // 异步写盘，避免在设置/SpringBoard 主线程同步写大文件造成卡顿；
+        // 多次写入合并为一次（只保留最新快照）。
+        @synchronized(gStats) {
+            gPendingDiagText = [text copy];
+            gPendingDiagPath = [path copy];
+            if (gDiagScheduled) return;
+            gDiagScheduled = YES;
+        }
+        if (!gDiagQueue) {
+            gDiagQueue = dispatch_queue_create("com.yg.lowkeytheme.diagwrite", DISPATCH_QUEUE_SERIAL);
+        }
+        dispatch_async(gDiagQueue, ^{
+            @autoreleasepool {
+                for (;;) {
+                    NSString *t = nil;
+                    NSString *p = nil;
+                    @synchronized(gStats) {
+                        t = gPendingDiagText;
+                        p = gPendingDiagPath;
+                        gPendingDiagText = nil;
+                        gPendingDiagPath = nil;
+                        if (!t) { gDiagScheduled = NO; return; }
+                    }
+                    [t writeToFile:p atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+                }
+            }
+        });
     }
 }
 
@@ -704,6 +749,17 @@ static NSUInteger LKTUICount(void) {
     return n;
 }
 
+// 强持有所有交给系统的主题图：NSCache 会在内存压力下自动驱逐对象，
+// 而系统有些调用方拿到返回图后并不立即 retain（偏好设置 _copyIconForPathFromSpecifier 等），
+// 一旦缓存被驱逐就会 UAF/闪退。这里用普通字典永久保留到配置重载（主题图总量有限）。
+static void LKTKeepImage(NSString *key, UIImage *img) {
+    if (!img || key.length == 0) return;
+    @synchronized([NSValue class]) {
+        if (!gImageKeep) gImageKeep = [NSMutableDictionary dictionary];
+        gImageKeep[key] = img;
+    }
+}
+
 static UIImage *LKTLoadImageAtPath(NSString *path, BOOL isIcon) {
     if (path.length == 0) return nil;
     // 自身读主题图时用线程局部标记屏蔽图片 hook，避免递归
@@ -719,6 +775,7 @@ static UIImage *LKTLoadImageAtPath(NSString *path, BOOL isIcon) {
     if (raw) {
         out = (raw.scale == scale) ? raw
             : [UIImage imageWithCGImage:raw.CGImage scale:scale orientation:raw.imageOrientation];
+        LKTKeepImage([NSString stringWithFormat:@"load|%@|%.0f", path, scale], out);
     }
     tLKTLoading = prev;
     return out;
@@ -856,6 +913,8 @@ static void LKTLoadConfig(void) {
     gUIGlobalIndex = [uiGlobal copy];
     gUIBundleIndex = [uiBundles copy];
     gMaskIndex = [masks copy];
+    gSortedBundleIDs = [[[uiBundles allKeys] sortedArrayUsingSelector:@selector(compare:)] copy];
+    @synchronized([NSValue class]) { [gPathCache removeAllObjects]; }
     gDiagMaskFiles = gMaskIndex.count
         ? [[[gMaskIndex allValues] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@" | "]
         : nil;
@@ -874,6 +933,10 @@ static void LKTLoadConfig(void) {
         [gUIReqNames removeAllObjects];
         [gIconReqNames removeAllObjects];
         [gUIPathNames removeAllObjects];
+        [gUIReqIndex removeAllObjects];
+        [gUIPathSeen removeAllObjects];
+        [gUIMissSeen removeAllObjects];
+        [gIconReqSeen removeAllObjects];
     }
     [gColorCache removeAllObjects];
     [gImageCache removeAllObjects];
@@ -924,7 +987,9 @@ static NSString *LKTUILookupAnyBundle(NSString *key) {
         NSString *p = gUIBundleIndex[b][key];
         if (p) return p;
     }
-    for (NSString *b in [[gUIBundleIndex allKeys] sortedArrayUsingSelector:@selector(compare:)]) {
+    NSArray<NSString *> *sorted = gSortedBundleIDs
+        ?: [[gUIBundleIndex allKeys] sortedArrayUsingSelector:@selector(compare:)];
+    for (NSString *b in sorted) {
         NSString *p = gUIBundleIndex[b][key];
         if (p) return p;
     }
@@ -1150,6 +1215,7 @@ static UIImage *LKTImageNamedWithBundle(NSString *name, NSString *bundleID) {
     if (cached) return [cached isKindOfClass:[UIImage class]] ? cached : nil;
     NSString *path = LKTUIPathForNameInBundle(name, bundleID);
     UIImage *img = path ? LKTLoadImageAtPath(path, NO) : nil;
+    if (img) LKTKeepImage(cacheKey, img);
     [cache setObject:(img ?: (id)[NSNull null]) forKey:cacheKey];
     return img;
 }
@@ -1291,7 +1357,7 @@ static NSArray<NSString *> *LKTCandidateBundleIDsForPath(NSString *path) {
 
 // 按系统文件路径查找主题 UI 图片（覆盖 imageWithContentsOfFile: / imageAtPath: 加载方式）
 // 只处理系统路径，绝不碰 App 沙盒、越狱插件目录与主题自身目录。
-static UIImage *LKTSystemImageForPath(NSString *path) {
+static UIImage *LKTSystemImageForPathUncached(NSString *path) {
     if (!gEnabled || ![path isKindOfClass:[NSString class]] || path.length == 0) return nil;
     if ([path rangeOfString:@"/LowKeyTheme/"].location != NSNotFound) return nil;
     if ([path hasPrefix:@"/var/jb/"]) return nil;   // 越狱插件的 PreferenceBundles/应用目录：不是系统图
@@ -1334,23 +1400,9 @@ static UIImage *LKTSystemImageForPath(NSString *path) {
             }
         }
     }
-    // 2) 通用占位名（icon / appicon / settingsicon 等）不做全局兜底，防止串图
+    // 2) 通用占位名（icon / appicon / settingsicon 等）只允许路径所属系统 bundle 的精确匹配（已在上一步），
+    //    不再做全局兜底，否则设置里所有行图标会被同一张图顶掉。
     if (LKTIsGenericImageKey(key)) {
-        NSArray<NSString *> *sysFallback = @[@"com.apple.preferences", @"com.apple.preferences-ui-framework",
-                                             @"com.apple.preferences-framework", @"com.apple.springboard"];
-        for (NSString *b in sysFallback) {
-            NSDictionary<NSString *, NSString *> *d = gUIBundleIndex[b];
-            NSString *hitPath = d[key];
-            if (!hitPath && altFull) hitPath = d[altFull];
-            if (hitPath) {
-                UIImage *img = LKTLoadImageAtPath(hitPath, NO);
-                if (img) {
-                    LKTNoteUIPath(path, YES, b);
-                    LKTStat(@"ui.systemPath:", YES);
-                    return img;
-                }
-            }
-        }
         LKTNoteUIPath(path, NO, @"generic");
         LKTStat(@"ui.systemPath:", NO);
         return nil;
@@ -1362,6 +1414,23 @@ static UIImage *LKTSystemImageForPath(NSString *path) {
     UIImage *img = hitPath ? LKTLoadImageAtPath(hitPath, NO) : nil;
     LKTNoteUIPath(path, img != nil, bid0);
     LKTStat(@"ui.systemPath:", img != nil);
+    return img;
+}
+
+// 带缓存的路径入口：同一条系统文件路径只解析/读盘一次（命中与未命中都缓存），
+// 避免设置启动时上百次重复匹配带来的主线程卡顿。
+static UIImage *LKTSystemImageForPath(NSString *path) {
+    if (!gEnabled || ![path isKindOfClass:[NSString class]] || path.length == 0) return nil;
+    id cached = nil;
+    @synchronized([NSValue class]) {
+        cached = gPathCache[path];
+    }
+    if (cached) return [cached isKindOfClass:[UIImage class]] ? cached : nil;
+    UIImage *img = LKTSystemImageForPathUncached(path);
+    @synchronized([NSValue class]) {
+        if (!gPathCache) gPathCache = [NSMutableDictionary dictionary];
+        if (gPathCache.count < 5000) gPathCache[path] = img ?: (id)[NSNull null];
+    }
     return img;
 }
 
@@ -1465,6 +1534,7 @@ static UIImage *LKTThemedIconForBid(NSString *bid) {
     id c = [gImageCache objectForKey:mk];
     if (c) return [c isKindOfClass:[UIImage class]] ? c : nil;
     UIImage *out = LKTMaskedIcon(themed, bid);
+    if (out) LKTKeepImage(mk, out);
     [gImageCache setObject:(out ?: (id)[NSNull null]) forKey:mk];
     return out;
 }
@@ -1646,53 +1716,74 @@ static UIImage *LKTThemedIconForBid(NSString *bid) {
     return %orig;
 }
 - (UIImage *)initWithContentsOfFile:(NSString *)path {
+    // 参考 SnowBoard：先走原实现拿到 +1 的原图，再决定是否用主题图替换；
+    // 返回给系统的新图必须是 +1 的所有权对象，且由 gImageKeep 强持有，避免调用方未 retain 时被提前释放。
+    UIImage *orig = %orig;
     if (!tLKTLoading) {
-        // init 方法必须返回 +1 的所有权对象：不能直接返回缓存里的 +0 图片，
-        // 否则调用方按 init 约定释放时会 over-release，UIImageView dealloc 时崩。
         UIImage *t = LKTSystemImageForPath(path);
         LKTStat(@"ui.initWithContentsOfFile:", t != nil);
         if (t) {
             UIImage *owned = t.CGImage
                 ? [[UIImage alloc] initWithCGImage:t.CGImage scale:t.scale orientation:t.imageOrientation]
                 : nil;
-            if (owned) return owned;
+            if (owned) {
+                LKTKeepImage([NSString stringWithFormat:@"init|%@", path ?: @""], owned);
+                return owned;
+            }
         }
     }
-    return %orig;
+    return orig;
 }
 %end
 
 // ================= UI 图片资源路径重定向（SnowBoard aaaSnowBoardUISB 同款） =================
+// 仅处理「明确的图片资源」查询：
+//  - ext 为 png/jpg/jpeg：处理；
+//  - ext 为空（pathForResource:ofType:nil）：仅当 name 自身带图片扩展名才处理。
+// 否则系统查 nib / plist / strings / bundle 时若恰好与主题图片同名，会被换成图片路径导致资源加载失败。
+static BOOL LKTIsImageExt(NSString *ext) {
+    if (![ext isKindOfClass:[NSString class]] || ext.length == 0) return NO;
+    NSString *lo = ext.lowercaseString;
+    return [lo isEqualToString:@"png"] || [lo isEqualToString:@"jpg"] || [lo isEqualToString:@"jpeg"];
+}
+
+static BOOL LKTShouldLookupThemedResource(NSString *name, NSString *ext) {
+    if (![name isKindOfClass:[NSString class]] || name.length == 0) return NO;
+    if (ext.length == 0) return LKTIsImageExt(name.pathExtension);
+    return LKTIsImageExt(ext);
+}
+
+static NSString *LKTThemedBundleResourcePath(NSString *name, NSString *ext, NSString *bid) {
+    if (!LKTShouldLookupThemedResource(name, ext)) return nil;
+    // 第三方 App / 越狱插件 bundle 的资源一律不碰
+    if ([bid isKindOfClass:[NSString class]] && bid.length > 0 &&
+        ![bid.lowercaseString hasPrefix:@"com.apple."]) return nil;
+    return LKTUIPathForNameInBundle(name, bid);
+}
+
 %hook NSBundle
 - (NSString *)pathForResource:(NSString *)name ofType:(NSString *)ext {
-    if (ext.length == 0 || [ext caseInsensitiveCompare:@"png"] == NSOrderedSame) {
-        NSString *bid = nil;
-        @try { bid = self.bundleIdentifier; } @catch (NSException *e) { (void)e; }
-        NSString *p = LKTUIPathForNameInBundle(name, bid);
-        LKTStat(@"ui.pathForResource:", p != nil);
-        LKTNoteUIReq(@"res", name, p != nil);
-        if (p) return p;
-    }
+    NSString *bid = nil;
+    @try { bid = self.bundleIdentifier; } @catch (NSException *e) { (void)e; }
+    NSString *p = LKTThemedBundleResourcePath(name, ext, bid);
+    LKTStat(@"ui.pathForResource:", p != nil);
+    if (p) { LKTNoteUIReq(@"res", name, YES); return p; }
     return %orig;
 }
 - (NSString *)pathForResource:(NSString *)name ofType:(NSString *)ext inDirectory:(NSString *)subpath {
-    if (ext.length == 0 || [ext caseInsensitiveCompare:@"png"] == NSOrderedSame) {
-        NSString *bid = nil;
-        @try { bid = self.bundleIdentifier; } @catch (NSException *e) { (void)e; }
-        NSString *p = LKTUIPathForNameInBundle(name, bid);
-        LKTStat(@"ui.pathForResourceInDir:", p != nil);
-        if (p) return p;
-    }
+    NSString *bid = nil;
+    @try { bid = self.bundleIdentifier; } @catch (NSException *e) { (void)e; }
+    NSString *p = LKTThemedBundleResourcePath(name, ext, bid);
+    LKTStat(@"ui.pathForResourceInDir:", p != nil);
+    if (p) { LKTNoteUIReq(@"resDir", name, YES); return p; }
     return %orig;
 }
 - (NSURL *)URLForResource:(NSString *)name withExtension:(NSString *)ext {
-    if (ext.length == 0 || [ext caseInsensitiveCompare:@"png"] == NSOrderedSame) {
-        NSString *bid = nil;
-        @try { bid = self.bundleIdentifier; } @catch (NSException *e) { (void)e; }
-        NSString *p = LKTUIPathForNameInBundle(name, bid);
-        LKTStat(@"ui.URLForResource:", p != nil);
-        if (p) return [NSURL fileURLWithPath:p];
-    }
+    NSString *bid = nil;
+    @try { bid = self.bundleIdentifier; } @catch (NSException *e) { (void)e; }
+    NSString *p = LKTThemedBundleResourcePath(name, ext, bid);
+    LKTStat(@"ui.URLForResource:", p != nil);
+    if (p) { LKTNoteUIReq(@"url", name, YES); return [NSURL fileURLWithPath:p]; }
     return %orig;
 }
 %end
@@ -1869,6 +1960,8 @@ static void LKTReloadNotification(CFNotificationCenterRef center, void *observer
         gTrace = [NSMutableArray array];
         gHookedNames = [NSMutableArray array];
         gStats = [NSMutableDictionary dictionary];
+        gImageKeep = [NSMutableDictionary dictionary];
+        gPathCache = [NSMutableDictionary dictionary];
         // CoreUI（CUINamedImage）可能按需加载：先 dlopen 再显式初始化该组 hook
         dlopen("/System/Library/PrivateFrameworks/CoreUI.framework/CoreUI", RTLD_LAZY);
         %init(_ungrouped);
