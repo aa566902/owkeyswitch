@@ -33,7 +33,7 @@
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.39"
+#define LKT_VERSION           "1.7.40"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -3164,6 +3164,28 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
 
 // ================= 图标：UIKit 图片层（SnowBoard Snowboard.dylib 同款） =================
 %hook UIImage
+// v1.7.40：UIKit 内部构造系统预置图标时会走 _initWithFilledSystemImageNamed:fillColor:symbolColor:withName:
+// （例如 +[UIImage checkmarkImage]，Filza 多选全选、键盘剪贴板面板都会触发）。
+// 它内部会再调用 systemImageNamed:/imageNamed: 取 SF Symbol 底层素材；如果这些调用被我们的
+// hook 替换成主题里的普通 PNG（主题 coreglyphs 含 checkmark / checkmark.circle.fill），
+// UIKit 拿不到符号元数据，最终用 nil 构造数组抛 NSInvalidArgumentException，
+// 表现为 Filza 点「全选」闪退、SpringBoard 弹面板时崩溃注销。
+// 这里给这些 UIKit 内部构造入口套上重入保护，执行期间所有图片 hook 一律走系统原实现。
+- (id)_initWithFilledSystemImageNamed:(id)name fillColor:(id)fillColor symbolColor:(id)symbolColor withName:(id)imgName {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
+    return %orig;
+}
++ (UIImage *)checkmarkImage {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
+    return %orig;
+}
++ (UIImage *)strokedCheckmarkImage {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
+    return %orig;
+}
 + (UIImage *)_applicationIconImageForBundleIdentifier:(NSString *)bid format:(int)format scale:(CGFloat)scale {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
@@ -4107,6 +4129,26 @@ static void LKTInstallSettingsHooks(void) {
     }
 }
 
+// v1.7.40：升级到新版本时清空旧版本遗留的崩溃/安全启动记录，
+// 避免面板诊断报告里一直混着历史版本的崩溃栈干扰判断。
+static void LKTResetStaleDiagIfNeeded(void) {
+    @try {
+        NSString *dir = LKT_DIAG_DIR;
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSString *verFile = [dir stringByAppendingPathComponent:@"version.txt"];
+        NSString *old = [NSString stringWithContentsOfFile:verFile encoding:NSUTF8StringEncoding error:NULL];
+        old = [old stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (old.length > 0 && [old isEqualToString:@(LKT_VERSION)]) return;
+        if (old.length > 0) {
+            for (NSString *n in @[@"crash_signals.txt", @"crash_exception.txt", @"safe_boot.txt"]) {
+                [fm removeItemAtPath:[dir stringByAppendingPathComponent:n] error:NULL];
+            }
+        }
+        [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:NULL];
+        [@(LKT_VERSION) writeToFile:verFile atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    } @catch (NSException *e) { (void)e; }
+}
+
 static void LKTInstallIconEditHooks(void) {
     if (gIconEditHooksInited) return;
     if (![gProcName isEqualToString:@"SpringBoard"]) return;
@@ -4136,6 +4178,7 @@ static void LKTScheduleIconEditHookRetry(int tries) {
         // （boot.marker 未及清除），或崩溃处理器写了 panic.flag，则本次跳过全部 hook
         // 安全启动；8 秒稳定后自动移除标记，用户再点一次“重启桌面”即可重试。
         if ([gProcName isEqualToString:@"SpringBoard"]) {
+            LKTResetStaleDiagIfNeeded();
             NSString *rootDir = @"/var/jb/Library/LowKeyTheme";
             NSString *panicPath = [rootDir stringByAppendingPathComponent:@"panic.flag"];
             NSString *markerPath = [rootDir stringByAppendingPathComponent:@"boot.marker"];
