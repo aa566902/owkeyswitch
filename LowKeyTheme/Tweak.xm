@@ -45,6 +45,7 @@ static NSString     *gDiagIVDump = nil;
 static NSMutableDictionary<NSString *, NSMutableArray<NSNumber *> *> *gStats = nil;
 
 static void LKTWriteDiag(void);
+static id LKTIconForView(id view);
 
 // ---------- 颜色解析（带缓存） ----------
 static UIColor *LKTHexColor(NSString *hex) {
@@ -598,7 +599,7 @@ static BOOL LKTIsObjectIconSignature(Method m, int *outArgc) {
         const char *ret = sig.methodReturnType;
         if (!ret || ret[0] != '@') return NO;
         NSUInteger n = sig.numberOfArguments;
-        if (n < 3 || n > 4) return NO;
+        if (n < 2 || n > 4) return NO;
         for (NSUInteger i = 2; i < n; i++) {
             const char *t = [sig getArgumentTypeAtIndex:i];
             if (!t || t[0] != '@') return NO;
@@ -646,6 +647,59 @@ static void LKTInstallIconCacheHooks(void) {
             gSlots[gSlotCount].argc = argc;
             gSlotCount++;
             [gHookedNames addObject:[NSString stringWithFormat:@"%s.%@/%d", cn, name, argc]];
+            gExtraHooksInstalled = YES;
+        }
+        free(methods);
+    }
+    free(classes);
+}
+
+// ---------- SBIconImageView 取图方法 hook（generateImage 等直接返回主题图） ----------
+static id LKTIconViewImageGetterHook(id self, SEL _cmd) {
+    id icon = LKTIconForView(self);
+    NSString *bid = icon ? LKTBundleIDForIcon(icon) : nil;
+    UIImage *themed = LKTIconForBundle(bid);
+    NSString *statName = [NSString stringWithFormat:@"%@.%@", NSStringFromClass([self class]), NSStringFromSelector(_cmd)];
+    LKTStat(statName, themed != nil);
+    if (gDiagEnabled && gTraceEnabled) {
+        LKTTrace(@"IV.%@ iconCls=%@ bid=%@ match=%d",
+                 NSStringFromSelector(_cmd),
+                 icon ? NSStringFromClass([icon class]) : @"(nil)",
+                 bid ?: @"?", themed ? 1 : 0);
+    }
+    if (themed) return themed;
+    IMP orig = LKTOrigFor(self, _cmd);
+    return orig ? ((id (*)(id, SEL))(void *)orig)(self, _cmd) : nil;
+}
+
+static void LKTInstallIconViewHooks(void) {
+    Class ivCls = NSClassFromString(@"SBIconImageView");
+    if (!ivCls) return;
+    NSArray<NSString *> *sels = @[@"generateImage", @"displayedImage", @"contentsImage",
+                                  @"squareContentsImage", @"_generateSquareContentsImage"];
+    unsigned int num = 0;
+    Class *classes = objc_copyClassList(&num);
+    if (!classes) return;
+    for (unsigned int i = 0; i < num; i++) {
+        Class cls = classes[i];
+        Class sup = class_getSuperclass(cls);
+        if (!(cls == ivCls || sup == ivCls)) continue;
+        unsigned int mcount = 0;
+        Method *methods = class_copyMethodList(cls, &mcount);
+        for (unsigned int j = 0; j < mcount; j++) {
+            SEL sel = method_getName(methods[j]);
+            NSString *name = NSStringFromSelector(sel);
+            if (![sels containsObject:name]) continue;
+            int argc = 99;
+            if (!LKTIsObjectIconSignature(methods[j], &argc) || argc != 0) continue;
+            if (gSlotCount >= 64) break;
+            IMP orig = method_setImplementation(methods[j], (IMP)(void *)LKTIconViewImageGetterHook);
+            gSlots[gSlotCount].cls = cls;
+            gSlots[gSlotCount].sel = sel;
+            gSlots[gSlotCount].orig = orig;
+            gSlots[gSlotCount].argc = 0;
+            gSlotCount++;
+            [gHookedNames addObject:[NSString stringWithFormat:@"%s.%@/0", class_getName(cls), name]];
             gExtraHooksInstalled = YES;
         }
         free(methods);
@@ -840,6 +894,7 @@ static id LKTIconViewOwner(id view) {
         gStats = [NSMutableDictionary dictionary];
         LKTLoadConfig();
         LKTInstallIconCacheHooks();
+        LKTInstallIconViewHooks();
         if (gDiagEnabled) {
             LKTPrepareDiagDumps();
             LKTWriteDiag();
