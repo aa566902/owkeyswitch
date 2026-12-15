@@ -17,7 +17,7 @@
 #define LKT_THEMES_DIR_LEGACY @"/var/mobile/Library/Application Support/LowKeyTheme/Themes"
 #define LKT_DIAG_DIR          @"/var/jb/Library/LowKeyTheme/diag"
 
-#define LKT_VERSION           "1.7.22"
+#define LKT_VERSION           "1.7.23"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -63,6 +63,8 @@ static NSMutableDictionary<NSString *, NSNumber *> *gUIReqIndex = nil; // name -
 static NSMutableSet<NSString *> *gUIPathSeen = nil;
 static NSMutableSet<NSString *> *gUIMissSeen = nil;
 static NSMutableSet<NSString *> *gIconReqSeen = nil;
+static NSMutableArray<NSString *> *gResReqNames = nil; // NSBundle 图片/资源请求明细（诊断）
+static NSMutableSet<NSString *> *gResReqSeen = nil;
 static NSMutableDictionary<NSString *, id> *gPathCache = nil; // 系统路径 -> UIImage/NSNull，避免重复匹配与读盘
 static NSMutableDictionary<NSString *, id> *gImageKeep = nil; // 强持有返回给系统的图像，绝不自动驱逐（防 UAF）
 static NSArray<NSString *> *gSortedBundleIDs = nil;
@@ -132,6 +134,26 @@ static void LKTNoteUIPath(NSString *path, BOOL hit, NSString *bid) {
         if ([gUIPathSeen containsObject:entry]) return;
         [gUIPathSeen addObject:entry];
         [gUIPathNames addObject:entry];
+    }
+}
+
+// 记录 NSBundle 资源请求明细（含 bundle、资源名、扩展名、命中）
+static void LKTNoteResReq(NSString *tag, NSString *bid, NSString *name, NSString *ext, BOOL hit) {
+    if (!gDiagEnabled || !gEnabled) return;
+    NSString *b = [bid isKindOfClass:[NSString class]] && bid.length ? bid.lowercaseString : @"-";
+    NSString *n = [name isKindOfClass:[NSString class]] ? name : @"(nil)";
+    NSString *e = [ext isKindOfClass:[NSString class]] ? ext : @"";
+    if (b.length > 50) b = [b substringToIndex:50];
+    if (n.length > 60) n = [n substringToIndex:60];
+    NSString *base = [NSString stringWithFormat:@"%@|%@|%@", b, n, e];
+    @synchronized(gStats) {
+        if (!gResReqNames) { gResReqNames = [NSMutableArray array]; gResReqSeen = [NSMutableSet set]; }
+        if (gResReqNames.count >= 160) return;
+        NSString *entry = [NSString stringWithFormat:@"%@:%@=%@", tag, base, hit ? @"H" : @"M"];
+        NSString *seenKey = [tag stringByAppendingString:base];
+        if ([gResReqSeen containsObject:seenKey]) return;
+        [gResReqSeen addObject:seenKey];
+        [gResReqNames addObject:entry];
     }
 }
 
@@ -472,6 +494,12 @@ static void LKTWriteDiag(void) {
         if (pathSnapshot.count > 0) {
             [text appendFormat:@"uipaths(%lu)=%@\n", (unsigned long)pathSnapshot.count,
              [pathSnapshot componentsJoinedByString:@" || "]];
+        }
+        NSArray<NSString *> *resSnapshot = nil;
+        @synchronized(gStats) { resSnapshot = [gResReqNames copy]; }
+        if (resSnapshot.count > 0) {
+            [text appendFormat:@"resreq(%lu)=%@\n", (unsigned long)resSnapshot.count,
+             [resSnapshot componentsJoinedByString:@", "]];
         }
         // 主题 UI 资源名样本（方便和 uireq 对照，确认命名差异）
         if (gUIGlobalIndex.count > 0) {
@@ -1804,13 +1832,18 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
 
 %hook NSBundle
 - (NSString *)pathForResource:(NSString *)name ofType:(NSString *)ext {
-    if (gEnabled && LKTShouldLookupThemedResource(name, ext)) {
+    if (gEnabled) {
         NSString *bid = nil;
         @try { bid = self.bundleIdentifier; } @catch (NSException *e) { (void)e; }
-        NSString *p = LKTThemedBundleResourcePath(name, ext, bid);
-        LKTStat(@"ui.pathForResource:", p != nil);
-        LKTNoteUIReq(@"res", LKTResourceReqLabel(bid, name, ext), p != nil);
-        if (p) return p;
+        if (LKTShouldLookupThemedResource(name, ext)) {
+            NSString *p = LKTThemedBundleResourcePath(name, ext, bid);
+            LKTStat(@"ui.pathForResource:", p != nil);
+            LKTNoteUIReq(@"res", LKTResourceReqLabel(bid, name, ext), p != nil);
+            LKTNoteResReq(@"res", bid, name, ext, p != nil);
+            if (p) return p;
+        } else if (bid.length == 0 || [bid.lowercaseString hasPrefix:@"com.apple."]) {
+            LKTNoteResReq(@"res", bid, name, ext, NO);
+        }
     }
     return %orig;
 }
@@ -1826,13 +1859,18 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
     return %orig;
 }
 - (NSURL *)URLForResource:(NSString *)name withExtension:(NSString *)ext {
-    if (gEnabled && LKTShouldLookupThemedResource(name, ext)) {
+    if (gEnabled) {
         NSString *bid = nil;
         @try { bid = self.bundleIdentifier; } @catch (NSException *e) { (void)e; }
-        NSString *p = LKTThemedBundleResourcePath(name, ext, bid);
-        LKTStat(@"ui.URLForResource:", p != nil);
-        LKTNoteUIReq(@"url", LKTResourceReqLabel(bid, name, ext), p != nil);
-        if (p) return [NSURL fileURLWithPath:p];
+        if (LKTShouldLookupThemedResource(name, ext)) {
+            NSString *p = LKTThemedBundleResourcePath(name, ext, bid);
+            LKTStat(@"ui.URLForResource:", p != nil);
+            LKTNoteUIReq(@"url", LKTResourceReqLabel(bid, name, ext), p != nil);
+            LKTNoteResReq(@"url", bid, name, ext, p != nil);
+            if (p) return [NSURL fileURLWithPath:p];
+        } else if (bid.length == 0 || [bid.lowercaseString hasPrefix:@"com.apple."]) {
+            LKTNoteResReq(@"url", bid, name, ext, NO);
+        }
     }
     return %orig;
 }
