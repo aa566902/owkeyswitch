@@ -877,10 +877,29 @@ static void LKTInstallIconCacheHooks(void) {
 // ---------- SBIconImageView 取图方法 hook（generateImage 等直接返回主题图） ----------
 static char LKTMaskLayerKey;
 
+static void LKTClearThemeMask(id view) {
+    if (!view) return;
+    if (!objc_getAssociatedObject(view, &LKTMaskLayerKey)) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @try {
+            if (![view isKindOfClass:[UIView class]]) return;
+            UIView *v = (UIView *)view;
+            CALayer *old = objc_getAssociatedObject(v, &LKTMaskLayerKey);
+            if (old) {
+                if (v.layer.mask == old) v.layer.mask = nil;
+                objc_setAssociatedObject(v, &LKTMaskLayerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+        } @catch (NSException *e) { (void)e; }
+    });
+}
+
 static void LKTApplyThemeMask(id view, NSString *bid) {
     if (!gMaskIndex.count || !view) return;
     UIImage *mask = LKTIconMaskForBundle(bid);
-    if (!mask) return;
+    if (!mask) {
+        LKTClearThemeMask(view);
+        return;
+    }
     dispatch_async(dispatch_get_main_queue(), ^{
         @try {
             if (![view isKindOfClass:[UIView class]]) return;
@@ -916,6 +935,7 @@ static id LKTIconViewImageGetterHook(id self, SEL _cmd) {
         LKTApplyThemeMask(self, bid);
         return themed;
     }
+    if (gMaskIndex.count) LKTClearThemeMask(self);
     IMP orig = LKTOrigFor(self, _cmd);
     return orig ? ((id (*)(id, SEL))(void *)orig)(self, _cmd) : nil;
 }
