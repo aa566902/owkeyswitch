@@ -37,14 +37,29 @@ static NSArray<NSString *> *LKTThemeDirectoryList(void) {
     return dirs;
 }
 
+static BOOL LKTLooksLikeThemeDir(NSString *path) {
+    NSFileManager *fm = LKTFileManager();
+    BOOL isDir = NO;
+    if (![fm fileExistsAtPath:path isDirectory:&isDir] || !isDir) return NO;
+    NSSet<NSString *> *subs = [NSSet setWithArray:@[@"iconbundles", @"icons", @"ui", @"uiimages",
+                                                    @"bundles", @"mask", @"masks", @"iconmask"]];
+    for (NSString *f in [fm contentsOfDirectoryAtPath:path error:NULL]) {
+        NSString *lf = f.lowercaseString;
+        if ([lf isEqualToString:@"theme.plist"]) return YES;
+        if ([subs containsObject:lf]) {
+            BOOL d = NO;
+            if ([fm fileExistsAtPath:[path stringByAppendingPathComponent:f] isDirectory:&d] && d) return YES;
+        }
+    }
+    return NO;
+}
+
 static NSArray<NSString *> *LKTThemeNames(void) {
     NSMutableSet *seen = [NSMutableSet set];
     for (NSString *dir in LKTThemeDirectoryList()) {
         NSArray *items = [LKTFileManager() contentsOfDirectoryAtPath:dir error:NULL];
         for (NSString *name in items) {
-            NSString *plist = [[dir stringByAppendingPathComponent:name]
-                               stringByAppendingPathComponent:@"theme.plist"];
-            if ([LKTFileManager() fileExistsAtPath:plist]) [seen addObject:name];
+            if (LKTLooksLikeThemeDir([dir stringByAppendingPathComponent:name])) [seen addObject:name];
         }
     }
     return [[seen allObjects] sortedArrayUsingSelector:@selector(compare:)];
@@ -54,8 +69,7 @@ static NSString *LKTThemeDirectoryForName(NSString *name) {
     if (![name isKindOfClass:[NSString class]] || name.length == 0) return nil;
     for (NSString *dir in LKTThemeDirectoryList()) {
         NSString *root = [dir stringByAppendingPathComponent:name];
-        NSString *plist = [root stringByAppendingPathComponent:@"theme.plist"];
-        if ([LKTFileManager() fileExistsAtPath:plist]) return root;
+        if (LKTLooksLikeThemeDir(root)) return root;
     }
     return nil;
 }
@@ -197,7 +211,7 @@ static NSString *LKTBuildDiagnosticsReport(void) {
             (unsigned long)colorCount];
         NSArray *top = [[fm contentsOfDirectoryAtPath:root error:NULL] sortedArrayUsingSelector:@selector(compare:)];
         [r appendFormat:@"顶层内容：%@\n", [top componentsJoinedByString:@", "]];
-        for (NSString *sub in @[@"Icons", @"IconBundles", @"UI"]) {
+        for (NSString *sub in @[@"Icons", @"IconBundles", @"UI", @"UIImages", @"Bundles", @"Mask", @"Masks"]) {
             NSString *dir = [root stringByAppendingPathComponent:sub];
             NSArray *files = [[fm contentsOfDirectoryAtPath:dir error:NULL] sortedArrayUsingSelector:@selector(compare:)];
             NSMutableArray *images = [NSMutableArray array];
@@ -277,6 +291,53 @@ static NSInteger LKTCountImagesInDirectory(NSString *dir) {
             [f.pathExtension.lowercaseString isEqualToString:@"jpg"]) n++;
     }
     return n;
+}
+
+static NSInteger LKTCountImagesRecursive(NSString *dir) {
+    NSFileManager *fm = LKTFileManager();
+    NSInteger n = 0;
+    for (NSString *f in [fm contentsOfDirectoryAtPath:dir error:NULL]) {
+        if ([f hasPrefix:@"."]) continue;
+        NSString *full = [dir stringByAppendingPathComponent:f];
+        BOOL isDir = NO;
+        if ([fm fileExistsAtPath:full isDirectory:&isDir] && isDir) {
+            n += LKTCountImagesRecursive(full);
+            continue;
+        }
+        NSString *ext = f.pathExtension.lowercaseString;
+        if ([ext isEqualToString:@"png"] || [ext isEqualToString:@"jpg"] || [ext isEqualToString:@"jpeg"]) n++;
+    }
+    return n;
+}
+
+static NSInteger LKTCountThemeUI(NSString *root) {
+    NSInteger n = 0;
+    NSFileManager *fm = LKTFileManager();
+    for (NSString *sub in [fm contentsOfDirectoryAtPath:root error:NULL]) {
+        BOOL isDir = NO;
+        NSString *full = [root stringByAppendingPathComponent:sub];
+        if (![fm fileExistsAtPath:full isDirectory:&isDir] || !isDir) continue;
+        NSString *low = sub.lowercaseString;
+        if ([low isEqualToString:@"ui"] || [low isEqualToString:@"uiimages"] || [low isEqualToString:@"bundles"]) {
+            n += LKTCountImagesRecursive(full);
+        }
+    }
+    return n;
+}
+
+static BOOL LKTThemeHasMask(NSString *root) {
+    NSFileManager *fm = LKTFileManager();
+    for (NSString *sub in [fm contentsOfDirectoryAtPath:root error:NULL]) {
+        BOOL isDir = NO;
+        NSString *full = [root stringByAppendingPathComponent:sub];
+        if (![fm fileExistsAtPath:full isDirectory:&isDir] || !isDir) continue;
+        NSString *low = sub.lowercaseString;
+        if ([low isEqualToString:@"mask"] || [low isEqualToString:@"masks"] ||
+            [low isEqualToString:@"iconmask"] || [low isEqualToString:@"maskimages"]) {
+            if (LKTCountImagesRecursive(full) > 0) return YES;
+        }
+    }
+    return NO;
 }
 
 static NSString *LKTTemplateIconPath(NSString *root) {
@@ -424,7 +485,7 @@ static UIImage *LKTPreviewImageForTheme(NSString *name) {
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     switch (section) {
         case LKTSectionMaster: return @"主题开关";
-        case LKTSectionThemes: return @"主题预览（点一下立即生效）";
+        case LKTSectionThemes: return @"主题列表（点右侧“启动主题”应用）";
         case LKTSectionActions: return @"操作";
         default: return nil;
     }
@@ -433,12 +494,12 @@ static UIImage *LKTPreviewImageForTheme(NSString *name) {
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     switch (section) {
         case LKTSectionMaster:
-            return @"从 ZIP 导入主题会自动开启并选中该主题；关闭开关则恢复系统原生外观。“运行诊断报告”默认关闭，开启后收集引擎状态，关闭时自动删除诊断数据。";
+            return @"从 ZIP 导入主题会自动启动该主题；关闭开关则恢复系统原生外观。“运行诊断报告”默认关闭，开启后收集引擎状态，关闭时自动删除诊断数据。";
         case LKTSectionThemes:
-            if (_themes.count == 0) return @"还没有导入主题。点下方“从 ZIP 导入主题”即可添加并立即生效。";
-            return @"点击任意主题立即应用，无需注销；桌面图标若因缓存未刷新，可点下方“重启桌面”。";
+            if (_themes.count == 0) return @"还没有导入主题。点下方“从 ZIP 导入主题”即可添加并立即启动。";
+            return @"所有已导入的主题都会显示在这里，点右侧“启动主题”立即应用，无需注销；桌面图标若因缓存未刷新，可点下方“重启桌面”。";
         case LKTSectionActions:
-            return @"主题 ZIP 需包含 theme.plist（DisplayName、Colors），可选 Icons/、IconBundles/、UI/ 和 preview.png。";
+            return @"主题 ZIP 需包含 theme.plist（DisplayName、Colors），可选 Icons/、IconBundles/、UI/、UIImages/、Bundles/、Mask/ 和 preview.png。";
         default: return nil;
     }
 }
@@ -484,8 +545,12 @@ static UIImage *LKTPreviewImageForTheme(NSString *name) {
                       + LKTCountImagesInDirectory([root stringByAppendingPathComponent:@"IconBundles"]);
         }
         NSDictionary *colors = [plist[@"Colors"] isKindOfClass:[NSDictionary class]] ? plist[@"Colors"] : @{};
-        NSString *subtitle = [NSString stringWithFormat:@"%@ · %ld 个图标 · %ld 项配色",
-                              name, (long)iconCount, (long)colors.count];
+        NSInteger uiCount = root ? LKTCountThemeUI(root) : 0;
+        BOOL hasMask = root ? LKTThemeHasMask(root) : NO;
+        NSMutableString *subtitle = [NSMutableString stringWithFormat:@"%@ · %ld 个图标 · %ld 项配色",
+                                     name, (long)iconCount, (long)colors.count];
+        if (uiCount > 0) [subtitle appendFormat:@" · %ld 张界面图", (long)uiCount];
+        if (hasMask) [subtitle appendString:@" · 含遮罩"];
         UIImage *preview = _previewCache[name];
         if (!preview) {
             preview = LKTPreviewImageForTheme(name);
@@ -493,6 +558,11 @@ static UIImage *LKTPreviewImageForTheme(NSString *name) {
         }
         BOOL selected = (_themeName && [name isEqualToString:_themeName]);
         [cell configureTitle:display subtitle:subtitle preview:preview selected:selected];
+        __weak typeof(self) weakSelf = self;
+        cell.onStart = ^{
+            if (!weakSelf) return;
+            [weakSelf applyTheme:name];
+        };
         return cell;
     }
     LKTActionCell *cell = (LKTActionCell *)[self reusableCellOfClass:[LKTActionCell class] identifier:@"action"];

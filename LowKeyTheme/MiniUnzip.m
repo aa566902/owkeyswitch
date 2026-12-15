@@ -92,8 +92,8 @@ static BOOL ZFindThemeRootInDir(NSString *dir, NSInteger depth, NSString **outRo
             return YES;
         }
     }
-    // 2) 本目录就是 SnowBoard 风格主题目录（含 Icons/IconBundles/UI 图片）
-    for (NSString *subName in @[@"IconBundles", @"Icons", @"UI"]) {
+    // 2) 本目录就是 SnowBoard 风格主题目录（含 Icons/IconBundles/UI/Bundles/Mask 等）
+    for (NSString *subName in @[@"IconBundles", @"Icons", @"UI", @"UIImages", @"Bundles", @"Mask", @"Masks", @"IconMask"]) {
         BOOL isDir = NO;
         NSString *cand = [dir stringByAppendingPathComponent:subName];
         if ([fm fileExistsAtPath:cand isDirectory:&isDir] && isDir) {
@@ -104,6 +104,15 @@ static BOOL ZFindThemeRootInDir(NSString *dir, NSInteger depth, NSString **outRo
                     *outRoot = dir;
                     *outHasPlist = NO;
                     return YES;
+                }
+                // Bundles/<bundleid>/... 这类嵌套目录也要认
+                if ([subName isEqualToString:@"Bundles"] || [subName isEqualToString:@"UIImages"]) {
+                    BOOL subDir = NO;
+                    if ([fm fileExistsAtPath:[cand stringByAppendingPathComponent:ifile] isDirectory:&subDir] && subDir) {
+                        *outRoot = dir;
+                        *outHasPlist = NO;
+                        return YES;
+                    }
                 }
             }
         }
@@ -337,7 +346,7 @@ BOOL LKTUnzipDataNamed(NSData *data, NSString *destDir, NSString *themeName, NSE
         }
         if (error) {
             *error = ZErrorMsg([NSString stringWithFormat:
-                @"ZIP 中未找到 theme.plist，也没有 Icons/IconBundles/UI 图标目录。包内顶层内容：%@",
+                @"ZIP 中未找到 theme.plist，也没有 Icons/IconBundles/UI/UIImages/Bundles/Mask 等主题目录。包内顶层内容：%@",
                 shown.count ? [shown componentsJoinedByString:@", "] : @"（空）"]);
         }
         { ZCleanTmp(tmp); return NO; }

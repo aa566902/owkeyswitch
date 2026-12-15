@@ -1,6 +1,7 @@
 #import <UIKit/UIKit.h>
 
 typedef void (^LKTToggleHandler)(BOOL on);
+typedef void (^LKTStartHandler)(void);
 
 @interface LKTSwitchCell : UITableViewCell
 @property (nonatomic, strong, readonly) UISwitch *toggle;
@@ -10,6 +11,7 @@ typedef void (^LKTToggleHandler)(BOOL on);
 @end
 
 @interface LKTThemeCell : UITableViewCell
+@property (nonatomic, copy) LKTStartHandler onStart;
 - (void)configureTitle:(NSString *)title
               subtitle:(NSString *)subtitle
                preview:(UIImage *)preview

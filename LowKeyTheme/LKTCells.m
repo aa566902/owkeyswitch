@@ -73,7 +73,7 @@
     UILabel     *_titleLabel;
     UILabel     *_subtitleLabel;
     UIImageView *_previewView;
-    UIImageView *_checkView;
+    UIButton    *_startButton;
 }
 
 - (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)reuseIdentifier {
@@ -101,12 +101,20 @@
     _subtitleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
     [self.contentView addSubview:_subtitleLabel];
 
-    _checkView = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"checkmark.circle.fill"]];
-    _checkView.tintColor = [UIColor systemBlueColor];
-    _checkView.contentMode = UIViewContentModeScaleAspectFit;
-    _checkView.hidden = YES;
-    [self.contentView addSubview:_checkView];
+    _startButton = [UIButton buttonWithType:UIButtonTypeCustom];
+    _startButton.titleLabel.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightMedium];
+    [_startButton setTitle:@"启动主题" forState:UIControlStateNormal];
+    [_startButton setTitleColor:[UIColor systemBlueColor] forState:UIControlStateNormal];
+    _startButton.backgroundColor = [[UIColor systemBlueColor] colorWithAlphaComponent:0.12];
+    _startButton.layer.cornerRadius = 16.0;
+    _startButton.clipsToBounds = YES;
+    [_startButton addTarget:self action:@selector(handleStart) forControlEvents:UIControlEventTouchUpInside];
+    [self.contentView addSubview:_startButton];
     return self;
+}
+
+- (void)handleStart {
+    if (self.onStart) self.onStart();
 }
 
 - (void)configureTitle:(NSString *)title
@@ -117,7 +125,7 @@
     _subtitleLabel.text = subtitle;
     _previewView.image = preview;
     _previewView.hidden = (preview == nil);
-    _checkView.hidden = !selected;
+    // 不再用打勾标记当前主题，只通过字重区分；应用入口统一为右侧“启动主题”按钮
     _titleLabel.font = selected ? [UIFont systemFontOfSize:17.0 weight:UIFontWeightSemibold]
                                 : [UIFont systemFontOfSize:17.0];
     [self setNeedsLayout];
@@ -133,11 +141,11 @@
     CGFloat previewW = 64.0, previewH = 64.0;
     _previewView.frame = CGRectMake(pad, (h - previewH) / 2.0, previewW, previewH);
 
-    CGFloat checkW = 22.0;
-    _checkView.frame = CGRectMake(right - checkW, (h - checkW) / 2.0, checkW, checkW);
+    CGFloat btnW = 86.0, btnH = 32.0;
+    _startButton.frame = CGRectMake(right - btnW, (h - btnH) / 2.0, btnW, btnH);
 
     CGFloat textX = _previewView.hidden ? pad : CGRectGetMaxX(_previewView.frame) + 12.0;
-    CGFloat textRight = CGRectGetMinX(_checkView.frame) - 8.0;
+    CGFloat textRight = CGRectGetMinX(_startButton.frame) - 8.0;
     CGFloat textW = MAX(40.0, textRight - textX);
 
     CGFloat titleH = 21.0, subH = 15.0;
@@ -150,6 +158,11 @@
         _titleLabel.frame = CGRectMake(textX, y, textW, titleH);
         _subtitleLabel.frame = CGRectMake(textX, y + titleH + 3.0, textW, subH);
     }
+}
+
+- (void)prepareForReuse {
+    [super prepareForReuse];
+    self.onStart = nil;
 }
 @end
 
