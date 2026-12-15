@@ -1,54 +1,419 @@
-#import "LKTPrefs.h"
+#import <Preferences/PSViewController.h>
+#import <UIKit/UIKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import <CoreFoundation/CoreFoundation.h>
+#import <notify.h>
 #import <spawn.h>
+#include <stdlib.h>
 
-@implementation LKTRootController
+#import "LKTPrefs.h"
+#import "LKTCells.h"
 
-- (NSArray *)specifiers {
-    if (!self.lktSpecifiers) {
-        self.lktSpecifiers = [self loadSpecifiersFromPlistName:@"Root" target:self];
-    }
-    return self.lktSpecifiers;
+extern char **environ;
+
+typedef NS_ENUM(NSInteger, LKTSection) {
+    LKTSectionMaster = 0,
+    LKTSectionThemes,
+    LKTSectionActions,
+    LKTSectionCount
+};
+
+#pragma mark - 主题目录与偏好
+
+static NSFileManager *LKTFileManager(void) {
+    return [NSFileManager defaultManager];
 }
 
-// 统一读写偏好域 com.yg.lowkeytheme（跨进程与注入端共享，
-// rootless 下落在 /var/jb/var/mobile/Library/Preferences/）
-- (id)readPreferenceValue:(PSSpecifier *)specifier {
-    NSString *key = [specifier propertyForKey:@"key"];
-    if (!key) return nil;
+static NSArray<NSString *> *LKTThemeDirectoryList(void) {
+    NSMutableArray *dirs = [NSMutableArray array];
+    for (NSString *dir in @[LKT_THEMES_DIR_JB, LKT_THEMES_DIR_LEGACY]) {
+        BOOL isDir = NO;
+        if ([LKTFileManager() fileExistsAtPath:dir isDirectory:&isDir] && isDir) {
+            [dirs addObject:dir];
+        }
+    }
+    return dirs;
+}
+
+static NSArray<NSString *> *LKTThemeNames(void) {
+    NSMutableSet *seen = [NSMutableSet set];
+    for (NSString *dir in LKTThemeDirectoryList()) {
+        NSArray *items = [LKTFileManager() contentsOfDirectoryAtPath:dir error:NULL];
+        for (NSString *name in items) {
+            NSString *plist = [[dir stringByAppendingPathComponent:name]
+                               stringByAppendingPathComponent:@"theme.plist"];
+            if ([LKTFileManager() fileExistsAtPath:plist]) [seen addObject:name];
+        }
+    }
+    return [[seen allObjects] sortedArrayUsingSelector:@selector(compare:)];
+}
+
+static NSString *LKTThemeDirectoryForName(NSString *name) {
+    if (![name isKindOfClass:[NSString class]] || name.length == 0) return nil;
+    for (NSString *dir in LKTThemeDirectoryList()) {
+        NSString *root = [dir stringByAppendingPathComponent:name];
+        NSString *plist = [root stringByAppendingPathComponent:@"theme.plist"];
+        if ([LKTFileManager() fileExistsAtPath:plist]) return root;
+    }
+    return nil;
+}
+
+static NSDictionary *LKTThemePlistForName(NSString *name) {
+    NSString *root = LKTThemeDirectoryForName(name);
+    if (!root) return nil;
+    NSDictionary *plist = [NSDictionary dictionaryWithContentsOfFile:
+                           [root stringByAppendingPathComponent:@"theme.plist"]];
+    return [plist isKindOfClass:[NSDictionary class]] ? plist : nil;
+}
+
+static NSString *LKTImportBaseDirectory(void) {
+    NSFileManager *fm = LKTFileManager();
+    for (NSString *dir in @[LKT_THEMES_DIR_JB, LKT_THEMES_DIR_LEGACY]) {
+        [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:NULL];
+        if ([fm isWritableFileAtPath:dir]) return dir;
+    }
+    return LKT_THEMES_DIR_LEGACY;
+}
+
+static BOOL LKTReadPrefBool(NSString *key) {
     CFTypeRef v = CFPreferencesCopyAppValue((__bridge CFStringRef)key,
                                             (__bridge CFStringRef)LKT_PREFS_ID);
-    if (v) return (__bridge_transfer id)v;
-    return [specifier propertyForKey:@"default"];
+    if (!v) return NO;
+    BOOL b = NO;
+    if (CFGetTypeID(v) == CFBooleanGetTypeID()) {
+        b = CFBooleanGetValue((CFBooleanRef)v);
+    } else if (CFGetTypeID(v) == CFNumberGetTypeID()) {
+        b = [(__bridge NSNumber *)v boolValue];
+    }
+    CFRelease(v);
+    return b;
 }
 
-- (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)specifier {
-    NSString *key = [specifier propertyForKey:@"key"];
-    if (!key) return;
+static NSString *LKTReadPrefString(NSString *key) {
+    CFTypeRef v = CFPreferencesCopyAppValue((__bridge CFStringRef)key,
+                                            (__bridge CFStringRef)LKT_PREFS_ID);
+    if (!v) return nil;
+    NSString *s = nil;
+    if (CFGetTypeID(v) == CFStringGetTypeID()) {
+        s = [(__bridge NSString *)v copy];
+    }
+    CFRelease(v);
+    return s;
+}
+
+static void LKTWritePref(NSString *key, id value) {
     CFPreferencesSetAppValue((__bridge CFStringRef)key,
                              (__bridge CFPropertyListRef)value,
                              (__bridge CFStringRef)LKT_PREFS_ID);
     CFPreferencesAppSynchronize((__bridge CFStringRef)LKT_PREFS_ID);
-    // 通知注入端（SpringBoard / Preferences 进程）立即重载主题
+}
+
+static void LKTPublishState(BOOL enabled, NSString *themeName) {
+    NSArray<NSString *> *names = LKTThemeNames();
+    NSInteger idx = themeName ? (NSInteger)[names indexOfObject:themeName] : NSNotFound;
+    uint64_t low = (idx != NSNotFound && idx < 254) ? (uint64_t)(idx + 1) : 0;
+    uint64_t state = ((uint64_t)(enabled ? 1 : 2) << 8) | low;
+
+    // notifyd 状态不受 App 沙盒限制，第三方 App 的注入进程也能读到。
+    int token = -1;
+    if (notify_register_check(LKT_STATE_NAME, &token) == NOTIFY_STATUS_OK) {
+        notify_set_state(token, state);
+        notify_cancel(token);
+    }
+    notify_post(LKT_RELOAD_NOTE.UTF8String);
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
                                          (__bridge CFStringRef)LKT_RELOAD_NOTE,
                                          NULL, NULL, true);
-    self.lktSpecifiers = nil;
-    [self reloadSpecifiers];
 }
 
-// ================= 应用更改：重启 SpringBoard（借鉴 SnowBoard applyChanges） =================
-- (void)respring:(PSSpecifier *)specifier {
-    pid_t pid = 0;
-    const char *argv[] = {"/var/jb/usr/bin/killall", "-9", "SpringBoard", NULL};
-    posix_spawn(&pid, argv[0], NULL, NULL, (char *const *)argv, NULL);
+#pragma mark - 颜色与预览图
+
+static UIColor *LKTColorFromHex(NSString *hex) {
+    if (![hex isKindOfClass:[NSString class]] || hex.length < 7) return nil;
+    if ([hex hasPrefix:@"#"]) hex = [hex substringFromIndex:1];
+    if (hex.length != 6) return nil;
+    unsigned int v = 0;
+    NSScanner *scanner = [NSScanner scannerWithString:hex];
+    if (![scanner scanHexInt:&v]) return nil;
+    return [UIColor colorWithRed:((v >> 16) & 0xFF) / 255.0
+                           green:((v >> 8) & 0xFF) / 255.0
+                            blue:(v & 0xFF) / 255.0
+                           alpha:1.0];
 }
 
-// ================= ZIP 导入自定义主题 =================
-- (void)importThemeZip:(PSSpecifier *)specifier {
+static NSInteger LKTCountImagesInDirectory(NSString *dir) {
+    NSInteger n = 0;
+    for (NSString *f in [LKTFileManager() contentsOfDirectoryAtPath:dir error:NULL]) {
+        if ([f.pathExtension.lowercaseString isEqualToString:@"png"] ||
+            [f.pathExtension.lowercaseString isEqualToString:@"jpg"]) n++;
+    }
+    return n;
+}
+
+static NSString *LKTTemplateIconPath(NSString *root) {
+    for (NSString *sub in @[@"Icons", @"IconBundles"]) {
+        NSString *dir = [root stringByAppendingPathComponent:sub];
+        NSArray *items = [[LKTFileManager() contentsOfDirectoryAtPath:dir error:NULL]
+                          sortedArrayUsingSelector:@selector(compare:)];
+        for (NSString *f in items) {
+            NSString *ext = f.pathExtension.lowercaseString;
+            if ([ext isEqualToString:@"png"] || [ext isEqualToString:@"jpg"]) {
+                return [dir stringByAppendingPathComponent:f];
+            }
+        }
+    }
+    return nil;
+}
+
+// 主题预览：优先用主题自带 preview.png，否则用配色 + 图标自动生成缩略图
+static UIImage *LKTPreviewImageForTheme(NSString *name) {
+    NSString *root = LKTThemeDirectoryForName(name);
+    if (!root) return nil;
+
+    for (NSString *file in @[@"preview@3x.png", @"preview@2x.png", @"preview.png",
+                             @"Preview@3x.png", @"Preview@2x.png", @"Preview.png",
+                             @"preview.jpg", @"thumbnail.png"]) {
+        NSString *p = [root stringByAppendingPathComponent:file];
+        if ([LKTFileManager() fileExistsAtPath:p]) {
+            UIImage *img = [UIImage imageWithContentsOfFile:p];
+            if (img) return img;
+        }
+    }
+
+    NSDictionary *plist = LKTThemePlistForName(name) ?: @{};
+    NSDictionary *colors = [plist[@"Colors"] isKindOfClass:[NSDictionary class]] ? plist[@"Colors"] : @{};
+    UIColor *bg = LKTColorFromHex(colors[@"SystemBackground"]) ?: [UIColor colorWithWhite:0.94 alpha:1];
+    UIColor *card = LKTColorFromHex(colors[@"SecondarySystemBackground"]) ?: [UIColor colorWithWhite:1 alpha:1];
+    UIColor *label = LKTColorFromHex(colors[@"Label"]) ?: [UIColor colorWithWhite:0.1 alpha:1];
+    UIColor *accent = LKTColorFromHex(colors[@"Accent"]) ?: [UIColor systemBlueColor];
+    UIImage *icon = nil;
+    NSString *iconPath = LKTTemplateIconPath(root);
+    if (iconPath) icon = [UIImage imageWithContentsOfFile:iconPath];
+
+    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
+    fmt.opaque = YES;
+    UIGraphicsImageRenderer *renderer =
+        [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(128, 128) format:fmt];
+    return [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        [bg setFill];
+        UIRectFill(CGRectMake(0, 0, 128, 128));
+
+        UIBezierPath *cardPath = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(12, 12, 104, 104)
+                                                               cornerRadius:24];
+        [card setFill];
+        [cardPath fill];
+
+        CGRect iconRect = CGRectMake(34, 24, 60, 60);
+        if (icon) {
+            UIBezierPath *clip = [UIBezierPath bezierPathWithRoundedRect:iconRect cornerRadius:14];
+            [clip addClip];
+            [icon drawInRect:iconRect];
+        } else {
+            UIBezierPath *iconPath = [UIBezierPath bezierPathWithRoundedRect:iconRect cornerRadius:14];
+            [accent setFill];
+            [iconPath fill];
+            // 中间画一个浅色小圆，避免纯色块太空
+            [[UIColor colorWithWhite:1.0 alpha:0.55] setFill];
+            [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(54, 44, 20, 20)] fill];
+        }
+
+        [label setFill];
+        [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(34, 94, 44, 6) cornerRadius:3] fill];
+        [[label colorWithAlphaComponent:0.45] setFill];
+        [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(34, 105, 28, 5) cornerRadius:2.5] fill];
+        [accent setFill];
+        [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(84, 94, 14, 6) cornerRadius:3] fill];
+    }];
+}
+
+#pragma mark - 控制器
+
+@interface LKTRootController : PSViewController <UITableViewDataSource, UITableViewDelegate, UIDocumentPickerDelegate>
+@end
+
+@implementation LKTRootController {
+    UITableView *_table;
+    BOOL         _enabled;
+    NSString    *_themeName;
+    NSArray<NSString *> *_themes;
+    NSMutableDictionary<NSString *, UIImage *> *_previewCache;
+}
+
+- (void)loadView {
+    UITableView *table = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStyleInsetGrouped];
+    table.dataSource = self;
+    table.delegate = self;
+    table.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    table.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
+    table.sectionHeaderTopPadding = 22.0;
+    self.view = table;
+    _table = table;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"低调系统主题";
+    self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
+    _previewCache = [NSMutableDictionary dictionary];
+    [self loadState];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self loadState];
+    [_table reloadData];
+}
+
+- (void)loadState {
+    _enabled = LKTReadPrefBool(@"Enabled");
+    _themeName = LKTReadPrefString(@"LKTTheme");
+    _themes = LKTThemeNames();
+    if (_themeName && ![_themes containsObject:_themeName]) {
+        _themeName = nil;
+    }
+}
+
+- (NSInteger)themeCount {
+    return (NSInteger)_themes.count;
+}
+
+#pragma mark 数据源
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
+    return LKTSectionCount;
+}
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    if (section == LKTSectionMaster) return 1;
+    if (section == LKTSectionThemes) return MAX((NSInteger)_themes.count, 1);
+    if (section == LKTSectionActions) return 2;
+    return 0;
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    switch (section) {
+        case LKTSectionMaster: return @"主题开关";
+        case LKTSectionThemes: return @"主题预览（点一下立即生效）";
+        case LKTSectionActions: return @"操作";
+        default: return nil;
+    }
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    switch (section) {
+        case LKTSectionMaster:
+            return @"从 ZIP 导入主题会自动开启并选中该主题；关闭开关则恢复系统原生外观。";
+        case LKTSectionThemes:
+            if (_themes.count == 0) return @"还没有导入主题。点下方“从 ZIP 导入主题”即可添加并立即生效。";
+            return @"点击任意主题立即应用，无需注销；桌面图标若因缓存未刷新，可点下方“重启桌面”。";
+        case LKTSectionActions:
+            return @"主题 ZIP 需包含 theme.plist（DisplayName、Colors），可选 Icons/、IconBundles/、UI/ 和 preview.png。";
+        default: return nil;
+    }
+}
+
+- (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (indexPath.section == LKTSectionMaster) return 60.0;
+    if (indexPath.section == LKTSectionThemes) return _themes.count ? 86.0 : 74.0;
+    return 48.0;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (indexPath.section == LKTSectionMaster) {
+        LKTSwitchCell *cell = (LKTSwitchCell *)[self reusableCellOfClass:[LKTSwitchCell class] identifier:@"master"];
+        [cell configureTitle:@"启用主题" subtitle:_themeName ? [NSString stringWithFormat:@"当前：%@", _themeName] : @"尚未选择主题"];
+        [cell setOn:_enabled animated:NO];
+        __weak typeof(self) weakSelf = self;
+        cell.onToggle = ^(BOOL on) { [weakSelf handleEnabledChanged:on]; };
+        return cell;
+    }
+    if (indexPath.section == LKTSectionThemes) {
+        LKTThemeCell *cell = (LKTThemeCell *)[self reusableCellOfClass:[LKTThemeCell class] identifier:@"theme"];
+        if (_themes.count == 0) {
+            [cell configureTitle:@"暂无主题" subtitle:@"请先导入主题 ZIP" preview:nil selected:NO];
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
+            return cell;
+        }
+        cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+        NSString *name = _themes[(NSUInteger)indexPath.row];
+        NSDictionary *plist = LKTThemePlistForName(name) ?: @{};
+        NSString *display = [plist[@"DisplayName"] isKindOfClass:[NSString class]] ? plist[@"DisplayName"] : name;
+        NSString *root = LKTThemeDirectoryForName(name);
+        NSInteger iconCount = 0;
+        if (root) {
+            iconCount = LKTCountImagesInDirectory([root stringByAppendingPathComponent:@"Icons"])
+                      + LKTCountImagesInDirectory([root stringByAppendingPathComponent:@"IconBundles"]);
+        }
+        NSDictionary *colors = [plist[@"Colors"] isKindOfClass:[NSDictionary class]] ? plist[@"Colors"] : @{};
+        NSString *subtitle = [NSString stringWithFormat:@"%@ · %ld 个图标 · %ld 项配色",
+                              name, (long)iconCount, (long)colors.count];
+        UIImage *preview = _previewCache[name];
+        if (!preview) {
+            preview = LKTPreviewImageForTheme(name);
+            if (preview) _previewCache[name] = preview;
+        }
+        BOOL selected = (_themeName && [name isEqualToString:_themeName]);
+        [cell configureTitle:display subtitle:subtitle preview:preview selected:selected];
+        return cell;
+    }
+    LKTActionCell *cell = (LKTActionCell *)[self reusableCellOfClass:[LKTActionCell class] identifier:@"action"];
+    if (indexPath.row == 0) {
+        [cell configureTitle:@"从 ZIP 导入主题" accent:[UIColor systemBlueColor]];
+    } else {
+        [cell configureTitle:@"重启桌面（刷新图标缓存）" accent:[UIColor systemRedColor]];
+    }
+    return cell;
+}
+
+- (UITableViewCell *)reusableCellOfClass:(Class)cls identifier:(NSString *)identifier {
+    UITableViewCell *cell = [_table dequeueReusableCellWithIdentifier:identifier];
+    if (!cell) cell = [[cls alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:identifier];
+    return cell;
+}
+
+#pragma mark 交互
+
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if (indexPath.section == LKTSectionThemes) {
+        if (_themes.count == 0) return;
+        [self applyTheme:_themes[(NSUInteger)indexPath.row]];
+    } else if (indexPath.section == LKTSectionActions) {
+        if (indexPath.row == 0) [self presentImportPicker];
+        else [self respring];
+    }
+}
+
+- (void)handleEnabledChanged:(BOOL)on {
+    _enabled = on;
+    if (on && !_themeName && _themes.count > 0) {
+        _themeName = _themes.firstObject;
+        LKTWritePref(@"LKTTheme", _themeName);
+    }
+    LKTWritePref(@"Enabled", @(on));
+    LKTPublishState(_enabled, _themeName);
+    [self loadState];
+    [_table reloadData];
+}
+
+- (void)applyTheme:(NSString *)name {
+    if (!name) return;
+    _themeName = name;
+    _enabled = YES;
+    LKTWritePref(@"LKTTheme", name);
+    LKTWritePref(@"Enabled", @(YES));
+    LKTPublishState(_enabled, _themeName);
+    [self loadState];
+    [_table reloadData];
+}
+
+#pragma mark 导入主题
+
+- (void)presentImportPicker {
     UTType *zipType = [UTType typeWithFilenameExtension:@"zip"];
+    NSArray<UTType *> *types = zipType ? @[ zipType ] : @[];
     UIDocumentPickerViewController *picker =
-        [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[ zipType ]];
+        [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:types];
     picker.delegate = self;
     picker.allowsMultipleSelection = NO;
     [self presentViewController:picker animated:YES completion:nil];
@@ -63,44 +428,83 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     NSData *data = [NSData dataWithContentsOfURL:url];
     NSString *name = [[[url lastPathComponent] stringByDeletingPathExtension]
                       stringByReplacingOccurrencesOfString:@" " withString:@"_"];
-    // 只保留安全字符
-    NSCharacterSet *allowed = [NSCharacterSet alphanumericCharacterSet];
     NSMutableString *safe = [NSMutableString string];
     for (NSUInteger i = 0; i < name.length; i++) {
         unichar ch = [name characterAtIndex:i];
-        if ([allowed characterIsMember:ch] || ch == '-' || ch == '_' || ch == '.') {
+        if ([[NSCharacterSet alphanumericCharacterSet] characterIsMember:ch] ||
+            ch == '-' || ch == '_' || ch == '.') {
             [safe appendFormat:@"%C", ch];
         }
     }
     if (safe.length == 0) safe = [@"ImportedTheme" mutableCopy];
 
     NSError *err = nil;
-    NSString *dest = [LKT_THEMES_DIR stringByAppendingPathComponent:safe];
-    BOOL ok = LKTUnzipData(data, dest, &err);
+    NSString *base = LKTImportBaseDirectory();
+    NSString *dest = [base stringByAppendingPathComponent:safe];
+    BOOL ok = data ? LKTUnzipData(data, dest, &err) : NO;
 
     if (scoped) [url stopAccessingSecurityScopedResource];
 
     if (ok) {
-        CFPreferencesSetAppValue(CFSTR("LKTTheme"), (__bridge CFPropertyListRef)safe,
-                                 (__bridge CFStringRef)LKT_PREFS_ID);
-        CFPreferencesAppSynchronize((__bridge CFStringRef)LKT_PREFS_ID);
-        CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
-                                             (__bridge CFStringRef)LKT_RELOAD_NOTE,
-                                             NULL, NULL, true);
+        // 导入即生效：自动选中 + 自动开启总开关
+        _themeName = safe;
+        _enabled = YES;
+        LKTWritePref(@"LKTTheme", safe);
+        LKTWritePref(@"Enabled", @(YES));
+        [_previewCache removeAllObjects];
+        LKTPublishState(_enabled, _themeName);
+        [self loadState];
+        [_table reloadData];
+
+        NSDictionary *plist = LKTThemePlistForName(safe) ?: @{};
+        NSString *display = [plist[@"DisplayName"] isKindOfClass:[NSString class]] ? plist[@"DisplayName"] : safe;
+        NSString *message = [NSString stringWithFormat:@"主题「%@」已导入并立即生效。", display];
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"导入成功"
+                                                                       message:message
+                                                                preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+        [self presentViewController:alert animated:YES completion:nil];
+    } else {
+        NSString *message = err.localizedDescription ?: @"ZIP 无法解析，请确认包含 theme.plist";
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"导入失败"
+                                                                       message:message
+                                                                preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+        [self presentViewController:alert animated:YES completion:nil];
     }
+}
 
-    NSString *title = ok ? @"导入成功" : @"导入失败";
-    NSString *message = ok
-        ? [NSString stringWithFormat:@"主题「%@」已导入并启用。", safe]
-        : [NSString stringWithFormat:@"%@", err.localizedDescription ?: @"ZIP 无法解析"];
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
-                                                                   message:message
-                                                            preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
-    [self presentViewController:alert animated:YES completion:nil];
+#pragma mark 兼容与重启桌面
 
-    self.lktSpecifiers = nil;
+- (void)reloadSpecifiers {
+    [self loadState];
+    [_table reloadData];
+}
+
+- (void)reloadSpecifier:(id)specifier {
     [self reloadSpecifiers];
+}
+
+- (void)respring {
+    NSArray<NSArray *> *attempts = @[
+        @[@"/var/jb/usr/bin/sbreload", @[@"sbreload"]],
+        @[@"/usr/bin/sbreload",        @[@"sbreload"]],
+        @[@"/var/jb/usr/bin/killall",  @[@"killall", @"-9", @"SpringBoard"]],
+        @[@"/usr/bin/killall",         @[@"killall", @"-9", @"SpringBoard"]]
+    ];
+    for (NSArray *attempt in attempts) {
+        NSString *path = (NSString *)attempt[0];
+        NSArray *args = (NSArray *)attempt[1];
+        if (![LKTFileManager() fileExistsAtPath:path]) continue;
+        char **argv = calloc(args.count + 1, sizeof(char *));
+        if (!argv) return;
+        for (NSUInteger i = 0; i < args.count; i++) argv[i] = (char *)[args[i] UTF8String];
+        argv[args.count] = NULL;
+        pid_t pid = 0;
+        int rc = posix_spawn(&pid, [path UTF8String], NULL, NULL, argv, environ);
+        free(argv);
+        if (rc == 0) return;
+    }
 }
 
 @end

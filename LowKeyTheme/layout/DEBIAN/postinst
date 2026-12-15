@@ -1,0 +1,8 @@
+#!/bin/sh
+# 创建全局可读写的主题目录（rootless），供设置面板导入、注入进程读取
+mkdir -p /var/jb/Library/LowKeyTheme/Themes
+chmod 0755 /var/jb/Library/LowKeyTheme
+chmod 0777 /var/jb/Library/LowKeyTheme/Themes
+chown -R mobile:mobile /var/jb/Library/LowKeyTheme 2>/dev/null || true
+killall -9 Preferences 2>/dev/null || true
+exit 0

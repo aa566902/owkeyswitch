@@ -43,13 +43,13 @@ LowKeyTheme_LIBRARIES :=
 
 # ================= 偏好面板：设置版面 + ZIP 导入 =================
 BUNDLE_NAME := LowKeyThemePrefs
-LowKeyThemePrefs_FILES := LKTRootController.m LKTThemeListController.m MiniUnzip.m
+LowKeyThemePrefs_FILES := LKTRootController.m LKTCells.m MiniUnzip.m
 LowKeyThemePrefs_INSTALL_PATH := /Library/PreferenceBundles
-LowKeyThemePrefs_FRAMEWORKS := UIKit UniformTypeIdentifiers
+LowKeyThemePrefs_FRAMEWORKS := UIKit UniformTypeIdentifiers QuartzCore
 # Preferences 私有框架不在公开 SDK 中，接口已在 LKTPrefs.h 手写声明，
 # 运行时由 Preferences 进程提供实现（-undefined dynamic_lookup），无需链接。
 LowKeyThemePrefs_LIBRARIES := z
-LowKeyThemePrefs_CFLAGS := -fobjc-arc
+LowKeyThemePrefs_CFLAGS := -fobjc-arc -I./PSHeaders
 # PSListController/PSSpecifier 是 Preferences 进程运行时的类：
 # 允许动态解析，避免某些 SDK 缺私有框架 tbd 时链接失败
 LowKeyThemePrefs_LDFLAGS += -Wl,-undefined,dynamic_lookup

@@ -1,8 +1,12 @@
 #import <UIKit/UIKit.h>
 #import <CoreFoundation/CoreFoundation.h>
+#include <notify.h>
 
 #define LKT_PREFS_ID   CFSTR("com.yg.lowkeytheme")
-#define LKT_THEMES_DIR @"/var/mobile/Library/Application Support/LowKeyTheme/Themes"
+#define LKT_STATE_NAME        "com.yg.lowkeytheme.state"
+#define LKT_RELOAD_NOTE_NAME  "com.yg.lowkeytheme.reload"
+#define LKT_THEMES_DIR_JB     @"/var/jb/Library/LowKeyTheme/Themes"
+#define LKT_THEMES_DIR_LEGACY @"/var/mobile/Library/Application Support/LowKeyTheme/Themes"
 
 static BOOL          gEnabled    = NO;
 static NSString     *gThemeRoot  = nil;
@@ -60,17 +64,94 @@ static BOOL LKTIsSafeName(NSString *name) {
     return YES;
 }
 
+static NSArray<NSString *> *LKTThemeDirectoryList(void) {
+    NSMutableArray *dirs = [NSMutableArray array];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    for (NSString *dir in @[LKT_THEMES_DIR_JB, LKT_THEMES_DIR_LEGACY]) {
+        BOOL isDir = NO;
+        if ([fm fileExistsAtPath:dir isDirectory:&isDir] && isDir) [dirs addObject:dir];
+    }
+    return dirs;
+}
+
+static NSString *LKTThemeRootForName(NSString *name) {
+    if (!LKTIsSafeName(name)) return nil;
+    NSFileManager *fm = [NSFileManager defaultManager];
+    for (NSString *dir in LKTThemeDirectoryList()) {
+        NSString *root = [dir stringByAppendingPathComponent:name];
+        if ([fm fileExistsAtPath:[root stringByAppendingPathComponent:@"theme.plist"]]) return root;
+    }
+    return nil;
+}
+
+static NSArray<NSString *> *LKTThemeNamesSorted(void) {
+    NSMutableSet *seen = [NSMutableSet set];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    for (NSString *dir in LKTThemeDirectoryList()) {
+        for (NSString *name in [fm contentsOfDirectoryAtPath:dir error:NULL]) {
+            if ([fm fileExistsAtPath:[[dir stringByAppendingPathComponent:name]
+                                      stringByAppendingPathComponent:@"theme.plist"]]) {
+                [seen addObject:name];
+            }
+        }
+    }
+    return [[seen allObjects] sortedArrayUsingSelector:@selector(compare:)];
+}
+
 static void LKTLoadConfig(void) {
-    // 总开关：读不到就是关闭（默认关闭状态）
-    gEnabled = LKTReadBool(CFSTR("Enabled"));
+    gEnabled = NO;
+    gThemeRoot = nil;
+    gColors = nil;
+
+    NSDictionary *plist = nil;
+    NSString *root = nil;
+
+    // 通道一：偏好域（系统 App / SpringBoard 可读）
+    BOOL enabled = LKTReadBool(CFSTR("Enabled"));
     NSString *theme = LKTReadString(CFSTR("LKTTheme"));
-    if (!LKTIsSafeName(theme)) theme = nil;   // 无内置主题：未选择/主题缺失时不生效
-    NSString *root = theme ? [LKT_THEMES_DIR stringByAppendingPathComponent:theme] : nil;
-    NSDictionary *plist = root ? [NSDictionary dictionaryWithContentsOfFile:[root stringByAppendingPathComponent:@"theme.plist"]] : nil;
-    NSDictionary *colors = plist[@"Colors"];
+    if (enabled && theme) {
+        root = LKTThemeRootForName(theme);
+        if (root) {
+            plist = [NSDictionary dictionaryWithContentsOfFile:
+                     [root stringByAppendingPathComponent:@"theme.plist"]];
+        }
+    }
+
+    // 通道二：notifyd 状态（第三方沙盒 App 读不到偏好域时兜底）
+    if (!root || ![plist isKindOfClass:[NSDictionary class]]) {
+        uint64_t state = 0;
+        int token = -1;
+        if (notify_register_check(LKT_STATE_NAME, &token) == NOTIFY_STATUS_OK) {
+            notify_get_state(token, &state);
+            notify_cancel(token);
+        }
+        if (state != 0) {
+            uint64_t flag = (state >> 8) & 0xffu;
+            uint64_t index = state & 0xffu;
+            if (flag == 1 && index >= 1 && index <= 254) {
+                NSArray<NSString *> *names = LKTThemeNamesSorted();
+                if ((index - 1) < names.count) {
+                    NSString *n = names[index - 1];
+                    root = LKTThemeRootForName(n);
+                    if (root) {
+                        plist = [NSDictionary dictionaryWithContentsOfFile:
+                                 [root stringByAppendingPathComponent:@"theme.plist"]];
+                        enabled = YES;
+                    }
+                }
+            } else if (flag == 2) {
+                enabled = NO;
+                root = nil;
+                plist = nil;
+            }
+        }
+    }
+
+    NSDictionary *colors = [plist isKindOfClass:[NSDictionary class]] ? plist[@"Colors"] : nil;
     gColors = [colors isKindOfClass:[NSDictionary class]] ? colors : nil;
+    gEnabled = (enabled && root && [plist isKindOfClass:[NSDictionary class]]);
     // 只要存在合法的 theme.plist 就启用主题（纯图标主题可以没有 Colors）
-    gThemeRoot = (gEnabled && root && [plist isKindOfClass:[NSDictionary class]]) ? root : nil;
+    gThemeRoot = gEnabled ? root : nil;
     [gColorCache removeAllObjects];
     [gImageCache removeAllObjects];
 }
@@ -243,7 +324,7 @@ static void LKTReloadNotification(CFNotificationCenterRef center, void *observer
         LKTLoadConfig();
         CFNotificationCenterRef nc = CFNotificationCenterGetDarwinNotifyCenter();
         CFNotificationCenterAddObserver(nc, NULL, LKTReloadNotification,
-                                        CFSTR("com.yg.lowkeytheme.reload"), NULL,
+                                        CFSTR(LKT_RELOAD_NOTE_NAME), NULL,
                                         CFNotificationSuspensionBehaviorDeliverImmediately);
         // UIKit 全域注入，仅在主题开启时输出日志，避免刷屏
         if (gEnabled) {
