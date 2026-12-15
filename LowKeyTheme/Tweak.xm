@@ -17,7 +17,7 @@
 #define LKT_THEMES_DIR_LEGACY @"/var/mobile/Library/Application Support/LowKeyTheme/Themes"
 #define LKT_DIAG_DIR          @"/var/jb/Library/LowKeyTheme/diag"
 
-#define LKT_VERSION           "1.7.16"
+#define LKT_VERSION           "1.7.17"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -58,6 +58,7 @@ static NSMutableDictionary<NSString *, NSMutableArray<NSNumber *> *> *gStats = n
 static NSMutableArray<NSString *> *gUIMissNames = nil;
 static NSMutableArray<NSString *> *gUIReqNames = nil;  // 记录系统实际请求过的图片名（含命中/未命中）
 static NSMutableArray<NSString *> *gIconReqNames = nil; // 记录请求过的图标 bundleID（含命中/未命中）
+static NSMutableArray<NSString *> *gUIPathNames = nil;  // 记录文件路径形式的系统图片请求（完整路径 + 判定）
 static NSString     *gDiagCuiInfo = nil;
 static dispatch_source_t gDiagTimer = NULL;
 static BOOL          gCoreProc = NO;      // SpringBoard / Preferences / Spotlight（写诊断）
@@ -102,6 +103,22 @@ static void LKTNoteIconReq(NSString *bid, BOOL hit) {
             if ([e hasSuffix:suffix]) return;
         }
         [gIconReqNames addObject:[NSString stringWithFormat:@"%@%@", hit ? @"H" : @"M", suffix]];
+    }
+}
+
+// 记录文件路径形式（imageWithContentsOfFile:/initWithContentsOfFile:）的请求及判定
+static void LKTNoteUIPath(NSString *path, BOOL hit, NSString *bid) {
+    if (!gDiagEnabled || !gEnabled) return;
+    if (![path isKindOfClass:[NSString class]] || path.length == 0) return;
+    NSString *p = path;
+    if (p.length > 180) p = [p substringFromIndex:p.length - 180];
+    NSString *shortBid = (bid.length ? bid : @"-");
+    @synchronized(gStats) {
+        if (!gUIPathNames) gUIPathNames = [NSMutableArray array];
+        if (gUIPathNames.count >= 150) return;
+        NSString *entry = [NSString stringWithFormat:@"%@|%@|%@", hit ? @"H" : @"M", shortBid, p];
+        for (NSString *e in gUIPathNames) if ([e isEqualToString:entry]) return;
+        [gUIPathNames addObject:entry];
     }
 }
 
@@ -422,10 +439,18 @@ static void LKTWriteDiag(void) {
              [reqSnapshot componentsJoinedByString:@", "]];
         }
         NSArray<NSString *> *iconReqSnapshot = nil;
-        @synchronized(gStats) { iconReqSnapshot = [gIconReqNames copy]; }
+        NSArray<NSString *> *pathSnapshot = nil;
+        @synchronized(gStats) {
+            iconReqSnapshot = [gIconReqNames copy];
+            pathSnapshot = [gUIPathNames copy];
+        }
         if (iconReqSnapshot.count > 0) {
             [text appendFormat:@"iconreq(%lu)=%@\n", (unsigned long)iconReqSnapshot.count,
              [iconReqSnapshot componentsJoinedByString:@", "]];
+        }
+        if (pathSnapshot.count > 0) {
+            [text appendFormat:@"uipaths(%lu)=%@\n", (unsigned long)pathSnapshot.count,
+             [pathSnapshot componentsJoinedByString:@" || "]];
         }
         // 主题 UI 资源名样本（方便和 uireq 对照，确认命名差异）
         if (gUIGlobalIndex.count > 0) {
@@ -447,15 +472,25 @@ static void LKTWriteDiag(void) {
             }
             [text appendFormat:@"uibundles(%lu)=%@\n", (unsigned long)bids.count,
              [summ componentsJoinedByString:@", "]];
+            NSArray<NSString *> *focus = @[@"com.apple.preferences", @"com.apple.preferences-ui-framework",
+                                           @"com.apple.preferences-framework", @"preferences", @"preferencesui",
+                                           @"com.apple.coreglyphs", @"com.apple.springboard",
+                                           @"appearancemodule.bundle", @"com.apple.preferences.bundle",
+                                           @"com.apple.preferences-framework.bundle"];
             NSUInteger bn = MIN(bids.count, (NSUInteger)12);
-            for (NSUInteger bi = 0; bi < bn; bi++) {
-                NSString *b = bids[bi];
+            NSMutableArray<NSString *> *emit = [NSMutableArray array];
+            for (NSUInteger bi = 0; bi < bn; bi++) [emit addObject:bids[bi]];
+            for (NSString *f in focus) {
+                if (gUIBundleIndex[f] && ![emit containsObject:f]) [emit addObject:f];
+            }
+            for (NSString *b in emit) {
                 NSMutableArray<NSString *> *bks = [NSMutableArray array];
                 for (NSString *k in gUIBundleIndex[b]) {
                     if (![k hasPrefix:@"~"]) [bks addObject:k];
                 }
                 [bks sortUsingSelector:@selector(compare:)];
-                NSUInteger kn = MIN(bks.count, (NSUInteger)25);
+                BOOL isFocus = [focus containsObject:b];
+                NSUInteger kn = MIN(bks.count, isFocus ? (NSUInteger)400 : (NSUInteger)25);
                 NSArray<NSString *> *sample = kn ? [bks subarrayWithRange:NSMakeRange(0, kn)] : @[];
                 [text appendFormat:@"uibkeys[%@](%lu)=%@\n", b, (unsigned long)bks.count,
                  [sample componentsJoinedByString:@", "]];
@@ -838,6 +873,7 @@ static void LKTLoadConfig(void) {
         [gUIMissNames removeAllObjects];
         [gUIReqNames removeAllObjects];
         [gIconReqNames removeAllObjects];
+        [gUIPathNames removeAllObjects];
     }
     [gColorCache removeAllObjects];
     [gImageCache removeAllObjects];
@@ -927,8 +963,8 @@ static BOOL LKTIsGenericImageKey(NSString *key) {
     static NSSet<NSString *> *generic = nil;
     if (!generic) {
         generic = [NSSet setWithArray:@[@"icon", @"appicon", @"icon-large", @"icon-small",
-                                        @"icon60", @"icon76", @"settings", @"placeholder",
-                                        @"default", @"appicon60x60", @"iconimage"]];
+                                        @"icon60", @"icon76", @"settings", @"settingsicon",
+                                        @"placeholder", @"default", @"appicon60x60", @"iconimage"]];
     }
     return [generic containsObject:key.lowercaseString];
 }
@@ -1217,29 +1253,116 @@ static CGImageRef LKTHoldCGImage(NSString *key, CGImageRef cg) {
     return cg;
 }
 
+// 从系统文件路径里提取可能对应的 bundle 目录名（AccessibilitySettings.bundle -> accessibilitysettings /
+// com.apple.accessibilitysettings；PreferencesUI.framework -> preferencesui / com.apple.preferencesui）
+static NSArray<NSString *> *LKTCandidateBundleIDsForPath(NSString *path) {
+    NSMutableArray<NSString *> *out = [NSMutableArray array];
+    void (^add)(NSString *) = ^(NSString *s) {
+        if (![s isKindOfClass:[NSString class]] || s.length == 0) return;
+        NSString *low = s.lowercaseString;
+        if (![out containsObject:low]) [out addObject:low];
+    };
+    for (NSString *part in [path componentsSeparatedByString:@"/"]) {
+        NSString *low = part.lowercaseString;
+        if ([low hasSuffix:@".bundle"] || [low hasSuffix:@".framework"] ||
+            [low hasSuffix:@".app"] || [low hasSuffix:@".appex"]) {
+            NSString *base = part.stringByDeletingPathExtension;
+            add(part);
+            add(base);
+            if (![base.lowercaseString hasPrefix:@"com.apple."]) {
+                add([@"com.apple." stringByAppendingString:base]);
+            }
+        }
+    }
+    if ([path rangeOfString:@"/PreferenceBundles/"].location != NSNotFound ||
+        [path rangeOfString:@"/Preferences.app/"].location != NSNotFound) {
+        add(@"com.apple.preferences");
+        add(@"com.apple.preferences-ui-framework");
+        add(@"com.apple.preferences-framework");
+        add(@"preferences");
+        add(@"preferencesui");
+    }
+    if ([path rangeOfString:@"/SpringBoard.app/"].location != NSNotFound) {
+        add(@"com.apple.springboard");
+        add(@"springboard");
+    }
+    return out;
+}
+
 // 按系统文件路径查找主题 UI 图片（覆盖 imageWithContentsOfFile: / imageAtPath: 加载方式）
-// 只处理系统路径，绝不碰 App 沙盒与主题自身目录。
+// 只处理系统路径，绝不碰 App 沙盒、越狱插件目录与主题自身目录。
 static UIImage *LKTSystemImageForPath(NSString *path) {
     if (!gEnabled || ![path isKindOfClass:[NSString class]] || path.length == 0) return nil;
     if ([path rangeOfString:@"/LowKeyTheme/"].location != NSNotFound) return nil;
     if ([path hasPrefix:@"/var/jb/"]) return nil;   // 越狱插件的 PreferenceBundles/应用目录：不是系统图
     if ([path rangeOfString:@"/var/containers/Bundle/Application/"].location != NSNotFound) return nil;
     if ([path rangeOfString:@"/var/mobile/Containers/"].location != NSNotFound) return nil;
+    // 只接受系统卷路径（设置/系统框架/系统 App）
+    if (![path hasPrefix:@"/System/Library/"] && ![path hasPrefix:@"/System/Applications/"] &&
+        ![path hasPrefix:@"/Applications/"] && ![path hasPrefix:@"/private/preboot/"]) {
+        return nil;
+    }
     NSString *ext = path.pathExtension.lowercaseString;
     if (![ext isEqualToString:@"png"] && ![ext isEqualToString:@"jpg"] &&
         ![ext isEqualToString:@"jpeg"]) return nil;
     NSString *file = path.lastPathComponent;
     if (file.length == 0) return nil;
-    NSString *bid = nil;
-    if ([path rangeOfString:@"/SpringBoard.app/"].location != NSNotFound) {
-        bid = @"com.apple.springboard";
-    } else if ([path rangeOfString:@"/Preferences.app/"].location != NSNotFound ||
-               [path rangeOfString:@"/PreferenceBundles/"].location != NSNotFound) {
-        bid = @"com.apple.preferences";
-    } else {
-        @try { bid = [NSBundle mainBundle].bundleIdentifier; } @catch (NSException *e) { (void)e; }
+    // 图标遮罩（AppIconMask 等）重定向到主题遮罩
+    if (LKTIsGenericMaskName(file) && gMaskIndex[@"*"]) {
+        LKTNoteUIPath(path, YES, @"mask");
+        return LKTLoadImageAtPath(gMaskIndex[@"*"], NO);
     }
-    return LKTImageNamedWithBundle(file, bid);
+    if (gUIGlobalIndex.count == 0 && gUIBundleIndex.count == 0) return nil;
+    NSString *key = LKTNormalizeIconName(file);
+    if (key.length == 0) return nil;
+    NSString *altKey = LKTStripSep(key);
+    NSString *altFull = altKey.length ? [@"~" stringByAppendingString:altKey] : nil;
+    NSArray<NSString *> *cands = LKTCandidateBundleIDsForPath(path);
+
+    // 1) 先按路径所属系统 bundle 的精确索引查找（通用名 icon 也能在这一步按所在 bundle 正确匹配）
+    for (NSString *b in cands) {
+        NSDictionary<NSString *, NSString *> *d = gUIBundleIndex[b];
+        if (!d) continue;
+        NSString *hitPath = d[key];
+        if (!hitPath && altFull) hitPath = d[altFull];
+        if (hitPath) {
+            UIImage *img = LKTLoadImageAtPath(hitPath, NO);
+            if (img) {
+                LKTNoteUIPath(path, YES, b);
+                LKTStat(@"ui.systemPath:", YES);
+                return img;
+            }
+        }
+    }
+    // 2) 通用占位名（icon / appicon / settingsicon 等）不做全局兜底，防止串图
+    if (LKTIsGenericImageKey(key)) {
+        NSArray<NSString *> *sysFallback = @[@"com.apple.preferences", @"com.apple.preferences-ui-framework",
+                                             @"com.apple.preferences-framework", @"com.apple.springboard"];
+        for (NSString *b in sysFallback) {
+            NSDictionary<NSString *, NSString *> *d = gUIBundleIndex[b];
+            NSString *hitPath = d[key];
+            if (!hitPath && altFull) hitPath = d[altFull];
+            if (hitPath) {
+                UIImage *img = LKTLoadImageAtPath(hitPath, NO);
+                if (img) {
+                    LKTNoteUIPath(path, YES, b);
+                    LKTStat(@"ui.systemPath:", YES);
+                    return img;
+                }
+            }
+        }
+        LKTNoteUIPath(path, NO, @"generic");
+        LKTStat(@"ui.systemPath:", NO);
+        return nil;
+    }
+    // 3) 常规查找：全局索引 / 当前主 bundle / 任意系统 bundle 兜底
+    NSString *mainBid = [NSBundle mainBundle].bundleIdentifier.lowercaseString ?: @"";
+    NSString *bid0 = cands.count ? cands.firstObject : mainBid;
+    NSString *hitPath = LKTUILookupKey(key, bid0, mainBid);
+    UIImage *img = hitPath ? LKTLoadImageAtPath(hitPath, NO) : nil;
+    LKTNoteUIPath(path, img != nil, bid0);
+    LKTStat(@"ui.systemPath:", img != nil);
+    return img;
 }
 
 // ---------- 从 SBIcon 取 bundleID（兼容多个 iOS 版本属性） ----------
