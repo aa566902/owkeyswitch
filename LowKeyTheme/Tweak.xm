@@ -3303,7 +3303,12 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
         LKTStat(@"ui.imageWithContentsOfFile:", t != nil);
         LKTNoteUIReq(@"file", path.lastPathComponent, t != nil);
         LKTNoteUIPath(path, t != nil, @"file");
-        if (t) return t;
+        if (t) {
+            // v1.7.38：按系统原图大小缩放（电话/通话界面等直接读文件路径的 UI 素材之前没缩放，
+            // 主题图自带的 point 尺寸偏小时显示就会比原界面小一圈）。
+            UIImage *orig = %orig;
+            return LKTScaleToFitSize(t, orig.size);
+        }
     }
     return %orig;
 }
@@ -3315,7 +3320,10 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
         LKTStat(@"ui.imageAtPath:", t != nil);
         LKTNoteUIReq(@"atPath", path.lastPathComponent, t != nil);
         LKTNoteUIPath(path, t != nil, @"atPath");
-        if (t) return t;
+        if (t) {
+            UIImage *orig = %orig;
+            return LKTScaleToFitSize(t, orig.size);
+        }
     }
     return %orig;
 }
@@ -3333,8 +3341,21 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
         LKTStat(@"ui.initWithContentsOfFile:", t != nil);
         LKTNoteUIPath(path, t != nil, @"init");
         if (t) {
-            UIImage *owned = t.CGImage
-                ? [[UIImage alloc] initWithCGImage:t.CGImage scale:t.scale orientation:t.imageOrientation]
+            // v1.7.38：先拿系统原图尺寸，主题图按原尺寸等比缩放，避免电话等界面图标偏小。
+            CGSize targetSize = t.size;
+            @try {
+                void *origRaw = %orig;
+                if (origRaw) {
+                    id origObj = CFBridgingRelease((CFTypeRef)origRaw);
+                    if ([origObj isKindOfClass:[UIImage class]]) {
+                        CGSize os = [(UIImage *)origObj size];
+                        if (os.width >= 0.5 && os.height >= 0.5) targetSize = os;
+                    }
+                }
+            } @catch (NSException *e) { (void)e; }
+            UIImage *use = LKTScaleToFitSize(t, targetSize);
+            UIImage *owned = use.CGImage
+                ? [[UIImage alloc] initWithCGImage:use.CGImage scale:use.scale orientation:use.imageOrientation]
                 : nil;
             if (owned) {
                 LKTKeepImage([NSString stringWithFormat:@"init|%@", path ?: @""], owned);

@@ -582,6 +582,7 @@ static UIImage *LKTPreviewImageForTheme(NSString *name) {
     NSArray<NSString *> *_activeThemes;
     NSArray<NSString *> *_themes;
     NSMutableDictionary<NSString *, UIImage *> *_previewCache;
+    NSMutableSet<NSString *> *_pendingMeta;
 }
 
 - (void)loadView {
@@ -604,6 +605,7 @@ static UIImage *LKTPreviewImageForTheme(NSString *name) {
     self.title = @"低调系统主题";
     self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
     _previewCache = [NSMutableDictionary dictionary];
+    _pendingMeta = [NSMutableSet set];
     [self loadState];
 }
 
@@ -717,26 +719,58 @@ static UIImage *LKTPreviewImageForTheme(NSString *name) {
             NSString *root = LKTThemeDirectoryForName(name);
             NSDictionary *meta = root ? LKTThemeMetaCache()[root] : nil;
             if (!meta && root) {
-                NSInteger iconCount = LKTCountImagesInDirectory([root stringByAppendingPathComponent:@"Icons"])
-                                    + LKTCountImagesInDirectory([root stringByAppendingPathComponent:@"IconBundles"]);
-                NSInteger uiCount = LKTCountThemeUI(root);
-                BOOL hasMask = LKTThemeHasMask(root);
-                meta = @{@"icons": @(iconCount), @"ui": @(uiCount), @"mask": @(hasMask)};
-                LKTThemeMetaCache()[root] = meta;
+                // v1.7.38：主题资源数量统计/预览图生成放到后台线程，避免首次滑到列表底部
+                // 在主线程递归扫描几千个 PNG 造成数秒卡顿；完成后回主线程刷新该行。
+                if (![_pendingMeta containsObject:root]) {
+                    [_pendingMeta addObject:root];
+                    NSString *nm = name;
+                    NSString *rt = root;
+                    NSIndexPath *ip = [indexPath copy];
+                    __weak typeof(self) weakSelf = self;
+                    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                        @autoreleasepool {
+                            NSInteger ic = 0, uc = 0;
+                            BOOL hm = NO;
+                            UIImage *pv = nil;
+                            @try {
+                                ic = LKTCountImagesInDirectory([rt stringByAppendingPathComponent:@"Icons"])
+                                   + LKTCountImagesInDirectory([rt stringByAppendingPathComponent:@"IconBundles"]);
+                                uc = LKTCountThemeUI(rt);
+                                hm = LKTThemeHasMask(rt);
+                                pv = LKTPreviewImageForTheme(nm);
+                            } @catch (NSException *e) { (void)e; }
+                            dispatch_async(dispatch_get_main_queue(), ^{
+                                LKTThemeMetaCache()[rt] = @{@"icons": @(ic), @"ui": @(uc), @"mask": @(hm)};
+                                typeof(self) strongSelf = weakSelf;
+                                if (!strongSelf) return;
+                                if (pv) strongSelf->_previewCache[nm] = pv;
+                                [strongSelf->_pendingMeta removeObject:rt];
+                                NSInteger rows = (NSInteger)strongSelf->_themes.count;
+                                if (ip.section == LKTSectionThemes && ip.row < rows) {
+                                    [strongSelf->_table reloadRowsAtIndexPaths:@[ip]
+                                                              withRowAnimation:UITableViewRowAnimationNone];
+                                }
+                            });
+                        }
+                    });
+                }
+                meta = @{@"icons": @(-1), @"ui": @(-1), @"mask": @NO};
             }
             NSInteger iconCount = [meta[@"icons"] integerValue];
             NSInteger uiCount = [meta[@"ui"] integerValue];
             BOOL hasMask = [meta[@"mask"] boolValue];
+            BOOL metaPending = (iconCount < 0);
             NSDictionary *colors = [plist[@"Colors"] isKindOfClass:[NSDictionary class]] ? plist[@"Colors"] : @{};
-            NSMutableString *subtitle = [NSMutableString stringWithFormat:@"%@ · %ld 个图标 · %ld 项配色",
-                                         name, (long)iconCount, (long)colors.count];
-            if (uiCount > 0) [subtitle appendFormat:@" · %ld 张界面图", (long)uiCount];
-            if (hasMask) [subtitle appendString:@" · 含遮罩"];
-            UIImage *preview = _previewCache[name];
-            if (!preview) {
-                preview = LKTPreviewImageForTheme(name);
-                if (preview) _previewCache[name] = preview;
+            NSMutableString *subtitle = nil;
+            if (metaPending) {
+                subtitle = [NSMutableString stringWithFormat:@"%@ · 正在统计资源…", name];
+            } else {
+                subtitle = [NSMutableString stringWithFormat:@"%@ · %ld 个图标 · %ld 项配色",
+                            name, (long)iconCount, (long)colors.count];
+                if (uiCount > 0) [subtitle appendFormat:@" · %ld 张界面图", (long)uiCount];
+                if (hasMask) [subtitle appendString:@" · 含遮罩"];
             }
+            UIImage *preview = _previewCache[name];
             BOOL selected = [_activeThemes containsObject:name];
             [cell configureTitle:display subtitle:subtitle preview:preview selected:selected];
             __weak typeof(self) weakSelf = self;
