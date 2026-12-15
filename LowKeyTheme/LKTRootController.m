@@ -188,11 +188,27 @@ static NSArray<NSString *> *LKTReadPrefStringArray(NSString *key) {
     return out;
 }
 
+static void LKTWriteCurrentSummary(void) {
+    NSArray<NSString *> *themes = LKTReadPrefStringArray(@"LKTThemes");
+    NSString *theme = LKTReadPrefString(@"LKTTheme");
+    if (themes.count == 0 && theme.length > 0) themes = @[theme];
+    NSDictionary *sum = @{
+        @"Enabled": @(LKTReadPrefBool(@"Enabled")),
+        @"LKTThemes": themes ?: @[],
+        @"LKTTheme": theme ?: @"",
+        @"Diagnostics": @(LKTReadPrefBool(@"Diagnostics"))
+    };
+    [[NSFileManager defaultManager] createDirectoryAtPath:@"/var/jb/Library/LowKeyTheme"
+                              withIntermediateDirectories:YES attributes:nil error:NULL];
+    [sum writeToFile:@"/var/jb/Library/LowKeyTheme/current.plist" atomically:YES];
+}
+
 static void LKTWritePref(NSString *key, id value) {
     CFPreferencesSetAppValue((__bridge CFStringRef)key,
                              (__bridge CFPropertyListRef)value,
                              (__bridge CFStringRef)LKT_PREFS_ID);
     CFPreferencesAppSynchronize((__bridge CFStringRef)LKT_PREFS_ID);
+    LKTWriteCurrentSummary();
 }
 
 static void LKTPublishState(BOOL enabled, NSString *themeName) {
@@ -329,6 +345,23 @@ static NSString *LKTBuildDiagnosticsReport(void) {
                                                 encoding:NSUTF8StringEncoding error:NULL];
         if (c.length == 0) continue;
         [r appendFormat:@"[%@]\n%@\n", f.stringByDeletingPathExtension, c];
+    }
+
+    // 沙盒 App 无法写 /var/jb 时，诊断落在各自容器 Library/Caches/LowKeyTheme/diag.txt
+    NSMutableArray<NSString *> *appDiags = [NSMutableArray array];
+    for (NSString *baseDir in @[@"/var/mobile/Containers/Data/Application",
+                                @"/var/mobile/Containers/Data/PluginKitPlugin"]) {
+        for (NSString *uuid in [fm contentsOfDirectoryAtPath:baseDir error:NULL]) {
+            if (uuid.length == 0 || [uuid hasPrefix:@"."]) continue;
+            NSString *c = [[baseDir stringByAppendingPathComponent:uuid]
+                stringByAppendingPathComponent:@"Library/Caches/LowKeyTheme/diag.txt"];
+            NSString *txt = [NSString stringWithContentsOfFile:c encoding:NSUTF8StringEncoding error:NULL];
+            if (txt.length > 0) [appDiags addObject:txt];
+        }
+    }
+    if (appDiags.count > 0) {
+        [r appendString:@"\n--- 沙盒 App 诊断 ---\n"];
+        for (NSString *t in appDiags) [r appendFormat:@"%@\n", t];
     }
     return r;
 }
@@ -916,7 +949,7 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
 
 - (void)respring {
     NSMutableString *log = [NSMutableString string];
-    // v1.7.32：清掉崩溃/超时熔断标记，允许这次重启桌面正常加载主题 hook
+    // v1.7.33：清掉崩溃/超时熔断标记，允许这次重启桌面正常加载主题 hook
     [[NSFileManager defaultManager] removeItemAtPath:@"/var/jb/Library/LowKeyTheme/panic.flag" error:NULL];
     [[NSFileManager defaultManager] removeItemAtPath:@"/var/jb/Library/LowKeyTheme/boot.marker" error:NULL];
     // Spotlight 的图标由独立守护进程缓存；只重启 SpringBoard 会留下旧图标。

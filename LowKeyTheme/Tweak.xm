@@ -18,11 +18,13 @@
 #define LKT_PREFS_ID   CFSTR("com.yg.lowkeytheme")
 #define LKT_STATE_NAME        "com.yg.lowkeytheme.state"
 #define LKT_RELOAD_NOTE_NAME  "com.yg.lowkeytheme.reload"
+#define LKT_MIRROR_REQ_NAME   "com.yg.lowkeytheme.mirrorreq"
+#define LKT_MIRROR_READY_NAME "com.yg.lowkeytheme.mirrorready"
 #define LKT_THEMES_DIR_JB     @"/var/jb/Library/LowKeyTheme/Themes"
 #define LKT_THEMES_DIR_LEGACY @"/var/mobile/Library/Application Support/LowKeyTheme/Themes"
 #define LKT_DIAG_DIR          @"/var/jb/Library/LowKeyTheme/diag"
 
-#define LKT_VERSION           "1.7.32"
+#define LKT_VERSION           "1.7.33"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -335,49 +337,87 @@ static UIColor *LKTHexColor(NSString *hex) {
     return c;
 }
 
+// ---------- App 沙盒兼容：容器镜像 / 配置回退 ----------
+// iOS 沙盒 App（微信、照片、电话、文件、ShareUI 等）里 cfprefsd 可能拒绝跨域读取
+// com.yg.lowkeytheme，直接访问 /var/jb 也可能被沙盒拦截。为此：
+//  - 面板每次写偏好都会同步一份 /var/jb/Library/LowKeyTheme/current.plist；
+//  - SpringBoard 收到 App 的镜像请求后，把当前主题 UI 资源镜像到该 App 自己的容器
+//    Library/Caches/LowKeyTheme/ 下（App 读自己容器永远允许）；
+//  - 配置读取依次尝试 CFPreferences → 自身容器镜像 config.plist → current.plist / prefs 文件。
+static NSString *LKTAppContainerRoot(void) {
+    static NSString *root = nil;
+    static BOOL once = NO;
+    if (!once) {
+        once = YES;
+        @try {
+            NSString *home = NSHomeDirectory();
+            if (home.length > 0 &&
+                ([home rangeOfString:@"/Containers/Data/Application/"].location != NSNotFound ||
+                 [home rangeOfString:@"/Containers/Data/PluginKitPlugin/"].location != NSNotFound)) {
+                root = [home copy];
+            }
+        } @catch (NSException *e) { (void)e; }
+    }
+    return root;
+}
+
+static NSString *LKTMirrorBaseDir(void) {
+    NSString *c = LKTAppContainerRoot();
+    return c.length ? [c stringByAppendingPathComponent:@"Library/Caches/LowKeyTheme"] : nil;
+}
+
+static id LKTReadPListValueAtPath(NSString *path, NSString *key) {
+    if (path.length == 0 || key.length == 0) return nil;
+    @try {
+        NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:path];
+        if ([d isKindOfClass:[NSDictionary class]]) return d[key];
+    } @catch (NSException *e) { (void)e; }
+    return nil;
+}
+
+static id LKTRawPrefValue(CFStringRef key) {
+    CFTypeRef v = CFPreferencesCopyAppValue(key, LKT_PREFS_ID);
+    if (v) return CFBridgingRelease(v);
+    NSString *ks = (__bridge NSString *)key;
+    // 1) 自身容器镜像配置（由 SpringBoard 写入，沙盒内一定可读）
+    NSString *mirror = LKTMirrorBaseDir();
+    if (mirror.length) {
+        id m = LKTReadPListValueAtPath([mirror stringByAppendingPathComponent:@"config.plist"], ks);
+        if (m != nil) return m;
+    }
+    // 2) 全局总结文件 / prefs 文件直接读取（沙盒中 cfprefsd 可能拒绝）
+    for (NSString *p in @[@"/var/jb/Library/LowKeyTheme/current.plist",
+                          @"/var/jb/var/mobile/Library/Preferences/com.yg.lowkeytheme.plist",
+                          @"/var/mobile/Library/Preferences/com.yg.lowkeytheme.plist"]) {
+        id val = LKTReadPListValueAtPath(p, ks);
+        if (val != nil) return val;
+    }
+    return nil;
+}
+
 // ---------- 配置读取 ----------
 static NSString *LKTReadString(CFStringRef key) {
-    CFTypeRef v = CFPreferencesCopyAppValue(key, LKT_PREFS_ID);
-    if (!v) return nil;
-    NSString *s = nil;
-    if (CFGetTypeID(v) == CFStringGetTypeID()) {
-        s = [(__bridge NSString *)v copy];
-    }
-    CFRelease(v);
-    return s;
+    id v = LKTRawPrefValue(key);
+    if ([v isKindOfClass:[NSString class]]) return [(NSString *)v copy];
+    return nil;
 }
 
 // PSSwitchCell 存的是 CFBoolean / NSNumber，兼容字符串形式的 1/0/true
 static BOOL LKTReadBool(CFStringRef key) {
-    CFTypeRef v = CFPreferencesCopyAppValue(key, LKT_PREFS_ID);
+    id v = LKTRawPrefValue(key);
     if (!v) return NO;
-    BOOL b = NO;
-    if (CFGetTypeID(v) == CFBooleanGetTypeID()) {
-        b = CFBooleanGetValue((CFBooleanRef)v);
-    } else if (CFGetTypeID(v) == CFNumberGetTypeID()) {
-        b = [(__bridge NSNumber *)v boolValue];
-    } else if (CFGetTypeID(v) == CFStringGetTypeID()) {
-        b = [(__bridge NSString *)v boolValue];
-    }
-    CFRelease(v);
-    return b;
+    if ([v isKindOfClass:[NSNumber class]] || [v isKindOfClass:[NSString class]]) return [v boolValue];
+    return NO;
 }
 
 static NSArray<NSString *> *LKTReadStringArray(CFStringRef key) {
-    CFTypeRef v = CFPreferencesCopyAppValue(key, LKT_PREFS_ID);
-    if (!v) return @[];
-    NSArray<NSString *> *out = @[];
-    if (CFGetTypeID(v) == CFArrayGetTypeID()) {
-        NSMutableArray<NSString *> *items = [NSMutableArray array];
-        for (id item in (__bridge NSArray *)v) {
-            if ([item isKindOfClass:[NSString class]] && ((NSString *)item).length > 0) {
-                [items addObject:item];
-            }
-        }
-        out = [items copy];
+    id v = LKTRawPrefValue(key);
+    if (![v isKindOfClass:[NSArray class]]) return @[];
+    NSMutableArray<NSString *> *items = [NSMutableArray array];
+    for (id item in (NSArray *)v) {
+        if ([item isKindOfClass:[NSString class]] && ((NSString *)item).length > 0) [items addObject:item];
     }
-    CFRelease(v);
-    return out;
+    return [items copy];
 }
 
 static BOOL LKTIsSafeName(NSString *name) {
@@ -395,6 +435,12 @@ static NSArray<NSString *> *LKTThemeDirectoryList(void) {
     for (NSString *dir in @[LKT_THEMES_DIR_JB, LKT_THEMES_DIR_LEGACY]) {
         BOOL isDir = NO;
         if ([fm fileExistsAtPath:dir isDirectory:&isDir] && isDir) [dirs addObject:dir];
+    }
+    NSString *mb = LKTMirrorBaseDir();
+    if (mb.length) {
+        NSString *md = [mb stringByAppendingPathComponent:@"Themes"];
+        BOOL isDir = NO;
+        if ([fm fileExistsAtPath:md isDirectory:&isDir] && isDir) [dirs addObject:md];
     }
     return dirs;
 }
@@ -1222,6 +1268,223 @@ static void LKTLoadConfig(void) {
     if (gSetIconTitleCache) { @synchronized(gSetIconTitleCache) { [gSetIconTitleCache removeAllObjects]; } }
     LKTInstallSettingsHooks();
     LKTWriteDiag();
+}
+
+// ---------- 沙盒扩展（App 进程尝试直接读取 /var/jb 主题目录） ----------
+typedef char *(*LKTSandboxIssueFileFn)(const char *, const char *, uint32_t);
+typedef int64_t (*LKTSandboxConsumeFn)(const char *);
+static void LKTAllowSandboxPaths(void) {
+    static BOOL tried = NO;
+    if (tried) return;
+    tried = YES;
+    LKTSandboxIssueFileFn issue = NULL;
+    LKTSandboxConsumeFn consume = NULL;
+    void *h = dlopen("/usr/lib/system/libsystem_sandbox.dylib", RTLD_LAZY);
+    if (!h) h = dlopen("/var/jb/usr/lib/libsystem_sandbox.dylib", RTLD_LAZY);
+    if (h) {
+        issue = (LKTSandboxIssueFileFn)dlsym(h, "sandbox_extension_issue_file");
+        consume = (LKTSandboxConsumeFn)dlsym(h, "sandbox_extension_consume");
+    }
+    if (!issue) issue = (LKTSandboxIssueFileFn)dlsym(RTLD_DEFAULT, "sandbox_extension_issue_file");
+    if (!consume) consume = (LKTSandboxConsumeFn)dlsym(RTLD_DEFAULT, "sandbox_extension_consume");
+    if (!issue || !consume) return;
+    NSArray<NSString *> *paths = @[
+        @"/var/jb",
+        @"/var/jb/Library",
+        @"/var/jb/Library/LowKeyTheme",
+        @"/var/jb/Library/LowKeyTheme/Themes",
+        @"/var/jb/Library/LowKeyTheme/current.plist",
+        @"/var/jb/var/mobile/Library/Preferences",
+        @"/var/mobile/Library/Application Support/LowKeyTheme",
+        @"/var/mobile/Library/Preferences"
+    ];
+    for (NSString *p in paths) {
+        for (NSString *cls in @[@"com.apple.app-sandbox.read", @"com.apple.app-sandbox.read-write"]) {
+            char *tok = issue(cls.UTF8String, p.UTF8String, 0);
+            if (tok) {
+                consume(tok);
+                break;
+            }
+        }
+    }
+}
+
+// ---------- 非核心进程诊断（App 内加载状态写入 diag/app_*.txt） ----------
+static void LKTWriteAppDiag(NSString *tag) {
+    if (gCoreProc) return;
+    @try {
+        if (!LKTReadBool(CFSTR("Diagnostics"))) return;
+        NSString *mirror = LKTMirrorBaseDir();
+        NSString *mirrorCfg = @"0";
+        if (mirror.length && [[NSFileManager defaultManager] fileExistsAtPath:
+            [mirror stringByAppendingPathComponent:@"config.plist"]]) mirrorCfg = @"1";
+        NSString *text = [NSString stringWithFormat:
+            @"ver=%s\ntag=%@\nproc=%@\nbid=%@\ncontainer=%@\nenabled=%d\nroots=%lu\nthemes=%@\nuiGlobal=%lu\nuiBundles=%lu\nmirrorCfg=%@\n",
+            LKT_VERSION, tag ?: @"", gProcName ?: @"", gMainBid ?: @"",
+            LKTAppContainerRoot() ?: @"-", gEnabled ? 1 : 0,
+            (unsigned long)gThemeRoots.count,
+            [gThemeRoots componentsJoinedByString:@"|"] ?: @"",
+            (unsigned long)gUIGlobalIndex.count,
+            (unsigned long)gUIBundleIndex.count, mirrorCfg];
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSString *diagDir = LKT_DIAG_DIR;
+        [fm createDirectoryAtPath:diagDir withIntermediateDirectories:YES attributes:nil error:NULL];
+        NSString *safeName = [(gProcName ?: @"app") stringByReplacingOccurrencesOfString:@"/" withString:@"_"];
+        NSString *path = [diagDir stringByAppendingPathComponent:
+            [NSString stringWithFormat:@"app_%@.txt", safeName]];
+        BOOL ok = [text writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+        if (!ok && mirror.length) {
+            [fm createDirectoryAtPath:mirror withIntermediateDirectories:YES attributes:nil error:NULL];
+            [text writeToFile:[mirror stringByAppendingPathComponent:@"diag.txt"]
+                   atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+        }
+    } @catch (NSException *e) { (void)e; }
+}
+
+// ---------- 容器镜像：SpringBoard 把 UI 主题复制到 App 沙盒容器，保证沙盒内可读 ----------
+static NSString *LKTThemeDirectorySignature(void) {
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    for (NSString *root in gThemeRoots) {
+        NSDictionary *attrs = [fm attributesOfItemAtPath:[root stringByAppendingPathComponent:@"theme.plist"] error:NULL];
+        NSDate *mod = attrs[NSFileModificationDate];
+        [parts addObject:[NSString stringWithFormat:@"%@|%@|%lu", root.lastPathComponent,
+            mod ? @((long long)mod.timeIntervalSince1970) : @"0", (unsigned long)LKTUICount()]];
+    }
+    return parts.count ? [parts componentsJoinedByString:@";"] : @"off";
+}
+
+static void LKTMirrorContainer(NSString *container, NSArray<NSString *> *roots, NSString *sig) {
+    if (container.length == 0) return;
+    @try {
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSString *base = [container stringByAppendingPathComponent:@"Library/Caches/LowKeyTheme"];
+        NSString *verPath = [base stringByAppendingPathComponent:@"mirror.version"];
+        NSString *themesDir = [base stringByAppendingPathComponent:@"Themes"];
+        NSString *oldSig = [NSString stringWithContentsOfFile:verPath encoding:NSUTF8StringEncoding error:NULL];
+        BOOL themesOk = YES;
+        for (NSString *root in roots) {
+            if (![fm fileExistsAtPath:[themesDir stringByAppendingPathComponent:root.lastPathComponent]]) {
+                themesOk = NO;
+                break;
+            }
+        }
+        if (oldSig && [oldSig isEqualToString:sig] && themesOk) return;
+        [fm createDirectoryAtPath:base withIntermediateDirectories:YES attributes:nil error:NULL];
+        NSMutableArray<NSString *> *names = [NSMutableArray array];
+        for (NSString *root in roots) [names addObject:root.lastPathComponent];
+        NSDictionary *cfg = @{ @"Enabled": @(gEnabled && roots.count > 0),
+                               @"LKTThemes": names,
+                               @"LKTTheme": names.firstObject ?: @"",
+                               @"Diagnostics": @(LKTReadBool(CFSTR("Diagnostics"))) };
+        [cfg writeToFile:[base stringByAppendingPathComponent:@"config.plist"] atomically:YES];
+        if (roots.count) {
+            NSString *stage = [base stringByAppendingPathComponent:@"Themes.new"];
+            [fm removeItemAtPath:stage error:NULL];
+            [fm createDirectoryAtPath:stage withIntermediateDirectories:YES attributes:nil error:NULL];
+            NSArray<NSString *> *subs = @[@"UIImages", @"UI", @"Bundles", @"Folders",
+                                          @"Mask", @"Masks", @"IconMask", @"MaskImages", @"theme.plist"];
+            for (NSString *root in roots) {
+                NSString *dstRoot = [stage stringByAppendingPathComponent:root.lastPathComponent];
+                [fm createDirectoryAtPath:dstRoot withIntermediateDirectories:YES attributes:nil error:NULL];
+                for (NSString *sub in subs) {
+                    NSString *src = [root stringByAppendingPathComponent:sub];
+                    BOOL isDir = NO;
+                    if (![fm fileExistsAtPath:src isDirectory:&isDir]) continue;
+                    NSString *dst = [dstRoot stringByAppendingPathComponent:sub];
+                    [fm copyItemAtPath:src toPath:dst error:NULL];
+                }
+            }
+            [fm removeItemAtPath:themesDir error:NULL];
+            [fm moveItemAtPath:stage toPath:themesDir error:NULL];
+        } else {
+            [fm removeItemAtPath:themesDir error:NULL];
+        }
+        [sig writeToFile:verPath atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    } @catch (NSException *e) { (void)e; }
+}
+
+static NSArray<NSString *> *LKTMirrorContainers(BOOL onlyRequested) {
+    NSMutableArray<NSString *> *out = [NSMutableArray array];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    for (NSString *baseDir in @[@"/var/mobile/Containers/Data/Application",
+                                @"/var/mobile/Containers/Data/PluginKitPlugin"]) {
+        for (NSString *uuid in [fm contentsOfDirectoryAtPath:baseDir error:NULL]) {
+            if (uuid.length == 0 || [uuid hasPrefix:@"."]) continue;
+            NSString *c = [baseDir stringByAppendingPathComponent:uuid];
+            NSString *base = [c stringByAppendingPathComponent:@"Library/Caches/LowKeyTheme"];
+            if (onlyRequested) {
+                if ([fm fileExistsAtPath:[base stringByAppendingPathComponent:@".need_mirror"]]) [out addObject:c];
+            } else {
+                if ([fm fileExistsAtPath:[base stringByAppendingPathComponent:@".mirror_inuse"]]) [out addObject:c];
+            }
+        }
+    }
+    return out;
+}
+
+static void LKTRefreshMirrors(BOOL onlyRequested) {
+    @try {
+        NSArray<NSString *> *containers = LKTMirrorContainers(onlyRequested);
+        if (containers.count == 0) return;
+        NSString *sig = LKTThemeDirectorySignature();
+        NSArray<NSString *> *roots = gThemeRoots ?: @[];
+        NSFileManager *fm = [NSFileManager defaultManager];
+        for (NSString *c in containers) {
+            LKTMirrorContainer(c, roots, sig);
+            if (onlyRequested) {
+                NSString *base = [c stringByAppendingPathComponent:@"Library/Caches/LowKeyTheme"];
+                [fm removeItemAtPath:[base stringByAppendingPathComponent:@".need_mirror"] error:NULL];
+                [@"1" writeToFile:[base stringByAppendingPathComponent:@".mirror_inuse"]
+                       atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+            }
+        }
+        notify_post(LKT_MIRROR_READY_NAME);
+    } @catch (NSException *e) { (void)e; }
+}
+
+static BOOL gMirrorServerInstalled = NO;
+static void LKTMirrorReqNotification(CFNotificationCenterRef center, void *observer, CFStringRef name,
+                                     const void *object, CFDictionaryRef userInfo) {
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        @autoreleasepool { LKTRefreshMirrors(YES); }
+    });
+}
+
+static void LKTInstallMirrorServer(void) {
+    if (gMirrorServerInstalled) return;
+    gMirrorServerInstalled = YES;
+    CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
+        LKTMirrorReqNotification, CFSTR(LKT_MIRROR_REQ_NAME), NULL,
+        CFNotificationSuspensionBehaviorDeliverImmediately);
+    // 启动稳定后同步之前已经镜像过的 App 容器（主题/版本可能已更新）
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)),
+                   dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW, 0), ^{
+        @autoreleasepool {
+            LKTRefreshMirrors(YES);
+            LKTRefreshMirrors(NO);
+        }
+    });
+}
+
+static void LKTRequestAppMirror(void) {
+    NSString *base = LKTMirrorBaseDir();
+    if (base.length == 0) return;
+    NSFileManager *fm = [NSFileManager defaultManager];
+    [fm createDirectoryAtPath:base withIntermediateDirectories:YES attributes:nil error:NULL];
+    [@"1" writeToFile:[base stringByAppendingPathComponent:@".need_mirror"]
+           atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    notify_post(LKT_MIRROR_REQ_NAME);
+}
+
+static void LKTMirrorReadyNotification(CFNotificationCenterRef center, void *observer, CFStringRef name,
+                                       const void *object, CFDictionaryRef userInfo) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @autoreleasepool {
+            LKTLoadConfig();
+            LKTWriteAppDiag(@"mirror_ready");
+        }
+    });
 }
 
 static UIColor *LKTColor(NSString *key, UIColor *fallback) {
@@ -2932,7 +3195,15 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
 
 // 热重载通知回调（不依赖图标 hook，安全版仍需保留，供设置面板即时生效配色）
 static void LKTReloadNotification(CFNotificationCenterRef center, void *observer, CFStringRef name, const void *object, CFDictionaryRef userInfo) {
-    @autoreleasepool { LKTLoadConfig(); }
+    @autoreleasepool {
+        LKTLoadConfig();
+        LKTWriteAppDiag(@"reload");
+        if (gProcName && [gProcName isEqualToString:@"SpringBoard"]) {
+            dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+                @autoreleasepool { LKTRefreshMirrors(NO); }
+            });
+        }
+    }
 }
 
 // ================= 系统配色换肤 =================
@@ -3335,6 +3606,7 @@ static void LKTInstallSettingsHooks(void) {
         // 里明确包含该 App 目录时才会替换它的 UI 素材，见 LKTAllowsNonAppleBundle）。
         gCoreProc = isCore;
         gMainBid = [mainBid copy] ?: @"";
+        if (!isCore) LKTAllowSandboxPaths();
         @try {
             NSBundle *mb = [NSBundle mainBundle];
             NSString *exe = [mb objectForInfoDictionaryKey:@"CFBundleExecutable"];
@@ -3388,6 +3660,19 @@ static void LKTInstallSettingsHooks(void) {
             }
         }
         LKTLoadConfig();
+        if ([gProcName isEqualToString:@"SpringBoard"]) {
+            LKTInstallMirrorServer();
+        }
+        if (!gCoreProc && LKTAppContainerRoot().length > 0) {
+            CFNotificationCenterRef m_nc = CFNotificationCenterGetDarwinNotifyCenter();
+            CFNotificationCenterAddObserver(m_nc, NULL, LKTMirrorReadyNotification,
+                                            CFSTR(LKT_MIRROR_READY_NAME), NULL,
+                                            CFNotificationSuspensionBehaviorDeliverImmediately);
+        }
+        LKTWriteAppDiag(@"ctor");
+        if (!gCoreProc && LKTAppContainerRoot().length > 0 && gThemeRoots.count == 0) {
+            LKTRequestAppMirror();
+        }
         if (gDiagEnabled && !gDiagTimer) {
             // 诊断开启时每 2 秒在主队列刷新一次诊断文件，避免统计长期停留在启动早期
             dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,

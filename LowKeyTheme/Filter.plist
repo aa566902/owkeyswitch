@@ -11,6 +11,7 @@
             "AppPredictionWidget",
             "Spotlight",
             "ShareUI",
+            "sharingd",
             "WeatherAppTodayWidget"
         );
     };
