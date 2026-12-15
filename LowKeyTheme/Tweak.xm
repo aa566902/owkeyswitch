@@ -1,6 +1,7 @@
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
+#import <objc/message.h>
 #import <CoreFoundation/CoreFoundation.h>
 #include <notify.h>
 #include <unistd.h>
@@ -21,7 +22,7 @@
 #define LKT_THEMES_DIR_LEGACY @"/var/mobile/Library/Application Support/LowKeyTheme/Themes"
 #define LKT_DIAG_DIR          @"/var/jb/Library/LowKeyTheme/diag"
 
-#define LKT_VERSION           "1.7.29"
+#define LKT_VERSION           "1.7.30"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -1390,6 +1391,32 @@ static UIImage *LKTIconForBundle(NSString *bundleID) {
             if (path) break;
         }
     }
+    if (!path) {
+        // 部分中文主题用 App 的显示名（如「中国电信.png」「微信.png」）而不是 bundleID 命名图标。
+        // 用 LSApplicationProxy 取本地化名称再查一次索引。
+        @try {
+            Class LSCls = NSClassFromString(@"LSApplicationProxy");
+            if (LSCls) {
+                id proxy = nil;
+                SEL selProxy = NSSelectorFromString(@"applicationProxyForIdentifier:");
+                if ([LSCls respondsToSelector:selProxy]) {
+                    proxy = ((id (*)(id, SEL, id))objc_msgSend)((id)LSCls, selProxy, bundleID);
+                }
+                if (proxy) {
+                    for (NSString *selName in @[@"localizedShortName", @"localizedName"]) {
+                        SEL sl = NSSelectorFromString(selName);
+                        if (![proxy respondsToSelector:sl]) continue;
+                        id v = ((id (*)(id, SEL))objc_msgSend)(proxy, sl);
+                        if (![v isKindOfClass:[NSString class]] || ((NSString *)v).length == 0) continue;
+                        NSString *nk = LKTNormalizeIconName((NSString *)v);
+                        if (nk.length == 0) continue;
+                        NSString *np = gIconIndex[nk.lowercaseString];
+                        if (np) { path = np; break; }
+                    }
+                }
+            }
+        } @catch (NSException *e) { (void)e; }
+    }
     UIImage *img = path ? LKTLoadImageAtPath(path, YES) : nil;
     [gImageCache setObject:(img ?: (id)[NSNull null]) forKey:cacheKey];
     LKTNoteIconReq(key, img != nil);
@@ -1447,12 +1474,62 @@ static UIImage *LKTScaledImageToSize(UIImage *img, CGSize size) {
     return img;
 }
 
+// 把主题图缩放到系统原图尺寸（SnowBoard imageWithImage:scaledToSize: 同款逻辑）。
+// 主题素材常是 500x500 的大图（如 UIActivityAirDrop、lock.rotation 的 SF Symbol 替换图），
+// 直接返回会被系统按像素尺寸画出来，表现为「图标特别大」。这里按原图 point 尺寸等比缩放并居中。
+static UIImage *LKTScaleToFitSize(UIImage *img, CGSize size) {
+    if (!img || size.width < 0.5 || size.height < 0.5) return img;
+    if (img.size.width < 0.5 || img.size.height < 0.5) return img;
+    if (fabs(img.size.width - size.width) < 0.75 && fabs(img.size.height - size.height) < 0.75) return img;
+    @try {
+        CGFloat scale = [UIScreen mainScreen].scale;
+        if (scale < 1.0) scale = 1.0;
+        CGFloat sw = size.width / img.size.width;
+        CGFloat sh = size.height / img.size.height;
+        CGFloat k = MIN(sw, sh);
+        CGFloat w = img.size.width * k, h = img.size.height * k;
+        UIGraphicsBeginImageContextWithOptions(size, NO, scale);
+        [img drawInRect:CGRectMake((size.width - w) / 2.0, (size.height - h) / 2.0, w, h)];
+        UIImage *out = UIGraphicsGetImageFromCurrentImageContext();
+        UIGraphicsEndImageContext();
+        if (out) {
+            LKTKeepImage([NSString stringWithFormat:@"uifit|%p|%.1fx%.1f", img, size.width, size.height], out);
+            return out;
+        }
+    } @catch (NSException *e) { (void)e; }
+    return img;
+}
+
+// 直接按像素把 CGImage 缩放到目标尺寸（供 CUIThemeRendition 返回 CGImageRef 用）
+static CGImageRef LKTCreateScaledCGImage(CGImageRef src, size_t tw, size_t th) {
+    if (!src || tw == 0 || th == 0) return NULL;
+    @try {
+        size_t sw = CGImageGetWidth(src), sh = CGImageGetHeight(src);
+        if (sw == 0 || sh == 0) return NULL;
+        if (sw == tw && sh == th) return CGImageRetain(src);
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        CGContextRef ctx = CGBitmapContextCreate(NULL, tw, th, 8, 0, cs, kCGImageAlphaPremultipliedLast);
+        CGColorSpaceRelease(cs);
+        if (!ctx) return NULL;
+        CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+        double k = MIN((double)tw / (double)sw, (double)th / (double)sh);
+        size_t dw = (size_t)(sw * k), dh = (size_t)(sh * k);
+        if (dw == 0) dw = 1;
+        if (dh == 0) dh = 1;
+        CGContextDrawImage(ctx, CGRectMake(((double)tw - dw) / 2.0, ((double)th - dh) / 2.0, dw, dh), src);
+        CGImageRef out = CGBitmapContextCreateImage(ctx);
+        CGContextRelease(ctx);
+        return out; // +1
+    } @catch (NSException *e) { return NULL; }
+}
+
 // 主题里的设置图标文件名可能是英文资源名（General@3x.png、Bluetooth@3x.png…），
 // 而设置界面行标题在中文系统里是中文（通用、蓝牙…）。这里补一份常见行标题别名，
 // 让 [PSTableCell text] 的中文标题也能命中英文文件名（SnowBoard 遇到这种主题同样会失配）。
 static NSArray<NSString *> *LKTSettingsKeyAliases(NSString *key) {
     if (key.length == 0) return @[];
     static NSDictionary<NSString *, NSArray<NSString *> *> *map = nil;
+    static NSDictionary<NSString *, NSArray<NSString *> *> *mapLower = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         map = @{
@@ -1561,17 +1638,36 @@ static NSArray<NSString *> *LKTSettingsKeyAliases(NSString *key) {
             @"描述文件": @[@"profiles", @"profile"],
             @"媒体与购买项目": @[@"media & purchases"],
             @"订阅": @[@"subscriptions"],
+            // 英文资源名本身的别名（PKIconImageCache key 为英文末段时用）
+            @"personalhotspot": @[@"bluetoothsharing", @"hotspot"],
+            @"bluetoothsharing": @[@"personalhotspot"],
+            @"video": @[@"videos", @"tv"],
+            @"videos": @[@"video", @"tv"],
+            @"podcasts": @[@"podcast"],
+            @"podcast": @[@"podcasts"],
+            @"appstore": @[@"app store"],
+            @"app store": @[@"appstore"],
+            @"china telecom": @[@"中国电信", @"chinatelecom"],
+            @"chinatelecom": @[@"中国电信", @"china telecom"],
+            @"中国电信": @[@"china telecom", @"chinatelecom"],
+            @"中国移动": @[@"china mobile", @"chinamobile"],
+            @"中国联通": @[@"china unicom", @"chinaunicom"],
         };
+        NSMutableDictionary<NSString *, NSArray<NSString *> *> *lower = [NSMutableDictionary dictionary];
+        for (NSString *k in map) lower[k.lowercaseString] = map[k];
+        mapLower = [lower copy];
     });
-    NSArray<NSString *> *a = map[key];
-    if (!a) a = map[key.lowercaseString];
+    // key 传入前已被 LKTSettingsIconKey 转成小写（如「面容ID与密码」→「面容id与密码」），
+    // 原表里有大写字母的键（面容ID/App Store/Siri 与搜索…）必须用转小写后的表来查。
+    NSArray<NSString *> *a = map[key] ?: mapLower[key] ?: map[key.lowercaseString];
     if (!a) {
         // 标题里可能带半角/全角空格或不同写法（例如 "Siri 与搜索"），去掉空格再查一次。
         NSString *compact = [key stringByReplacingOccurrencesOfString:@" " withString:@""];
         compact = [compact stringByReplacingOccurrencesOfString:@"\u00a0" withString:@""];
         compact = [compact stringByReplacingOccurrencesOfString:@"\u3000" withString:@""];
         if (compact.length > 0 && ![compact isEqualToString:key]) {
-            a = map[compact] ?: map[compact.lowercaseString];
+            NSString *cl = compact.lowercaseString;
+            a = map[compact] ?: mapLower[cl] ?: map[compact.lowercaseString];
         }
     }
     return a ?: @[];
@@ -1632,13 +1728,88 @@ static NSString *LKTSettingsLookupPath(NSString *key) {
     return nil;
 }
 
+// 设置里「App 设置项」的图标（邮件/通讯录/备忘录/提醒事项…）不在 preferences-ui-framework 里，
+// 它们在主题的 IconBundles/<bundleID>.png 中。PKIconImageCache 的 key 却是 "Mail"、"Contacts" 这种短名。
+// 这里把设置 key 映射到 app bundle id，查不到设置图标时兜底用主题里的 App 图标。
+static NSString *LKTAppBundleForKey(NSString *key) {
+    if (key.length == 0) return nil;
+    static NSDictionary<NSString *, NSString *> *m = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        m = @{
+            @"mail": @"com.apple.mobilemail",
+            @"contacts": @"com.apple.MobileAddressBook",
+            @"notes": @"com.apple.mobilenotes",
+            @"reminders": @"com.apple.reminders",
+            @"freeform": @"com.apple.freeform",
+            @"phone": @"com.apple.mobilephone",
+            @"messages": @"com.apple.MobileSMS",
+            @"stocks": @"com.apple.stocks",
+            @"weather": @"com.apple.weather",
+            @"translate": @"com.apple.Translate",
+            @"maps": @"com.apple.Maps",
+            @"compass": @"com.apple.compass",
+            @"measure": @"com.apple.measure",
+            @"shortcuts": @"com.apple.shortcuts",
+            @"health": @"com.apple.Health",
+            @"classkit": @"com.apple.ClassKit",
+            @"video": @"com.apple.videos",
+            @"videos": @"com.apple.videos",
+            @"photos": @"com.apple.mobileslideshow",
+            @"podcasts": @"com.apple.podcasts",
+            @"camera": @"com.apple.camera",
+            @"facetime": @"com.apple.facetime",
+            @"calendar": @"com.apple.mobilecal",
+            @"tv": @"com.apple.tv",
+            @"tvapp": @"com.apple.tv",
+            @"books": @"com.apple.iBooks",
+            @"ibooks": @"com.apple.iBooks",
+            @"safari": @"com.apple.mobilesafari",
+            @"news": @"com.apple.news",
+            @"music": @"com.apple.Music",
+            @"voicememos": @"com.apple.VoiceMemos",
+            @"wallet": @"com.apple.Passbook",
+            @"home": @"com.apple.Home",
+            @"homedata": @"com.apple.Home",
+            @"gamecenter": @"com.apple.gamecenter",
+            @"appstore": @"com.apple.AppStore",
+            @"中国电信": @"com.apple.ChinaTelecom",
+            @"china telecom": @"com.apple.ChinaTelecom",
+            @"chinatelecom": @"com.apple.ChinaTelecom",
+            @"中国移动": @"com.apple.ChinaMobile",
+            @"china mobile": @"com.apple.ChinaMobile",
+            @"中国联通": @"com.apple.ChinaUnicom",
+            @"china unicom": @"com.apple.ChinaUnicom",
+        };
+    });
+    NSString *bid = m[key];
+    if (!bid) bid = m[key.lowercaseString];
+    return bid;
+}
+
+static NSString *LKTAppBundleForSettingsKey(NSString *key) {
+    NSString *bid = LKTAppBundleForKey(key);
+    if (bid) return bid;
+    for (NSString *alias in LKTSettingsKeyAliases(key)) {
+        bid = LKTAppBundleForKey(alias);
+        if (bid) return bid;
+    }
+    return nil;
+}
+
 static UIImage *LKTThemedSettingsIconForName(NSString *name) {
     if (!gEnabled || gPanelBypass || ![name isKindOfClass:[NSString class]] || name.length == 0) return nil;
     NSString *key = LKTSettingsIconKey(name);
     if (key.length == 0) return nil;
     NSString *hitPath = LKTSettingsLookupPath(key);
-    if (!hitPath) return nil;
-    return LKTLoadImageAtPath(hitPath, NO);
+    if (hitPath) return LKTLoadImageAtPath(hitPath, NO);
+    // 设置图标库里没有 → 试 App 图标（IconBundles），失败则返回 nil 保持原图。
+    NSString *bid = LKTAppBundleForSettingsKey(key);
+    if (bid.length) {
+        UIImage *icon = LKTIconForBundle(bid);
+        if (icon) return icon;
+    }
+    return nil;
 }
 
 static UIImage *LKTImageNamedWithBundleUnsafe(NSString *name, NSString *bundleID) {
@@ -2091,7 +2262,10 @@ static UIImage *LKTThemedIconForBid(NSString *bid) {
     UIImage *t = LKTImageNamed(name);
     LKTStat(@"ui.imageNamed:", t != nil);
     LKTNoteUIReq(@"named", name, t != nil);
-    if (t) return t;
+    if (t) {
+        UIImage *orig = %orig;
+        return LKTScaleToFitSize(t, orig.size);
+    }
     LKTNoteUIMiss(name, nil);
     return %orig;
 }
@@ -2101,7 +2275,10 @@ static UIImage *LKTThemedIconForBid(NSString *bid) {
     UIImage *t = LKTImageNamedWithBundle(name, bid);
     LKTStat(@"ui.imageNamedInBundle:", t != nil);
     LKTNoteUIReq(@"bundle", name, t != nil);
-    if (t) return t;
+    if (t) {
+        UIImage *orig = %orig;
+        return LKTScaleToFitSize(t, orig.size);
+    }
     LKTNoteUIMiss(name, bid);
     return %orig;
 }
@@ -2111,7 +2288,10 @@ static UIImage *LKTThemedIconForBid(NSString *bid) {
     UIImage *t = LKTImageNamedWithBundle(name, bid);
     LKTStat(@"ui.imageNamedInBundle:", t != nil);
     LKTNoteUIReq(@"bundle", name, t != nil);
-    if (t) return t;
+    if (t) {
+        UIImage *orig = %orig;
+        return LKTScaleToFitSize(t, orig.size);
+    }
     LKTNoteUIMiss(name, bid);
     return %orig;
 }
@@ -2121,7 +2301,10 @@ static UIImage *LKTThemedIconForBid(NSString *bid) {
     UIImage *t = LKTImageNamedWithBundle(name, bid);
     LKTStat(@"ui.imageNamedInBundleCfg:", t != nil);
     LKTNoteUIReq(@"bundleCfg", name, t != nil);
-    if (t) return t;
+    if (t) {
+        UIImage *orig = %orig;
+        return LKTScaleToFitSize(t, orig.size);
+    }
     LKTNoteUIMiss(name, bid);
     return %orig;
 }
@@ -2131,7 +2314,10 @@ static UIImage *LKTThemedIconForBid(NSString *bid) {
     UIImage *t = LKTImageNamedWithBundle(name, bid);
     LKTStat(@"ui.imageNamedInBundleVar:", t != nil);
     LKTNoteUIReq(@"bundleVar", name, t != nil);
-    if (t) return t;
+    if (t) {
+        UIImage *orig = %orig;
+        return LKTScaleToFitSize(t, orig.size);
+    }
     LKTNoteUIMiss(name, bid);
     return %orig;
 }
@@ -2139,7 +2325,10 @@ static UIImage *LKTThemedIconForBid(NSString *bid) {
     UIImage *t = LKTImageNamedWithBundle(name, inBid);
     LKTStat(@"ui.imageNamedInBundleId:", t != nil);
     LKTNoteUIReq(@"bundleId", name, t != nil);
-    if (t) return t;
+    if (t) {
+        UIImage *orig = %orig;
+        return LKTScaleToFitSize(t, orig.size);
+    }
     LKTNoteUIMiss(name, inBid);
     return %orig;
 }
@@ -2147,35 +2336,50 @@ static UIImage *LKTThemedIconForBid(NSString *bid) {
     UIImage *t = LKTImageNamed(name);
     LKTStat(@"ui._imageNamedWithTrait:", t != nil);
     LKTNoteUIReq(@"privateNamed", name, t != nil);
-    if (t) return t;
+    if (t) {
+        UIImage *orig = %orig;
+        return LKTScaleToFitSize(t, orig.size);
+    }
     return %orig;
 }
 + (UIImage *)systemImageNamed:(NSString *)name {
     UIImage *t = LKTImageNamed(name);
     LKTStat(@"ui.systemImageNamed:", t != nil);
     LKTNoteUIReq(@"sym", name, t != nil);
-    if (t) return t;
+    if (t) {
+        UIImage *orig = %orig;
+        return LKTScaleToFitSize(t, orig.size);
+    }
     return %orig;
 }
 + (UIImage *)systemImageNamed:(NSString *)name withConfiguration:(id)configuration {
     UIImage *t = LKTImageNamed(name);
     LKTStat(@"ui.systemImageNamedCfg:", t != nil);
     LKTNoteUIReq(@"symCfg", name, t != nil);
-    if (t) return t;
+    if (t) {
+        UIImage *orig = %orig;
+        return LKTScaleToFitSize(t, orig.size);
+    }
     return %orig;
 }
 + (UIImage *)systemImageNamed:(NSString *)name compatibleWithTraitCollection:(id)trait {
     UIImage *t = LKTImageNamed(name);
     LKTStat(@"ui.systemImageNamedTrait:", t != nil);
     LKTNoteUIReq(@"symTrait", name, t != nil);
-    if (t) return t;
+    if (t) {
+        UIImage *orig = %orig;
+        return LKTScaleToFitSize(t, orig.size);
+    }
     return %orig;
 }
 + (UIImage *)systemImageNamed:(NSString *)name variableValue:(double)value withConfiguration:(id)configuration {
     UIImage *t = LKTImageNamed(name);
     LKTStat(@"ui.systemImageNamedVar:", t != nil);
     LKTNoteUIReq(@"symVar", name, t != nil);
-    if (t) return t;
+    if (t) {
+        UIImage *orig = %orig;
+        return LKTScaleToFitSize(t, orig.size);
+    }
     return %orig;
 }
 + (UIImage *)imageWithContentsOfFile:(NSString *)path {
@@ -2312,7 +2516,10 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
     UIImage *t = LKTImageNamed(name);
     LKTStat(@"ui.assetManager:", t != nil);
     LKTNoteUIReq(@"asset", name.length ? name : @"(nil)", t != nil);
-    if (t) return t;
+    if (t) {
+        UIImage *orig = %orig;
+        return LKTScaleToFitSize(t, orig.size);
+    }
     LKTNoteUIMiss(name, @"<asset>");
     return %orig;
 }
@@ -2320,14 +2527,20 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
     UIImage *t = LKTImageNamed(name);
     LKTStat(@"ui.assetManagerCfg:", t != nil);
     LKTNoteUIReq(@"assetCfg", name, t != nil);
-    if (t) return t;
+    if (t) {
+        UIImage *orig = %orig;
+        return LKTScaleToFitSize(t, orig.size);
+    }
     return %orig;
 }
 - (UIImage *)imageNamed:(NSString *)name {
     UIImage *t = LKTImageNamed(name);
     LKTStat(@"ui.assetManagerSimple:", t != nil);
     LKTNoteUIReq(@"assetSimple", name, t != nil);
-    if (t) return t;
+    if (t) {
+        UIImage *orig = %orig;
+        return LKTScaleToFitSize(t, orig.size);
+    }
     return %orig;
 }
 %end
@@ -2365,7 +2578,24 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
                     if (t) [gImageCache setObject:t forKey:ck];
                 }
                 if (t && t.CGImage) {
-                    CGImageRef held = LKTHoldCGImage(nm.lowercaseString, t.CGImage);
+                    // 按系统原 rendition 的像素尺寸缩放主题图：主题素材常是 500x500 大图，
+                    // 直接返回 CGImage 会被当成 1x 原尺寸绘制（控制中心方向锁等图标巨大）。
+                    CGImageRef orig = %orig;
+                    CGImageRef use = t.CGImage;
+                    CGImageRef scaled = NULL;
+                    if (orig) {
+                        size_t ow = CGImageGetWidth(orig), oh = CGImageGetHeight(orig);
+                        if (ow > 0 && oh > 0) {
+                            scaled = LKTCreateScaledCGImage(t.CGImage, ow, oh);
+                            if (scaled) use = scaled;
+                        }
+                    }
+                    CGRect d = CGRectZero;
+                    if (orig) d = CGRectMake(0, 0, CGImageGetWidth(orig), CGImageGetHeight(orig));
+                    CGImageRef held = LKTHoldCGImage((d.size.width > 0)
+                        ? [NSString stringWithFormat:@"%@|%dx%d", nm.lowercaseString, (int)d.size.width, (int)d.size.height]
+                        : nm.lowercaseString, use);
+                    if (scaled) CGImageRelease(scaled);
                     if (held) return held;
                 }
             }
@@ -2381,7 +2611,10 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
         UIImage *t = LKTImageNamed(nm);
         LKTStat(@"ui.CUINamedImage:", t != nil);
         LKTNoteUIReq(@"cui", nm, t != nil);
-        if (t) return t;
+        if (t) {
+            UIImage *orig = %orig;
+            return LKTScaleToFitSize(t, orig.size);
+        }
         if (nm.length > 0) LKTNoteUIMiss(nm, nil);
     }
     return %orig;
@@ -2392,8 +2625,11 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
         UIImage *t = LKTImageNamed(nm);
         LKTStat(@"ui.CUINamedImage.image:", t != nil);
         LKTNoteUIReq(@"cuiImg", nm, t != nil);
-        if (!t && nm.length > 0) LKTNoteUIMiss(nm, nil);
-        if (t) return t;
+        if (t) {
+            UIImage *orig = %orig;
+            return LKTScaleToFitSize(t, orig.size);
+        }
+        if (nm.length > 0) LKTNoteUIMiss(nm, nil);
     }
     return %orig;
 }
@@ -2402,7 +2638,10 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
         NSString *nm = LKTNameOfNamedImage(self);
         UIImage *t = LKTImageNamed(nm);
         LKTStat(@"ui.CUINamedImage.croppedImage:", t != nil);
-        if (t) return t;
+        if (t) {
+            UIImage *orig = %orig;
+            return LKTScaleToFitSize(t, orig.size);
+        }
     }
     return %orig;
 }
@@ -2575,32 +2814,78 @@ static void LKTReloadNotification(CFNotificationCenterRef center, void *observer
 - (UIImage *)_activitySettingsImage;
 @end
 
+static NSString *LKTActivityTypeOf(id activity) {
+    if (!activity) return nil;
+    for (NSString *k in @[@"activityType", @"activityIdentifier", @"bundleIdentifier", @"type", @"identifier"]) {
+        @try {
+            id v = [activity valueForKey:k];
+            if ([v isKindOfClass:[NSString class]] && ((NSString *)v).length > 0) return (NSString *)v;
+        } @catch (NSException *e) { (void)e; }
+    }
+    return nil;
+}
+
+// 资源名模糊兜底：在全局 UIImages 索引里找包含 token 的键（如 airdrop → UIActivityAirDrop）
+static NSString *LKTUIFindGlobalKeyContaining(NSString *token) {
+    if (token.length < 4 || gUIGlobalIndex.count == 0) return nil;
+    NSString *needle = token.lowercaseString;
+    NSString *bestKey = nil;
+    NSString *bestPath = nil;
+    for (NSString *k in gUIGlobalIndex) {
+        if ([k rangeOfString:needle].location == NSNotFound) continue;
+        if (!bestKey || k.length < bestKey.length) { bestKey = k; bestPath = gUIGlobalIndex[k]; }
+    }
+    return bestPath;
+}
+
 static UIImage *LKTThemedActivityImage(id activity) {
     if (!activity) return nil;
     NSMutableArray<NSString *> *names = [NSMutableArray array];
+    NSMutableArray<NSString *> *tokens = [NSMutableArray array];
+    void (^addName)(NSString *) = ^(NSString *n) {
+        if ([n isKindOfClass:[NSString class]] && n.length > 0 && ![names containsObject:n]) [names addObject:n];
+    };
+    void (^handleType)(NSString *) = ^(NSString *type) {
+        if (![type isKindOfClass:[NSString class]] || type.length == 0) return;
+        NSString *last = [type componentsSeparatedByString:@"."].lastObject;
+        if (last.length) {
+            addName([@"UIActivity" stringByAppendingString:last]);
+            addName(last);
+            [tokens addObject:last];
+        }
+        addName(type);
+    };
     @try {
-        NSString *type = nil;
-        if ([activity respondsToSelector:NSSelectorFromString(@"activityType")]) {
-            @try {
-                id v = [activity valueForKey:@"activityType"];
-                if ([v isKindOfClass:[NSString class]]) type = v;
-            } @catch (NSException *e) { (void)e; }
-        }
-        if (type.length) {
-            NSString *last = [type componentsSeparatedByString:@"."].lastObject;
-            if (last.length) {
-                [names addObject:[@"UIActivity" stringByAppendingString:last]];
-                [names addObject:last];
-            }
-            [names addObject:type];
-        }
+        handleType(LKTActivityTypeOf(activity));
         NSString *cn = NSStringFromClass([activity class]);
         if (cn.length) {
-            [names addObject:cn];
+            addName(cn);
             if ([cn hasPrefix:@"UI"] && [cn hasSuffix:@"Activity"] && cn.length > 12) {
                 NSString *mid = [cn substringWithRange:NSMakeRange(2, cn.length - 10)];
-                [names addObject:[@"UIActivity" stringByAppendingString:mid]];
-                [names addObject:mid];
+                addName([@"UIActivity" stringByAppendingString:mid]);
+                addName(mid);
+                [tokens addObject:mid];
+            }
+            if ([cn hasSuffix:@"Activity"] && cn.length > 8) {
+                NSString *mid = [cn substringToIndex:cn.length - 8];
+                addName([@"UIActivity" stringByAppendingString:mid]);
+                [tokens addObject:mid];
+            }
+            // SUIHostActivityProxy / 其他代理类：类型名以类名体现
+            if ([cn rangeOfString:@"Proxy"].location != NSNotFound) {
+                for (NSString *k in @[@"activity", @"_activity", @"activityProxy", @"_activityProxy"]) {
+                    @try {
+                        id inner = [activity valueForKey:k];
+                        if (inner && inner != activity) handleType(LKTActivityTypeOf(inner));
+                        if (inner && ![inner isKindOfClass:[NSString class]]) {
+                            NSString *icn = NSStringFromClass([inner class]);
+                            if (icn.length) {
+                                addName(icn);
+                                addName([@"UIActivity" stringByAppendingString:icn]);
+                            }
+                        }
+                    } @catch (NSException *e) { (void)e; }
+                }
             }
         }
     } @catch (NSException *e) { (void)e; }
@@ -2608,6 +2893,19 @@ static UIImage *LKTThemedActivityImage(id activity) {
         if (n.length == 0) continue;
         UIImage *img = LKTImageNamed(n);
         if (img) return img;
+    }
+    // 模糊兜底：AirDrop → 全局索引里包含 airdrop 的图
+    for (NSString *tk in tokens) {
+        if (tk.length < 4) continue;
+        NSString *low = tk.lowercaseString;
+        if ([low isEqualToString:@"airdrop"] || [low isEqualToString:@"message"] || [low isEqualToString:@"mail"] ||
+            [low isEqualToString:@"copy"] || [low isEqualToString:@"print"] || [low isEqualToString:@"save"]) {
+            NSString *path = LKTUIFindGlobalKeyContaining(low);
+            if (path) {
+                UIImage *img = LKTLoadImageAtPath(path, NO);
+                if (img) return img;
+            }
+        }
     }
     return nil;
 }
@@ -2618,7 +2916,7 @@ static UIImage *LKTThemedActivityImage(id activity) {
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         UIImage *t = LKTImageNamed(@"UISwitchKnob");
         LKTStat(@"ui.switchKnob:", t != nil);
-        if (t) return t;
+        if (t) { UIImage *orig = %orig; return LKTScaleToFitSize(t, orig.size); }
     }
     return %orig;
 }
@@ -2628,7 +2926,7 @@ static UIImage *LKTThemedActivityImage(id activity) {
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         UIImage *t = LKTImageNamed(@"UISliderKnob");
         LKTStat(@"ui.sliderKnob:", t != nil);
-        if (t) return t;
+        if (t) { UIImage *orig = %orig; return LKTScaleToFitSize(t, orig.size); }
     }
     return %orig;
 }
@@ -2638,7 +2936,7 @@ static UIImage *LKTThemedActivityImage(id activity) {
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         UIImage *t = LKTThemedActivityImage(self);
         LKTStat(@"ui.activityIcon:", t != nil);
-        if (t) return t;
+        if (t) { UIImage *orig = %orig; return LKTScaleToFitSize(t, orig.size); }
     }
     return %orig;
 }
@@ -2646,7 +2944,7 @@ static UIImage *LKTThemedActivityImage(id activity) {
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         UIImage *t = LKTThemedActivityImage(self);
         LKTStat(@"ui.activitySettingsIcon:", t != nil);
-        if (t) return t;
+        if (t) { UIImage *orig = %orig; return LKTScaleToFitSize(t, orig.size); }
     }
     return %orig;
 }
@@ -2659,7 +2957,7 @@ static UIImage *LKTThemedActivityImage(id activity) {
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         UIImage *t = LKTThemedActivityImage(self);
         LKTStat(@"ui.shareActivityIcon:", t != nil);
-        if (t) return t;
+        if (t) { UIImage *orig = %orig; return LKTScaleToFitSize(t, orig.size); }
     }
     return %orig;
 }
@@ -2667,7 +2965,7 @@ static UIImage *LKTThemedActivityImage(id activity) {
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         UIImage *t = LKTThemedActivityImage(self);
         LKTStat(@"ui.shareActivitySettingsIcon:", t != nil);
-        if (t) return t;
+        if (t) { UIImage *orig = %orig; return LKTScaleToFitSize(t, orig.size); }
     }
     return %orig;
 }
