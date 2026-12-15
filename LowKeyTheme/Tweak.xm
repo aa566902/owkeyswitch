@@ -21,7 +21,7 @@
 #define LKT_THEMES_DIR_LEGACY @"/var/mobile/Library/Application Support/LowKeyTheme/Themes"
 #define LKT_DIAG_DIR          @"/var/jb/Library/LowKeyTheme/diag"
 
-#define LKT_VERSION           "1.7.28"
+#define LKT_VERSION           "1.7.29"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -80,6 +80,8 @@ static BOOL          gSettingsIconHooksInited = NO;
 static BOOL          gTableCellHooksInited = NO;
 static BOOL          gCoreUIHooksInited = NO;
 static BOOL          gPrefsVCHooksInited = NO;
+static BOOL          gExtraUIKitHooksInited = NO;
+static BOOL          gShareUIHooksInited = NO;
 static volatile int  gPKEnterCount = 0;   // PKIconImageCache imageForKey: 进入次数（诊断 hook 是否生效）
 static volatile int  gTCEnterCount = 0;   // PSTableCell setIcon: 进入次数
 static volatile int  gTCNilCount = 0;     // setIcon 传入 nil 次数
@@ -548,6 +550,10 @@ static void LKTWriteDiag(void) {
          objc_getClass("PKIconImageCache") != NULL, objc_getClass("PSTableCell") != NULL,
          objc_getClass("CUINamedImage") != NULL, objc_getClass("PSUIPrefsListController") != NULL,
          gPKEnterCount, gTCEnterCount, gTCNilCount, gTCNoTextCount];
+        [text appendFormat:@"uk=%d shareui=%d | clsSwitch=%d clsSlider=%d clsActivity=%d\n",
+         gExtraUIKitHooksInited ? 1 : 0, gShareUIHooksInited ? 1 : 0,
+         objc_getClass("UISwitchModernVisualElement") != NULL,
+         objc_getClass("UISlider") != NULL, objc_getClass("UIActivity") != NULL];
         if (gDiagMaskFiles.length) [text appendFormat:@"maskFiles=%@\n", gDiagMaskFiles];
         if (gDiagSbhDump.length) [text appendFormat:@"sbhDump=%@\n", gDiagSbhDump];
         if (gDiagIVDump.length) [text appendFormat:@"ivDump=%@\n", gDiagIVDump];
@@ -1455,11 +1461,14 @@ static NSArray<NSString *> *LKTSettingsKeyAliases(NSString *key) {
             @"无线局域网": @[@"wifi", @"wi-fi"],
             @"蜂窝网络": @[@"cellulardata", @"cellular"],
             @"个人热点": @[@"personalhotspot", @"bluetoothsharing"],
+            @"飞行模式": @[@"airplanemode", @"airplane"],
             @"通知": @[@"notificationcenter", @"notifications"],
             @"声音与触感": @[@"sounds", @"sound"],
+            @"声音": @[@"sounds", @"sound"],
             @"专注模式": @[@"dnd", @"focus"],
             @"屏幕使用时间": @[@"screentime"],
             @"电池": @[@"batteryusage", @"battery"],
+            @"电池健康": @[@"batteryhealth", @"batteryusage"],
             @"隐私与安全性": @[@"privacy"],
             @"隐私": @[@"privacy"],
             @"控制中心": @[@"controlcenter"],
@@ -1467,12 +1476,26 @@ static NSArray<NSString *> *LKTSettingsKeyAliases(NSString *key) {
             @"显示与亮度": @[@"display"],
             @"主屏幕与锁定屏幕": @[@"homescreen", @"wallpaper"],
             @"主屏幕与 App 资源库": @[@"homescreen"],
+            @"主屏幕": @[@"homescreen"],
             @"墙纸": @[@"wallpaper"],
             @"辅助功能": @[@"accessibility"],
             @"面容 ID 与密码": @[@"faceid"],
+            @"面容ID与密码": @[@"faceid"],
+            @"面容ID与注视": @[@"faceid"],
             @"触控 ID 与密码": @[@"touchid", @"faceid"],
             @"紧急 SOS": @[@"sos"],
+            @"紧急SOS": @[@"sos"],
             @"暴露通知": @[@"exposure notifications", @"exposurenotification"],
+            @"Siri": @[@"siri"],
+            @"Siri与搜索": @[@"siri"],
+            @"Siri 与搜索": @[@"siri"],
+            @"隔空投送": @[@"airdrop"],
+            @"隔空播放": @[@"airplay"],
+            @"画中画": @[@"pip", @"pictureinpicture"],
+            @"VPN": @[@"vpn"],
+            @"蜂窝数据选项": @[@"cellulardataoptions", @"cellulardata"],
+            @"后台 App 刷新": @[@"backgroundapprefresh", @"backgroundrefresh"],
+            @"后台App刷新": @[@"backgroundapprefresh", @"backgroundrefresh"],
             @"信息": @[@"messages"],
             @"电话": @[@"phone"],
             @"邮件": @[@"mail"],
@@ -1485,20 +1508,72 @@ static NSArray<NSString *> *LKTSettingsKeyAliases(NSString *key) {
             @"音乐": @[@"music"],
             @"App Store": @[@"appstore", @"app store"],
             @"钱包与 Apple Pay": @[@"wallet", @"passbook"],
+            @"钱包": @[@"wallet", @"passbook"],
             @"密码": @[@"passwords", @"passcodedot-full"],
             @"Apple ID": @[@"appleaccount", @"apple id", @"appleaccountsettings"],
+            @"iCloud": @[@"icloud", @"appleaccount"],
+            @"家人共享": @[@"family"],
+            @"家庭": @[@"family"],
+            @"查找": @[@"findmy", @"appleaccountui"],
             @"关于本机": @[@"general"],
             @"软件更新": @[@"softwareupdate", @"general"],
+            @"储存空间": @[@"storage", @"general"],
+            @"iPhone 储存空间": @[@"storage", @"general"],
             @"应用": @[@"apps"],
             @"搜索": @[@"search"],
             @"键盘": @[@"keyboard"],
+            @"字体": @[@"fonts", @"font"],
             @"语言与地区": @[@"language", @"language & region"],
-            @"日期与时间": @[@"date & time"],
+            @"语言": @[@"language", @"language & region"],
+            @"日期与时间": @[@"date & time", @"dateandtime"],
+            @"词典": @[@"dictionary"],
             @"传输或还原 iPhone": @[@"reset"],
+            @"还原": @[@"reset"],
+            @"触控": @[@"touch"],
+            @"定位服务": @[@"locationservices", @"location"],
+            @"本地网络": @[@"localnetwork"],
+            @"跟踪": @[@"tracking"],
+            @"分析": @[@"analytics"],
+            @"广告": @[@"advertising"],
+            @"安全检查": @[@"safetycheck"],
+            @"旁白": @[@"voiceover"],
+            @"缩放": @[@"zoom"],
+            @"切换控制": @[@"switchcontrol"],
+            @"引导式访问": @[@"guidedaccess"],
+            @"动态效果": @[@"motion"],
+            @"语音控制": @[@"voicecontrol"],
+            @"语音识别": @[@"speechrecognition"],
+            @"音频／视觉": @[@"audiovisual", @"audio"],
+            @"音频视觉": @[@"audiovisual", @"audio"],
+            @"字幕与隐藏式字幕": @[@"subtitles & captioning", @"subtitles"],
+            @"朗读内容": @[@"spokencontent"],
+            @"助听设备": @[@"hearingdevices", @"hearing"],
+            @"辅助功能快捷键": @[@"accessibilityshortcut"],
+            @"自动锁定": @[@"autolock", @"display"],
+            @"原彩显示": @[@"truetone", @"display"],
+            @"夜览": @[@"nightshift", @"display"],
+            @"内容和隐私访问限制": @[@"contentprivacy", @"screentime"],
+            @"内容与隐私限制": @[@"contentprivacy", @"screentime"],
+            @"应用限额": @[@"applimit", @"screentime"],
+            @"停用时间": @[@"downtime", @"screentime"],
+            @"始终允许": @[@"alwaysallowed", @"screentime"],
+            @"CarPlay": @[@"carplay"],
+            @"描述文件": @[@"profiles", @"profile"],
+            @"媒体与购买项目": @[@"media & purchases"],
+            @"订阅": @[@"subscriptions"],
         };
     });
     NSArray<NSString *> *a = map[key];
     if (!a) a = map[key.lowercaseString];
+    if (!a) {
+        // 标题里可能带半角/全角空格或不同写法（例如 "Siri 与搜索"），去掉空格再查一次。
+        NSString *compact = [key stringByReplacingOccurrencesOfString:@" " withString:@""];
+        compact = [compact stringByReplacingOccurrencesOfString:@"\u00a0" withString:@""];
+        compact = [compact stringByReplacingOccurrencesOfString:@"\u3000" withString:@""];
+        if (compact.length > 0 && ![compact isEqualToString:key]) {
+            a = map[compact] ?: map[compact.lowercaseString];
+        }
+    }
     return a ?: @[];
 }
 
@@ -2480,6 +2555,125 @@ static void LKTReloadNotification(CFNotificationCenterRef center, void *observer
 %end
 %end
 
+// ================= 额外系统 UI 控件皮肤（照搬 SnowBoard aaaSnowBoardUISB 的控件 hook） =================
+// SnowBoard 除了 UIImage/NSBundle/CoreUI 外还单独 hook 了开关、滑块、分享面板图标：
+//   UISwitchModernVisualElement -_effectiveThumbImage        -> UISwitchKnob
+//   UISlider +_modernThumbImageWithTraitCollection:tintColor: -> UISliderKnob
+//   UIActivity / SUIHostActivityProxy -_activityImage        -> UIActivity<Type>
+@interface UISwitchModernVisualElement : NSObject
+- (UIImage *)_effectiveThumbImage;
+@end
+@interface UISlider (LKTPrivate)
++ (UIImage *)_modernThumbImageWithTraitCollection:(id)trait tintColor:(id)color;
+@end
+@interface UIActivity (LKTPrivate)
+- (UIImage *)_activityImage;
+- (UIImage *)_activitySettingsImage;
+@end
+@interface SUIHostActivityProxy : NSObject
+- (UIImage *)_activityImage;
+- (UIImage *)_activitySettingsImage;
+@end
+
+static UIImage *LKTThemedActivityImage(id activity) {
+    if (!activity) return nil;
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    @try {
+        NSString *type = nil;
+        if ([activity respondsToSelector:NSSelectorFromString(@"activityType")]) {
+            @try {
+                id v = [activity valueForKey:@"activityType"];
+                if ([v isKindOfClass:[NSString class]]) type = v;
+            } @catch (NSException *e) { (void)e; }
+        }
+        if (type.length) {
+            NSString *last = [type componentsSeparatedByString:@"."].lastObject;
+            if (last.length) {
+                [names addObject:[@"UIActivity" stringByAppendingString:last]];
+                [names addObject:last];
+            }
+            [names addObject:type];
+        }
+        NSString *cn = NSStringFromClass([activity class]);
+        if (cn.length) {
+            [names addObject:cn];
+            if ([cn hasPrefix:@"UI"] && [cn hasSuffix:@"Activity"] && cn.length > 12) {
+                NSString *mid = [cn substringWithRange:NSMakeRange(2, cn.length - 10)];
+                [names addObject:[@"UIActivity" stringByAppendingString:mid]];
+                [names addObject:mid];
+            }
+        }
+    } @catch (NSException *e) { (void)e; }
+    for (NSString *n in names) {
+        if (n.length == 0) continue;
+        UIImage *img = LKTImageNamed(n);
+        if (img) return img;
+    }
+    return nil;
+}
+
+%group ExtraUIKitHooks
+%hook UISwitchModernVisualElement
+- (UIImage *)_effectiveThumbImage {
+    if (gEnabled && !tLKTLoading && !gPanelBypass) {
+        UIImage *t = LKTImageNamed(@"UISwitchKnob");
+        LKTStat(@"ui.switchKnob:", t != nil);
+        if (t) return t;
+    }
+    return %orig;
+}
+%end
+%hook UISlider
++ (UIImage *)_modernThumbImageWithTraitCollection:(id)trait tintColor:(id)color {
+    if (gEnabled && !tLKTLoading && !gPanelBypass) {
+        UIImage *t = LKTImageNamed(@"UISliderKnob");
+        LKTStat(@"ui.sliderKnob:", t != nil);
+        if (t) return t;
+    }
+    return %orig;
+}
+%end
+%hook UIActivity
+- (UIImage *)_activityImage {
+    if (gEnabled && !tLKTLoading && !gPanelBypass) {
+        UIImage *t = LKTThemedActivityImage(self);
+        LKTStat(@"ui.activityIcon:", t != nil);
+        if (t) return t;
+    }
+    return %orig;
+}
+- (UIImage *)_activitySettingsImage {
+    if (gEnabled && !tLKTLoading && !gPanelBypass) {
+        UIImage *t = LKTThemedActivityImage(self);
+        LKTStat(@"ui.activitySettingsIcon:", t != nil);
+        if (t) return t;
+    }
+    return %orig;
+}
+%end
+%end
+
+%group ShareUIHooks
+%hook SUIHostActivityProxy
+- (UIImage *)_activityImage {
+    if (gEnabled && !tLKTLoading && !gPanelBypass) {
+        UIImage *t = LKTThemedActivityImage(self);
+        LKTStat(@"ui.shareActivityIcon:", t != nil);
+        if (t) return t;
+    }
+    return %orig;
+}
+- (UIImage *)_activitySettingsImage {
+    if (gEnabled && !tLKTLoading && !gPanelBypass) {
+        UIImage *t = LKTThemedActivityImage(self);
+        LKTStat(@"ui.shareActivitySettingsIcon:", t != nil);
+        if (t) return t;
+    }
+    return %orig;
+}
+%end
+%end
+
 %group PrefsVCHooks
 %hook PSUIPrefsListController
 - (id)init {
@@ -2513,6 +2707,16 @@ static void LKTInstallSettingsHooks(void) {
     if (!gPrefsVCHooksInited && objc_getClass("PSUIPrefsListController") != NULL) {
         %init(PrefsVCHooks);
         gPrefsVCHooksInited = YES;
+    }
+    if (!gExtraUIKitHooksInited && objc_getClass("UISwitchModernVisualElement") != NULL) {
+        if (objc_getClass("UISlider") != NULL && objc_getClass("UIActivity") != NULL) {
+            %init(ExtraUIKitHooks);
+            gExtraUIKitHooksInited = YES;
+        }
+    }
+    if (!gShareUIHooksInited && objc_getClass("SUIHostActivityProxy") != NULL) {
+        %init(ShareUIHooks);
+        gShareUIHooksInited = YES;
     }
 }
 
