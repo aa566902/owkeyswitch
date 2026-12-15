@@ -22,7 +22,7 @@
 #define LKT_THEMES_DIR_LEGACY @"/var/mobile/Library/Application Support/LowKeyTheme/Themes"
 #define LKT_DIAG_DIR          @"/var/jb/Library/LowKeyTheme/diag"
 
-#define LKT_VERSION           "1.7.30"
+#define LKT_VERSION           "1.7.31"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -47,6 +47,16 @@ static NSUInteger    gIconHits = 0;
 static BOOL          gDiagHitWritten = NO;
 static NSDictionary<NSString *, NSString *> *gUIGlobalIndex = nil;
 static NSDictionary<NSString *, NSDictionary<NSString *, NSString *> *> *gUIBundleIndex = nil;
+static NSDictionary<NSString *, NSDictionary<NSString *, NSString *> *> *gUIFoldersIndex = nil;
+static NSDictionary<NSString *, NSString *> *gBundleNormMap = nil;
+static NSDictionary<NSString *, NSString *> *gFolderNormMap = nil;
+static NSMutableDictionary<NSString *, NSArray<NSString *> *> *gAppKeyCache = nil;
+static NSString *gMainBid = nil;
+static NSString *gMainExeNorm = nil;
+static NSString *gMainDisplayNorm = nil;
+static NSString *LKTAppNorm(NSString *s);
+static NSDictionary<NSString *, NSString *> *LKTFindBundleUIMap(NSString *bid);
+static BOOL LKTAllowsNonAppleBundle(NSString *bid);
 static NSDictionary<NSString *, NSString *> *gMaskIndex = nil;
 static BOOL          gDiagEnabled = NO;
 static BOOL          gExtraHooksInstalled = NO;
@@ -1045,6 +1055,7 @@ static void LKTLoadConfig(void) {
     NSMutableDictionary<NSString *, NSString *> *paths = [NSMutableDictionary dictionary];
     NSMutableDictionary<NSString *, NSString *> *uiGlobal = [NSMutableDictionary dictionary];
     NSMutableDictionary<NSString *, NSMutableDictionary<NSString *, NSString *> *> *uiBundles = [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSString *, NSMutableDictionary<NSString *, NSString *> *> *uiFolders = [NSMutableDictionary dictionary];
     NSMutableDictionary<NSString *, NSString *> *masks = [NSMutableDictionary dictionary];
 
     for (NSString *root in roots) {
@@ -1061,6 +1072,7 @@ static void LKTLoadConfig(void) {
 
         NSMutableDictionary<NSString *, NSString *> *rootUIGlobal = [NSMutableDictionary dictionary];
         NSMutableDictionary<NSString *, NSMutableDictionary<NSString *, NSString *> *> *rootUIBundles = [NSMutableDictionary dictionary];
+        NSMutableDictionary<NSString *, NSMutableDictionary<NSString *, NSString *> *> *rootUIFolders = [NSMutableDictionary dictionary];
         NSMutableDictionary<NSString *, NSString *> *rootMasks = [NSMutableDictionary dictionary];
         for (NSString *sub in [fm contentsOfDirectoryAtPath:root error:NULL]) {
             NSString *low = sub.lowercaseString;
@@ -1076,6 +1088,15 @@ static void LKTLoadConfig(void) {
                     if ([fm fileExistsAtPath:bdir isDirectory:&bdDir] && bdDir) {
                         LKTScanAssetDir(bdir, bd.lowercaseString, 3, rootUIGlobal, rootUIBundles);
                     }
+                }
+            } else if ([low isEqualToString:@"folders"]) {
+                // 第三方 App UI 素材：Folders/<AppName 或 bundleid>/<相对路径图片>
+                for (NSString *fd in [fm contentsOfDirectoryAtPath:full error:NULL]) {
+                    if (fd.length == 0 || [fd hasPrefix:@"."]) continue;
+                    NSString *fdir = [full stringByAppendingPathComponent:fd];
+                    BOOL fdDir = NO;
+                    if (![fm fileExistsAtPath:fdir isDirectory:&fdDir] || !fdDir) continue;
+                    LKTScanAssetDir(fdir, fd.lowercaseString, 3, rootUIGlobal, rootUIFolders);
                 }
             } else if ([low isEqualToString:@"mask"] || [low isEqualToString:@"masks"] ||
                        [low isEqualToString:@"iconmask"] || [low isEqualToString:@"maskimages"]) {
@@ -1099,6 +1120,11 @@ static void LKTLoadConfig(void) {
             if (!dest) { dest = [NSMutableDictionary dictionary]; uiBundles[bid] = dest; }
             [dest addEntriesFromDictionary:rootUIBundles[bid]];
         }
+        for (NSString *fd in rootUIFolders) {
+            NSMutableDictionary *dest = uiFolders[fd];
+            if (!dest) { dest = [NSMutableDictionary dictionary]; uiFolders[fd] = dest; }
+            [dest addEntriesFromDictionary:rootUIFolders[fd]];
+        }
         [masks addEntriesFromDictionary:rootMasks];
     }
 
@@ -1112,6 +1138,33 @@ static void LKTLoadConfig(void) {
     gIconIndex = [paths copy];
     gUIGlobalIndex = [uiGlobal copy];
     gUIBundleIndex = [uiBundles copy];
+    gUIFoldersIndex = [uiFolders copy];
+    // 目录名归一映射：支持 mobilephone / MobilePhone.app / com.apple.mobilephone 等不同写法互查
+    NSMutableDictionary<NSString *, NSString *> *bn = [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSString *, NSString *> *fn = [NSMutableDictionary dictionary];
+    for (NSString *k in uiBundles) {
+        NSString *n1 = LKTAppNorm(k);
+        if (n1.length && !bn[n1]) bn[n1] = k;
+        NSString *base = k;
+        for (NSString *suf in @[@".app", @".bundle", @".framework"]) {
+            if ([base hasSuffix:suf]) { base = [base substringToIndex:base.length - suf.length]; break; }
+        }
+        NSString *n2 = LKTAppNorm(base);
+        if (n2.length && !bn[n2]) bn[n2] = k;
+    }
+    for (NSString *k in uiFolders) {
+        NSString *n1 = LKTAppNorm(k);
+        if (n1.length && !fn[n1]) fn[n1] = k;
+        NSString *base = k;
+        for (NSString *suf in @[@".app", @".bundle", @".framework"]) {
+            if ([base hasSuffix:suf]) { base = [base substringToIndex:base.length - suf.length]; break; }
+        }
+        NSString *n2 = LKTAppNorm(base);
+        if (n2.length && !fn[n2]) fn[n2] = k;
+    }
+    gBundleNormMap = [bn copy];
+    gFolderNormMap = [fn copy];
+    if (gAppKeyCache) { @synchronized(gAppKeyCache) { [gAppKeyCache removeAllObjects]; } }
     gMaskIndex = [masks copy];
     gSortedBundleIDs = [[[uiBundles allKeys] sortedArrayUsingSelector:@selector(compare:)] copy];
     @synchronized([NSValue class]) { [gPathCache removeAllObjects]; }
@@ -1191,6 +1244,75 @@ static NSString *LKTUILookupAnyBundle(NSString *key) {
     return nil;
 }
 
+// App/Bundle 名归一：去 .app/.bundle/.framework 扩展名、去 com.apple. 前缀、只保留字母数字和中文。
+static NSString *LKTAppNorm(NSString *s) {
+    if (![s isKindOfClass:[NSString class]] || s.length == 0) return nil;
+    NSString *lo = s.lowercaseString;
+    for (NSString *suf in @[@".app", @".bundle", @".framework", @".appex"]) {
+        if ([lo hasSuffix:suf] && lo.length > suf.length) {
+            lo = [lo substringToIndex:lo.length - suf.length];
+            break;
+        }
+    }
+    if ([lo hasPrefix:@"com.apple."]) lo = [lo substringFromIndex:10];
+    NSMutableString *out = [NSMutableString string];
+    for (NSUInteger i = 0; i < lo.length; i++) {
+        unichar c = [lo characterAtIndex:i];
+        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c > 127) [out appendFormat:@"%C", c];
+    }
+    return out.length ? [out copy] : nil;
+}
+
+static NSArray<NSString *> *LKTCandidateKeysForApp(NSString *bid) {
+    if (![bid isKindOfClass:[NSString class]] || bid.length == 0) return @[];
+    NSString *low = bid.lowercaseString;
+    if (!gAppKeyCache) gAppKeyCache = [NSMutableDictionary dictionary];
+    NSArray<NSString *> *cached = nil;
+    @synchronized(gAppKeyCache) { cached = gAppKeyCache[low]; }
+    if (cached) return cached;
+    NSMutableArray<NSString *> *arr = [NSMutableArray array];
+    void (^add)(NSString *) = ^(NSString *k) {
+        if ([k isKindOfClass:[NSString class]] && k.length > 0 && ![arr containsObject:k]) [arr addObject:k];
+    };
+    add(low);
+    if ([low hasPrefix:@"com.apple."]) add([low substringFromIndex:10]);
+    NSString *last = [low componentsSeparatedByString:@"."].lastObject;
+    if (last.length) add(last);
+    add(LKTAppNorm(low));
+    for (NSString *suf in @[@".app", @".bundle"]) add([low stringByAppendingString:suf]);
+    if (gMainBid.length && [low isEqualToString:gMainBid.lowercaseString]) {
+        add(gMainExeNorm);
+        add(gMainDisplayNorm);
+    }
+    cached = [arr copy];
+    @synchronized(gAppKeyCache) { gAppKeyCache[low] = cached; }
+    return cached;
+}
+
+static NSDictionary<NSString *, NSString *> *LKTFindBundleUIMap(NSString *bid) {
+    if (![bid isKindOfClass:[NSString class]] || bid.length == 0) return nil;
+    for (NSString *k in LKTCandidateKeysForApp(bid)) {
+        NSDictionary *d = gUIBundleIndex[k];
+        if (d.count) return d;
+        d = gUIFoldersIndex[k];
+        if (d.count) return d;
+        NSString *nk = LKTAppNorm(k);
+        if (nk.length) {
+            NSString *raw = gBundleNormMap[nk];
+            if (raw) { d = gUIBundleIndex[raw]; if (d.count) return d; }
+            raw = gFolderNormMap[nk];
+            if (raw) { d = gUIFoldersIndex[raw]; if (d.count) return d; }
+        }
+    }
+    return nil;
+}
+
+static BOOL LKTAllowsNonAppleBundle(NSString *bid) {
+    if (![bid isKindOfClass:[NSString class]] || bid.length == 0) return YES;
+    if ([bid.lowercaseString hasPrefix:@"com.apple."]) return YES;
+    return LKTFindBundleUIMap(bid) != nil;
+}
+
 static NSString *LKTUILookupKey(NSString *key, NSString *bid, NSString *mainBid) {
     if (key.length == 0) return nil;
     NSMutableArray<NSString *> *keys = [NSMutableArray arrayWithObject:key];
@@ -1198,18 +1320,26 @@ static NSString *LKTUILookupKey(NSString *key, NSString *bid, NSString *mainBid)
     if (alt.length > 0 && ![alt isEqualToString:key]) {
         [keys addObject:[@"~" stringByAppendingString:alt]];
     }
+    BOOL mainIsNonAppleApp = (mainBid.length > 0 && ![mainBid.lowercaseString hasPrefix:@"com.apple."]);
     for (NSString *k in keys) {
         if (bid.length > 0) {
-            NSString *p = gUIBundleIndex[bid][k];
+            NSString *p = LKTFindBundleUIMap(bid)[k];
+            if (p) return p;
+        }
+        // 第三方 App 进程：优先用当前 App 的 Folders/Bundles
+        if (mainIsNonAppleApp) {
+            NSString *p = LKTFindBundleUIMap(mainBid)[k];
             if (p) return p;
         }
         NSString *p = gUIGlobalIndex[k];
         if (p) return p;
-        // 当前进程主 bundle 兜底（例如图片实际从 UIKit bundle 加载，但主题放在 Bundles/com.apple.springboard/）
         if (mainBid.length > 0 && ![mainBid isEqualToString:bid]) {
-            NSString *q = gUIBundleIndex[mainBid][k];
+            NSString *q = LKTFindBundleUIMap(mainBid)[k];
             if (q) return q;
         }
+        // 第三方 App/第三方 bundle 不要落到任意系统 bundle（避免同名误替换）
+        if (mainIsNonAppleApp) continue;
+        if (bid.length > 0 && ![bid.lowercaseString hasPrefix:@"com.apple."]) continue;
         NSString *a = LKTUILookupAnyBundle(k);
         if (a) return a;
     }
@@ -1240,7 +1370,8 @@ static NSString *LKTUIPathForNameInBundleOptUnsafe(NSString *name, NSString *bun
     if (gUIGlobalIndex.count == 0 && gUIBundleIndex.count == 0) return nil;
 
     NSString *bid = [bundleID isKindOfClass:[NSString class]] ? bundleID.lowercaseString : @"";
-    NSString *mainBid = [NSBundle mainBundle].bundleIdentifier.lowercaseString ?: @"";
+    NSString *mainBid = gMainBid.length ? gMainBid.lowercaseString : ([NSBundle mainBundle].bundleIdentifier.lowercaseString ?: @"");
+    if (!LKTAllowsNonAppleBundle(bid)) return nil;
 
     // 通用占位名（icon / appicon 等）：只允许「明确请求的系统 bundle + 该 bundle 目录里确有同名图」，
     // 不做全局或任意 bundle 兜底，避免把设置里各插件行的 icon 全换成主题里的同一张图。
@@ -1815,10 +1946,10 @@ static UIImage *LKTThemedSettingsIconForName(NSString *name) {
 static UIImage *LKTImageNamedWithBundleUnsafe(NSString *name, NSString *bundleID) {
     if (gThemeRoots.count == 0 || ![name isKindOfClass:[NSString class]] || name.length == 0) return nil;
     if (gUIGlobalIndex.count == 0 && gUIBundleIndex.count == 0) return nil;
-    // 第三方 App / 越狱插件 PreferenceBundle 的图片一律不替换（设置里各插件行图标等都来自这里），
-    // 只处理系统 bundle（com.apple.*）与未指定 bundle 的系统图片查找。
+    // 第三方 App：仅当主题里明确有该 App 的 Bundles/Folders 目录时才处理（Sileo/Filza 等），
+    // 设置里的插件 PreferenceBundle 依旧不替换，避免误伤。
     if ([bundleID isKindOfClass:[NSString class]] && bundleID.length > 0 &&
-        ![bundleID.lowercaseString hasPrefix:@"com.apple."]) return nil;
+        !LKTAllowsNonAppleBundle(bundleID)) return nil;
     NSString *bid = [bundleID isKindOfClass:[NSString class]] ? bundleID.lowercaseString : @"";
     NSCache *cache = gImageCache;
     NSString *cacheKey = [NSString stringWithFormat:@"ui:%@|%@", bid ?: @"", name];
@@ -2447,9 +2578,8 @@ static BOOL LKTShouldLookupThemedResource(NSString *name, NSString *ext) {
 static NSString *LKTThemedBundleResourcePath(NSString *name, NSString *ext, NSString *bid) {
     if (gPanelBypass) return nil;
     if (!LKTShouldLookupThemedResource(name, ext)) return nil;
-    // 第三方 App / 越狱插件 bundle 的资源一律不碰
-    if ([bid isKindOfClass:[NSString class]] && bid.length > 0 &&
-        ![bid.lowercaseString hasPrefix:@"com.apple."]) return nil;
+    // 第三方 App：仅当主题有该 App 的目录时才替换资源路径
+    if (!LKTAllowsNonAppleBundle(bid)) return nil;
     NSString *p = nil;
     @try {
         p = LKTUIPathForNameInBundle(name, bid);
@@ -3026,13 +3156,20 @@ static void LKTInstallSettingsHooks(void) {
                       [gProcName isEqualToString:@"Spotlight"];
         NSString *mainBid = nil;
         @try { mainBid = [NSBundle mainBundle].bundleIdentifier; } @catch (NSException *e) { (void)e; }
-        // 第三方 App（如微信）直接跳过，不初始化、不写诊断、不做任何主题处理；
-        // 系统进程（SpringBoard/设置/Spotlight 以及 com.apple.* 系统组件）才启用，
-        // 让系统 UI 图片在各个系统界面里都能生效。
-        if (!isCore && ![mainBid hasPrefix:@"com.apple."]) {
-            return;
-        }
+        // 所有 UIKit 进程都启用（包括 Sileo/Filza 等第三方 App：只有主题 Folders/Bundles
+        // 里明确包含该 App 目录时才会替换它的 UI 素材，见 LKTAllowsNonAppleBundle）。
         gCoreProc = isCore;
+        gMainBid = [mainBid copy] ?: @"";
+        @try {
+            NSBundle *mb = [NSBundle mainBundle];
+            NSString *exe = [mb objectForInfoDictionaryKey:@"CFBundleExecutable"];
+            NSString *dn = [mb objectForInfoDictionaryKey:@"CFBundleDisplayName"];
+            if (dn.length == 0) dn = [mb objectForInfoDictionaryKey:@"CFBundleName"];
+            NSString *ln = [[mb localizedInfoDictionary] objectForKey:@"CFBundleDisplayName"];
+            if (ln.length) dn = ln;
+            gMainExeNorm = LKTAppNorm(exe);
+            gMainDisplayNorm = LKTAppNorm(dn);
+        } @catch (NSException *e) { (void)e; }
         strncpy(gProcCName, gProcName.UTF8String ?: "unknown", sizeof(gProcCName) - 1);
         gProcCName[sizeof(gProcCName) - 1] = '\0';
         if (isCore) {
