@@ -34,6 +34,7 @@ static NSCache      *gImageCache = nil;
 static NSUInteger    gReloadCount = 0;
 static NSUInteger    gIconHits = 0;
 static BOOL          gDiagHitWritten = NO;
+static BOOL          gHasUIDir = NO;
 static BOOL          gDiagEnabled = NO;
 static BOOL          gExtraHooksInstalled = NO;
 static NSMutableArray<NSString *> *gHookedNames = nil;
@@ -437,6 +438,22 @@ static void LKTLoadConfig(void) {
     }
     gIconIndex = [paths copy];
 
+    // 预检查主题是否存在 UI 图片目录，避免每次 imageNamed/pathForResource 都做磁盘探测
+    gHasUIDir = NO;
+    if (gThemeRoot) {
+        NSFileManager *ufm = [NSFileManager defaultManager];
+        NSString *uiDir = [gThemeRoot stringByAppendingPathComponent:@"UI"];
+        BOOL isDir = NO;
+        if ([ufm fileExistsAtPath:uiDir isDirectory:&isDir] && isDir) {
+            for (NSString *f in [ufm contentsOfDirectoryAtPath:uiDir error:NULL]) {
+                if ([[f.pathExtension lowercaseString] isEqualToString:@"png"]) {
+                    gHasUIDir = YES;
+                    break;
+                }
+            }
+        }
+    }
+
     gDiagClock = nil;
     gReloadCount++;
     gIconHits = 0;
@@ -459,7 +476,7 @@ static UIColor *LKTColor(NSString *key, UIColor *fallback) {
 
 // ---------- 主题 UI 图片路径：UI/<name>@3x.png → @2x → .png ----------
 static NSString *LKTUIPathForName(NSString *name) {
-    if (!gThemeRoot || ![name isKindOfClass:[NSString class]] || name.length == 0) return nil;
+    if (!gThemeRoot || !gHasUIDir || ![name isKindOfClass:[NSString class]] || name.length == 0) return nil;
     NSString *base = [name lastPathComponent];
     NSString *stem = [base stringByDeletingPathExtension];
     if (stem.length == 0) return nil;
@@ -526,7 +543,7 @@ static UIImage *LKTIconForBundle(NSString *bundleID) {
 
 // ---------- 主题 UI 图片按名称查找 ----------
 static UIImage *LKTImageNamed(NSString *name) {
-    if (!gThemeRoot || ![name isKindOfClass:[NSString class]] || name.length == 0) return nil;
+    if (!gThemeRoot || !gHasUIDir || ![name isKindOfClass:[NSString class]] || name.length == 0) return nil;
     NSCache *cache = gImageCache;
     NSString *cacheKey = [@"ui:" stringByAppendingString:name];
     id cached = [cache objectForKey:cacheKey];
@@ -1071,6 +1088,13 @@ static id LKTIconViewOwner(id view) {
 %ctor {
     @autoreleasepool {
         gProcName = [[NSProcessInfo processInfo] processName] ?: @"unknown";
+        // 仅在这三个系统进程里工作；即使被注入到其它 App（如微信）也直接跳过，
+        // 不做初始化、不写诊断，避免拖慢启动或触发第三方 App 的注入检测。
+        if (![gProcName isEqualToString:@"SpringBoard"] &&
+            ![gProcName isEqualToString:@"Preferences"] &&
+            ![gProcName isEqualToString:@"Spotlight"]) {
+            return;
+        }
         gTraceEnabled = [gProcName isEqualToString:@"SpringBoard"];
         gColorCache = [[NSCache alloc] init];
         gImageCache = [[NSCache alloc] init];

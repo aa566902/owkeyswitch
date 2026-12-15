@@ -1,9 +1,9 @@
 {
     Filter = {
         Bundles = (
-            "com.apple.UIKit",
             "com.apple.springboard",
-            "com.apple.Preferences"
+            "com.apple.Preferences",
+            "com.apple.Spotlight"
         );
     };
 }
