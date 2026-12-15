@@ -708,120 +708,6 @@ static void LKTInstallIconViewHooks(void) {
     free(classes);
 }
 
-// ---------- SBIcon / SBApplicationIcon 图标生成 hook（SnowBoard 同款核心入口） ----------
-typedef struct {
-    CGSize size;
-    CGFloat scale;
-    CGFloat continuousCornerRadius;
-} LKTIconImageInfo;
-
-static UIImage *LKTIconFitInfo(UIImage *img, LKTIconImageInfo info) {
-    if (!img) return nil;
-    CGFloat w = info.size.width, h = info.size.height;
-    if (w <= 0 || h <= 0) return img;
-    CGFloat sc = info.scale > 0 ? info.scale : img.scale;
-    if (fabs(img.size.width - w) < 0.6 && fabs(img.size.height - h) < 0.6 && fabs(img.scale - sc) < 0.01) return img;
-    static NSCache *fitCache = nil;
-    static dispatch_once_t onceTok;
-    dispatch_once(&onceTok, ^{ fitCache = [[NSCache alloc] init]; });
-    NSString *key = [NSString stringWithFormat:@"%.1fx%.1f@%.2f|%p", (double)w, (double)h, (double)sc, (__bridge void *)img];
-    UIImage *cached = [fitCache objectForKey:key];
-    if (cached) return cached;
-    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
-    fmt.scale = sc;
-    fmt.opaque = NO;
-    UIGraphicsImageRenderer *ren = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(w, h) format:fmt];
-    UIImage *out = [ren imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
-        double iw = img.size.width, ih = img.size.height;
-        double ratio = MIN(w / iw, h / ih);
-        double dw = iw * ratio, dh = ih * ratio;
-        [img drawInRect:CGRectMake((w - dw) / 2.0, (h - dh) / 2.0, dw, dh)];
-    }];
-    if (out) [fitCache setObject:out forKey:key];
-    return out ?: img;
-}
-
-static id LKTIconModelInfoHook(id self, SEL _cmd, LKTIconImageInfo info) {
-    NSString *bid = LKTBundleIDForIcon(self);
-    UIImage *themed = LKTIconForBundle(bid);
-    LKTStat([NSString stringWithFormat:@"%@.%@", NSStringFromClass([self class]), NSStringFromSelector(_cmd)], themed != nil);
-    if (gDiagEnabled && gTraceEnabled) {
-        LKTTrace(@"model %@.%@ bid=%@ match=%d",
-                 NSStringFromClass([self class]), NSStringFromSelector(_cmd),
-                 bid ?: @"?", themed ? 1 : 0);
-    }
-    if (themed) return LKTIconFitInfo(themed, info);
-    IMP orig = LKTOrigFor(self, _cmd);
-    return orig ? ((id (*)(id, SEL, LKTIconImageInfo))(void *)orig)(self, _cmd, info) : nil;
-}
-
-static id LKTIconModelNoArgHook(id self, SEL _cmd) {
-    NSString *bid = LKTBundleIDForIcon(self);
-    UIImage *themed = LKTIconForBundle(bid);
-    LKTStat([NSString stringWithFormat:@"%@.%@", NSStringFromClass([self class]), NSStringFromSelector(_cmd)], themed != nil);
-    if (gDiagEnabled && gTraceEnabled) {
-        LKTTrace(@"model %@.%@ bid=%@ match=%d",
-                 NSStringFromClass([self class]), NSStringFromSelector(_cmd),
-                 bid ?: @"?", themed ? 1 : 0);
-    }
-    if (themed) return themed;
-    IMP orig = LKTOrigFor(self, _cmd);
-    return orig ? ((id (*)(id, SEL))(void *)orig)(self, _cmd) : nil;
-}
-
-static void LKTInstallIconModelHooks(void) {
-    Class sbIcon = NSClassFromString(@"SBIcon");
-    if (!sbIcon) return;
-    NSArray<NSString *> *infoSels = @[@"generateIconImageWithInfo:", @"iconImageWithInfo:",
-                                      @"unmaskedIconImageWithInfo:", @"genericIconImageWithInfo:"];
-    NSArray<NSString *> *noArgSels = @[@"generateIconImage", @"getUnmaskedIconImage"];
-    unsigned int num = 0;
-    Class *classes = objc_copyClassList(&num);
-    if (!classes) return;
-    for (unsigned int i = 0; i < num; i++) {
-        Class cls = classes[i];
-        if (cls != sbIcon && !class_isMetaClass(cls)) {
-            BOOL derived = NO;
-            for (Class c = class_getSuperclass(cls); c; c = class_getSuperclass(c)) {
-                if (c == sbIcon) { derived = YES; break; }
-            }
-            if (!derived) continue;
-        } else if (cls != sbIcon) {
-            continue;
-        }
-        unsigned int mcount = 0;
-        Method *methods = class_copyMethodList(cls, &mcount);
-        for (unsigned int j = 0; j < mcount; j++) {
-            SEL sel = method_getName(methods[j]);
-            NSString *name = NSStringFromSelector(sel);
-            BOOL isInfo = [infoSels containsObject:name];
-            BOOL isNoArg = [noArgSels containsObject:name];
-            if (!isInfo && !isNoArg) continue;
-            const char *types = method_getTypeEncoding(methods[j]);
-            if (!types) continue;
-            NSMethodSignature *sig = [NSMethodSignature signatureWithObjCTypes:types];
-            if (!sig) continue;
-            const char *ret = sig.methodReturnType;
-            if (!ret || ret[0] != '@') continue;
-            NSUInteger nargs = sig.numberOfArguments;
-            if (isInfo && nargs != 3) continue;
-            if (isNoArg && nargs != 2) continue;
-            if (gSlotCount >= 128) break;
-            IMP repl = isInfo ? (IMP)(void *)LKTIconModelInfoHook : (IMP)(void *)LKTIconModelNoArgHook;
-            IMP orig = method_setImplementation(methods[j], repl);
-            gSlots[gSlotCount].cls = cls;
-            gSlots[gSlotCount].sel = sel;
-            gSlots[gSlotCount].orig = orig;
-            gSlots[gSlotCount].argc = isInfo ? 1 : 0;
-            gSlotCount++;
-            [gHookedNames addObject:[NSString stringWithFormat:@"%s.%@/%d", class_getName(cls), name, isInfo ? 1 : 0]];
-            gExtraHooksInstalled = YES;
-        }
-        free(methods);
-    }
-    free(classes);
-}
-
 static void LKTReloadNotification(CFNotificationCenterRef center, void *observer, CFStringRef name, const void *object, CFDictionaryRef userInfo) {
     @autoreleasepool { LKTLoadConfig(); }
 }
@@ -1010,7 +896,6 @@ static id LKTIconViewOwner(id view) {
         LKTLoadConfig();
         LKTInstallIconCacheHooks();
         LKTInstallIconViewHooks();
-        LKTInstallIconModelHooks();
         if (gDiagEnabled) {
             LKTPrepareDiagDumps();
             LKTWriteDiag();
