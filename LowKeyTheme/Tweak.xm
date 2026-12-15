@@ -52,6 +52,14 @@ static NSString     *gDiagClock = nil;
 static NSString     *gDiagMaskFiles = nil;
 static NSMutableDictionary<NSString *, NSMutableArray<NSNumber *> *> *gStats = nil;
 static NSMutableArray<NSString *> *gUIMissNames = nil;
+static BOOL          gCoreProc = NO;      // SpringBoard / Preferences / Spotlight（写诊断）
+static __thread BOOL tLKTLoading = NO;    // 防止加载主题图片时递归进入图片 hook
+
+// 私有类 CUINamedImage 的属性名（运行时用 respondsToSelector 保护）
+@interface NSObject (LKTPrivateNamedImage)
+- (NSString *)imageName;
+- (NSString *)name;
+@end
 
 static void LKTWriteDiag(void);
 static BOOL LKTThemeHasIconForBundle(NSString *bundleID);
@@ -556,20 +564,27 @@ static NSUInteger LKTUICount(void) {
 
 static UIImage *LKTLoadImageAtPath(NSString *path, BOOL isIcon) {
     if (path.length == 0) return nil;
+    // 自身读主题图时用线程局部标记屏蔽图片 hook，避免递归
+    BOOL prev = tLKTLoading;
+    tLKTLoading = YES;
     NSString *lower = path.lowercaseString;
     CGFloat scale = 1.0;
     if ([lower rangeOfString:@"@3x"].location != NSNotFound) scale = 3.0;
     else if ([lower rangeOfString:@"@2x"].location != NSNotFound) scale = 2.0;
     else if (isIcon) scale = 3.0;
     UIImage *raw = [UIImage imageWithContentsOfFile:path];
-    if (!raw) return nil;
-    if (raw.scale == scale) return raw;
-    return [UIImage imageWithCGImage:raw.CGImage scale:scale orientation:raw.imageOrientation];
+    UIImage *out = nil;
+    if (raw) {
+        out = (raw.scale == scale) ? raw
+            : [UIImage imageWithCGImage:raw.CGImage scale:scale orientation:raw.imageOrientation];
+    }
+    tLKTLoading = prev;
+    return out;
 }
 
 // ---------- 配置加载 ----------
 static void LKTLoadConfig(void) {
-    gDiagEnabled = LKTReadBool(CFSTR("Diagnostics"));
+    gDiagEnabled = LKTReadBool(CFSTR("Diagnostics")) && gCoreProc;
     gEnabled = NO;
     gThemeRoot = nil;
     gThemeRoots = @[];
@@ -846,6 +861,47 @@ static UIImage *LKTImageNamed(NSString *name) {
     return LKTImageNamedWithBundle(name, nil);
 }
 
+// 从 CUINamedImage 取资源名（iOS 16 系统 UI 图片大多从 .car 资源目录取，走这里）
+static NSString *LKTNameOfNamedImage(id obj) {
+    if (!obj) return nil;
+    @try {
+        if ([obj respondsToSelector:@selector(imageName)]) {
+            id v = [(NSObject *)obj imageName];
+            if ([v isKindOfClass:[NSString class]] && ((NSString *)v).length > 0) return (NSString *)v;
+        }
+        if ([obj respondsToSelector:@selector(name)]) {
+            id v = [(NSObject *)obj name];
+            if ([v isKindOfClass:[NSString class]] && ((NSString *)v).length > 0) return (NSString *)v;
+        }
+    } @catch (NSException *e) { (void)e; }
+    return nil;
+}
+
+// 按系统文件路径查找主题 UI 图片（覆盖 imageWithContentsOfFile: / imageAtPath: 加载方式）
+// 只处理系统路径，绝不碰 App 沙盒与主题自身目录。
+static UIImage *LKTSystemImageForPath(NSString *path) {
+    if (!gEnabled || ![path isKindOfClass:[NSString class]] || path.length == 0) return nil;
+    if ([path rangeOfString:@"/LowKeyTheme/"].location != NSNotFound) return nil;
+    if ([path hasPrefix:@"/var/jb/Library/Themes"]) return nil;
+    if ([path rangeOfString:@"/var/containers/Bundle/Application/"].location != NSNotFound) return nil;
+    if ([path rangeOfString:@"/var/mobile/Containers/"].location != NSNotFound) return nil;
+    NSString *ext = path.pathExtension.lowercaseString;
+    if (![ext isEqualToString:@"png"] && ![ext isEqualToString:@"jpg"] &&
+        ![ext isEqualToString:@"jpeg"]) return nil;
+    NSString *file = path.lastPathComponent;
+    if (file.length == 0) return nil;
+    NSString *bid = nil;
+    if ([path rangeOfString:@"/SpringBoard.app/"].location != NSNotFound) {
+        bid = @"com.apple.springboard";
+    } else if ([path rangeOfString:@"/Preferences.app/"].location != NSNotFound ||
+               [path rangeOfString:@"/PreferenceBundles/"].location != NSNotFound) {
+        bid = @"com.apple.preferences";
+    } else {
+        @try { bid = [NSBundle mainBundle].bundleIdentifier; } @catch (NSException *e) { (void)e; }
+    }
+    return LKTImageNamedWithBundle(file, bid);
+}
+
 // ---------- 从 SBIcon 取 bundleID（兼容多个 iOS 版本属性） ----------
 static NSString *LKTBundleIDForIcon(id icon) {
     if (!icon) return nil;
@@ -1061,6 +1117,22 @@ static UIImage *LKTThemedIconForBid(NSString *bid) {
     if (t) return t;
     return %orig;
 }
++ (UIImage *)imageWithContentsOfFile:(NSString *)path {
+    if (!tLKTLoading) {
+        UIImage *t = LKTSystemImageForPath(path);
+        LKTStat(@"ui.imageWithContentsOfFile:", t != nil);
+        if (t) return t;
+    }
+    return %orig;
+}
++ (UIImage *)imageAtPath:(NSString *)path {
+    if (!tLKTLoading) {
+        UIImage *t = LKTSystemImageForPath(path);
+        LKTStat(@"ui.imageAtPath:", t != nil);
+        if (t) return t;
+    }
+    return %orig;
+}
 %end
 
 // ================= UI 图片资源路径重定向（SnowBoard aaaSnowBoardUISB 同款） =================
@@ -1109,6 +1181,48 @@ static UIImage *LKTThemedIconForBid(NSString *bid) {
     UIImage *t = LKTImageNamed(name);
     LKTStat(@"ui.assetManagerSimple:", t != nil);
     if (t) return t;
+    return %orig;
+}
+%end
+
+// ================= iOS 16 系统 UI 图片真实入口：CUINamedImage（SnowBoard aaaSnowBoardUISB 同款） =================
+// 系统 .car 资源目录里的图片（状态栏、设置面板图标、系统控件底图等）最终都由
+// CUINamedImage 生成 UIImage，仅 hook imageNamed:/_UIAssetManager 抓不全，必须补这一层。
+@interface CUINamedImage : NSObject
+- (NSString *)imageName;
+- (UIImage *)UIImageWithAsset:(id)asset configuration:(id)configuration
+           flippedHorizontally:(BOOL)flipped optionalVectorImage:(id)optionalVector;
+- (UIImage *)image;
+- (UIImage *)croppedImage;
+@end
+
+%hook CUINamedImage
+- (UIImage *)UIImageWithAsset:(id)asset configuration:(id)configuration flippedHorizontally:(BOOL)flipped optionalVectorImage:(id)optionalVector {
+    if (gEnabled) {
+        NSString *nm = LKTNameOfNamedImage(self);
+        UIImage *t = LKTImageNamed(nm);
+        LKTStat(@"ui.CUINamedImage:", t != nil);
+        if (t) return t;
+        if (nm.length > 0) LKTNoteUIMiss(nm, nil);
+    }
+    return %orig;
+}
+- (UIImage *)image {
+    if (gEnabled) {
+        NSString *nm = LKTNameOfNamedImage(self);
+        UIImage *t = LKTImageNamed(nm);
+        LKTStat(@"ui.CUINamedImage.image:", t != nil);
+        if (t) return t;
+    }
+    return %orig;
+}
+- (UIImage *)croppedImage {
+    if (gEnabled) {
+        NSString *nm = LKTNameOfNamedImage(self);
+        UIImage *t = LKTImageNamed(nm);
+        LKTStat(@"ui.CUINamedImage.croppedImage:", t != nil);
+        if (t) return t;
+    }
     return %orig;
 }
 %end
@@ -1167,13 +1281,18 @@ static void LKTReloadNotification(CFNotificationCenterRef center, void *observer
 %ctor {
     @autoreleasepool {
         gProcName = [[NSProcessInfo processInfo] processName] ?: @"unknown";
-        // 仅在这三个系统进程里工作；即使被注入到其它 App（如微信）也直接跳过，
-        // 不做初始化、不写诊断，避免拖慢启动或触发第三方 App 的注入检测。
-        if (![gProcName isEqualToString:@"SpringBoard"] &&
-            ![gProcName isEqualToString:@"Preferences"] &&
-            ![gProcName isEqualToString:@"Spotlight"]) {
+        BOOL isCore = [gProcName isEqualToString:@"SpringBoard"] ||
+                      [gProcName isEqualToString:@"Preferences"] ||
+                      [gProcName isEqualToString:@"Spotlight"];
+        NSString *mainBid = nil;
+        @try { mainBid = [NSBundle mainBundle].bundleIdentifier; } @catch (NSException *e) { (void)e; }
+        // 第三方 App（如微信）直接跳过，不初始化、不写诊断、不做任何主题处理；
+        // 系统进程（SpringBoard/设置/Spotlight 以及 com.apple.* 系统组件）才启用，
+        // 让系统 UI 图片在各个系统界面里都能生效。
+        if (!isCore && ![mainBid hasPrefix:@"com.apple."]) {
             return;
         }
+        gCoreProc = isCore;
         gTraceEnabled = [gProcName isEqualToString:@"SpringBoard"];
         gColorCache = [[NSCache alloc] init];
         gImageCache = [[NSCache alloc] init];
