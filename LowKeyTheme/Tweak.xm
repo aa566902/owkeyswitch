@@ -21,7 +21,7 @@
 #define LKT_THEMES_DIR_LEGACY @"/var/mobile/Library/Application Support/LowKeyTheme/Themes"
 #define LKT_DIAG_DIR          @"/var/jb/Library/LowKeyTheme/diag"
 
-#define LKT_VERSION           "1.7.27"
+#define LKT_VERSION           "1.7.28"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -78,6 +78,13 @@ static NSMutableDictionary<NSString *, id> *gImageKeep = nil; // 强持有返回
 static NSMutableDictionary<NSString *, UIImage *> *gSetIconTitleCache = nil; // 设置行标题 -> 已缩放主题图标（SnowBoard setIcon 同款缓存）
 static BOOL          gSettingsIconHooksInited = NO;
 static BOOL          gTableCellHooksInited = NO;
+static BOOL          gCoreUIHooksInited = NO;
+static BOOL          gPrefsVCHooksInited = NO;
+static volatile int  gPKEnterCount = 0;   // PKIconImageCache imageForKey: 进入次数（诊断 hook 是否生效）
+static volatile int  gTCEnterCount = 0;   // PSTableCell setIcon: 进入次数
+static volatile int  gTCNilCount = 0;     // setIcon 传入 nil 次数
+static volatile int  gTCNoTextCount = 0;  // setIcon 取不到标题次数
+static dispatch_source_t gHookInstallTimer = NULL;
 static NSArray<NSString *> *gSortedBundleIDs = nil;
 static dispatch_queue_t gDiagQueue = NULL;
 static NSString *gPendingDiagText = nil;
@@ -145,6 +152,7 @@ static NSMutableDictionary *gCGKeep = nil; // 持有已替换给系统的 CGImag
 @end
 
 static void LKTWriteDiag(void);
+static void LKTInstallSettingsHooks(void);
 static BOOL LKTThemeHasIconForBundle(NSString *bundleID);
 static NSString *LKTClockDiag(void);
 static NSUInteger LKTUICount(void);
@@ -534,6 +542,12 @@ static void LKTWriteDiag(void) {
             gHookedNames.count ? [gHookedNames componentsJoinedByString:@","] : @"(none)",
             (unsigned long)gIconHits, (unsigned long)gReloadCount];
         [text appendFormat:@"ver=%s\n", LKT_VERSION];
+        [text appendFormat:@"hooks=pk=%d tc=%d cui=%d vc=%d | clsPk=%d clsPST=%d clsCUI=%d clsPSUI=%d | enterPk=%d enterTC=%d nilTC=%d noTextTC=%d\n",
+         gSettingsIconHooksInited ? 1 : 0, gTableCellHooksInited ? 1 : 0, gCoreUIHooksInited ? 1 : 0,
+         gPrefsVCHooksInited ? 1 : 0,
+         objc_getClass("PKIconImageCache") != NULL, objc_getClass("PSTableCell") != NULL,
+         objc_getClass("CUINamedImage") != NULL, objc_getClass("PSUIPrefsListController") != NULL,
+         gPKEnterCount, gTCEnterCount, gTCNilCount, gTCNoTextCount];
         if (gDiagMaskFiles.length) [text appendFormat:@"maskFiles=%@\n", gDiagMaskFiles];
         if (gDiagSbhDump.length) [text appendFormat:@"sbhDump=%@\n", gDiagSbhDump];
         if (gDiagIVDump.length) [text appendFormat:@"ivDump=%@\n", gDiagIVDump];
@@ -1111,6 +1125,7 @@ static void LKTLoadConfig(void) {
     [gColorCache removeAllObjects];
     [gImageCache removeAllObjects];
     if (gSetIconTitleCache) { @synchronized(gSetIconTitleCache) { [gSetIconTitleCache removeAllObjects]; } }
+    LKTInstallSettingsHooks();
     LKTWriteDiag();
 }
 
@@ -1426,30 +1441,127 @@ static UIImage *LKTScaledImageToSize(UIImage *img, CGSize size) {
     return img;
 }
 
-static UIImage *LKTThemedSettingsIconForName(NSString *name) {
-    if (!gEnabled || gPanelBypass || ![name isKindOfClass:[NSString class]] || name.length == 0) return nil;
-    NSString *key = LKTSettingsIconKey(name);
-    if (key.length == 0) return nil;
+// 主题里的设置图标文件名可能是英文资源名（General@3x.png、Bluetooth@3x.png…），
+// 而设置界面行标题在中文系统里是中文（通用、蓝牙…）。这里补一份常见行标题别名，
+// 让 [PSTableCell text] 的中文标题也能命中英文文件名（SnowBoard 遇到这种主题同样会失配）。
+static NSArray<NSString *> *LKTSettingsKeyAliases(NSString *key) {
+    if (key.length == 0) return @[];
+    static NSDictionary<NSString *, NSArray<NSString *> *> *map = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        map = @{
+            @"通用": @[@"general"],
+            @"蓝牙": @[@"bluetooth"],
+            @"无线局域网": @[@"wifi", @"wi-fi"],
+            @"蜂窝网络": @[@"cellulardata", @"cellular"],
+            @"个人热点": @[@"personalhotspot", @"bluetoothsharing"],
+            @"通知": @[@"notificationcenter", @"notifications"],
+            @"声音与触感": @[@"sounds", @"sound"],
+            @"专注模式": @[@"dnd", @"focus"],
+            @"屏幕使用时间": @[@"screentime"],
+            @"电池": @[@"batteryusage", @"battery"],
+            @"隐私与安全性": @[@"privacy"],
+            @"隐私": @[@"privacy"],
+            @"控制中心": @[@"controlcenter"],
+            @"显示与文字大小": @[@"display & text size", @"display"],
+            @"显示与亮度": @[@"display"],
+            @"主屏幕与锁定屏幕": @[@"homescreen", @"wallpaper"],
+            @"主屏幕与 App 资源库": @[@"homescreen"],
+            @"墙纸": @[@"wallpaper"],
+            @"辅助功能": @[@"accessibility"],
+            @"面容 ID 与密码": @[@"faceid"],
+            @"触控 ID 与密码": @[@"touchid", @"faceid"],
+            @"紧急 SOS": @[@"sos"],
+            @"暴露通知": @[@"exposure notifications", @"exposurenotification"],
+            @"信息": @[@"messages"],
+            @"电话": @[@"phone"],
+            @"邮件": @[@"mail"],
+            @"日历": @[@"calendar"],
+            @"备忘录": @[@"notes"],
+            @"提醒事项": @[@"reminders"],
+            @"通讯录": @[@"contacts"],
+            @"相机": @[@"camera"],
+            @"照片": @[@"photos"],
+            @"音乐": @[@"music"],
+            @"App Store": @[@"appstore", @"app store"],
+            @"钱包与 Apple Pay": @[@"wallet", @"passbook"],
+            @"密码": @[@"passwords", @"passcodedot-full"],
+            @"Apple ID": @[@"appleaccount", @"apple id", @"appleaccountsettings"],
+            @"关于本机": @[@"general"],
+            @"软件更新": @[@"softwareupdate", @"general"],
+            @"应用": @[@"apps"],
+            @"搜索": @[@"search"],
+            @"键盘": @[@"keyboard"],
+            @"语言与地区": @[@"language", @"language & region"],
+            @"日期与时间": @[@"date & time"],
+            @"传输或还原 iPhone": @[@"reset"],
+        };
+    });
+    NSArray<NSString *> *a = map[key];
+    if (!a) a = map[key.lowercaseString];
+    return a ?: @[];
+}
+
+static NSString *LKTSettingsLookupOneKey(NSString *k) {
+    if (k.length == 0) return nil;
     static NSArray<NSString *> *prefBundles = nil;
     if (!prefBundles) prefBundles = @[@"com.apple.preferences-ui-framework",
                                       @"com.apple.preferences-framework",
                                       @"com.apple.preferences",
                                       @"preferencesui", @"preferences"];
-    NSString *hitPath = nil;
+    NSArray<NSString *> *tryKeys = @[k];
+    if (k.length > 0) {
+        NSString *alt = LKTStripSep(k);
+        if (alt.length > 0 && ![alt isEqualToString:k]) tryKeys = [tryKeys arrayByAddingObject:alt];
+    }
     for (NSString *b in prefBundles) {
         NSDictionary<NSString *, NSString *> *d = gUIBundleIndex[b];
         if (!d) continue;
-        hitPath = d[key];
-        if (!hitPath) {
-            NSString *alt = LKTStripSep(key);
-            if (alt.length > 0) hitPath = d[[@"~" stringByAppendingString:alt]];
+        for (NSString *tk in tryKeys) {
+            NSString *hitPath = d[tk];
+            if (!hitPath && tk.length) hitPath = d[[@"~" stringByAppendingString:tk]];
+            if (hitPath) return hitPath;
         }
-        if (hitPath) break;
     }
-    if (!hitPath) {
-        // 兼容主题把设置图标放在 UIImages 全局目录的情况
-        hitPath = gUIGlobalIndex[key];
+    for (NSString *tk in tryKeys) {
+        NSString *hitPath = gUIGlobalIndex[tk];
+        if (!hitPath) {
+            NSString *alt = [gUIGlobalIndex objectForKey:[@"~" stringByAppendingString:tk]];
+            if (alt) hitPath = alt;
+        }
+        if (hitPath) return hitPath;
     }
+    return nil;
+}
+
+static NSString *LKTSettingsLookupPath(NSString *key) {
+    if (key.length == 0) return nil;
+    NSString *p = LKTSettingsLookupOneKey(key);
+    if (p) return p;
+    for (NSString *alias in LKTSettingsKeyAliases(key)) {
+        p = LKTSettingsLookupOneKey(alias);
+        if (p) return p;
+    }
+    // 部分 iOS 版本 PKIconImageCache 的 key 形如 "com.apple.preferences.general"，
+    // 取最后一段再按设置图标名查一次。
+    NSRange dot = [key rangeOfString:@"." options:NSBackwardsSearch];
+    if (dot.location != NSNotFound && dot.location + 1 < key.length) {
+        NSString *tail = [key substringFromIndex:dot.location + 1];
+        p = LKTSettingsLookupOneKey(tail);
+        if (p) return p;
+        for (NSString *alias in LKTSettingsKeyAliases(tail)) {
+            p = LKTSettingsLookupOneKey(alias);
+            if (p) return p;
+        }
+    }
+    return nil;
+}
+
+static UIImage *LKTThemedSettingsIconForName(NSString *name) {
+    if (!gEnabled || gPanelBypass || ![name isKindOfClass:[NSString class]] || name.length == 0) return nil;
+    NSString *key = LKTSettingsIconKey(name);
+    if (key.length == 0) return nil;
+    NSString *hitPath = LKTSettingsLookupPath(key);
     if (!hitPath) return nil;
     return LKTLoadImageAtPath(hitPath, NO);
 }
@@ -2204,6 +2316,8 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
         NSString *nm = LKTNameOfNamedImage(self);
         UIImage *t = LKTImageNamed(nm);
         LKTStat(@"ui.CUINamedImage.image:", t != nil);
+        LKTNoteUIReq(@"cuiImg", nm, t != nil);
+        if (!t && nm.length > 0) LKTNoteUIMiss(nm, nil);
         if (t) return t;
     }
     return %orig;
@@ -2275,6 +2389,9 @@ static void LKTReloadNotification(CFNotificationCenterRef center, void *observer
 %group SettingsIconHooks
 %hook PKIconImageCache
 - (UIImage *)imageForKey:(id)key {
+    // 诊断：记录 hook 确实被调用（哪怕后面因为开关/旁路直接返回），用于区分“hook 没装上”与“方法没被调用”
+    gPKEnterCount++;
+    LKTStat(@"ui.pkIcon.enter", YES);
     // 与 SnowBoardSettingsIconsSB 完全一致：先走系统原实现拿到原图，再尝试替换。
     UIImage *orig = %orig;
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
@@ -2311,10 +2428,26 @@ static void LKTReloadNotification(CFNotificationCenterRef center, void *observer
 %group TableCellHooks
 %hook PSTableCell
 - (void)setIcon:(UIImage *)icon {
+    gTCEnterCount++;
+    LKTStat(@"ui.tableCell.enter", YES);
+    if (!icon) { gTCNilCount++; LKTStat(@"ui.tableCell.nil", YES); }
     if (!icon || !gEnabled || tLKTLoading || gPanelBypass) { %orig(icon); return; }
     @try {
         NSString *txt = nil;
         txt = [(id)self text];
+        // 个别系统版本 setIcon: 早于 label 文本赋值，兜底从 specifier.name 取行标题
+        if (![txt isKindOfClass:[NSString class]] || txt.length == 0) {
+            @try {
+                id spec = [(NSObject *)self valueForKey:@"specifier"];
+                if (spec) {
+                    id nm = nil;
+                    if ([spec respondsToSelector:NSSelectorFromString(@"name")]) {
+                        nm = [spec valueForKey:@"name"];
+                    }
+                    if ([nm isKindOfClass:[NSString class]] && ((NSString *)nm).length > 0) txt = nm;
+                }
+            } @catch (NSException *e) { (void)e; }
+        }
         if ([txt isKindOfClass:[NSString class]] && txt.length > 0) {
             if (!gSetIconTitleCache) gSetIconTitleCache = [NSMutableDictionary dictionary];
             UIImage *cached = nil;
@@ -2337,12 +2470,51 @@ static void LKTReloadNotification(CFNotificationCenterRef center, void *observer
                     return;
                 }
             }
+        } else {
+            gTCNoTextCount++;
+            LKTStat(@"ui.tableCell.noText", YES);
         }
     } @catch (NSException *e) { (void)e; }
     %orig(icon);
 }
 %end
 %end
+
+%group PrefsVCHooks
+%hook PSUIPrefsListController
+- (id)init {
+    id r = %orig;
+    LKTInstallSettingsHooks();
+    return r;
+}
+- (void)viewDidLoad {
+    %orig;
+    LKTInstallSettingsHooks();
+}
+%end
+%end
+
+// 延迟安装设置/系统 UI hook：iOS 16 的 Preferences 进程里 PSTableCell/PKIconImageCache
+// 可能在 dylib 构造时尚未注册；改用主队列定时器反复尝试（类出现即挂钩），
+// 不再强行动 dlopen 私有框架（避免和其它注入设置的插件抢初始化）。
+static void LKTInstallSettingsHooks(void) {
+    if (!gCoreUIHooksInited && (objc_getClass("CUINamedImage") != NULL || objc_getClass("CUIThemeRendition") != NULL)) {
+        %init(CoreUIHooks);
+        gCoreUIHooksInited = YES;
+    }
+    if (!gSettingsIconHooksInited && objc_getClass("PKIconImageCache") != NULL) {
+        %init(SettingsIconHooks);
+        gSettingsIconHooksInited = YES;
+    }
+    if (!gTableCellHooksInited && objc_getClass("PSTableCell") != NULL) {
+        %init(TableCellHooks);
+        gTableCellHooksInited = YES;
+    }
+    if (!gPrefsVCHooksInited && objc_getClass("PSUIPrefsListController") != NULL) {
+        %init(PrefsVCHooks);
+        gPrefsVCHooksInited = YES;
+    }
+}
 
 %ctor {
     @autoreleasepool {
@@ -2378,26 +2550,28 @@ static void LKTReloadNotification(CFNotificationCenterRef center, void *observer
         gImageKeep = [NSMutableDictionary dictionary];
         gSetIconTitleCache = [NSMutableDictionary dictionary];
         gPathCache = [NSMutableDictionary dictionary];
-        // CoreUI（CUINamedImage）可能按需加载：先 dlopen 再显式初始化该组 hook
-        dlopen("/System/Library/PrivateFrameworks/CoreUI.framework/CoreUI", RTLD_LAZY);
-        // Settings 相关类（PSTableCell/PKIconImageCache）位于 Preferences 私有框架，
-        // dylib 构造时可能尚未被主程序加载；先强制加载，确保 %init 时类已注册。
-        // （SnowBoard 本体在 Snowboard.dylib 里也是提前加载这些框架后再 hook。）
-        dlopen("/System/Library/PrivateFrameworks/Preferences.framework/Preferences", RTLD_LAZY);
-        dlopen("/System/Library/PrivateFrameworks/PreferencesUI.framework/PreferencesUI", RTLD_LAZY);
-        dlopen("/System/Library/PrivateFrameworks/PreferencesKit.framework/PreferencesKit", RTLD_LAZY);
-        dlopen("/System/Library/PrivateFrameworks/Settings.framework/Settings", RTLD_LAZY);
         %init(_ungrouped);
-        if (objc_getClass("CUINamedImage") != NULL) {
-            %init(CoreUIHooks);
-        }
-        if (!gSettingsIconHooksInited && objc_getClass("PKIconImageCache") != NULL) {
-            %init(SettingsIconHooks);
-            gSettingsIconHooksInited = YES;
-        }
-        if (!gTableCellHooksInited && objc_getClass("PSTableCell") != NULL) {
-            %init(TableCellHooks);
-            gTableCellHooksInited = YES;
+        LKTInstallSettingsHooks();
+        // iOS 16 Preferences 进程启动早期 Preferences/PSTableCell/PKIconImageCache/CoreUI
+        // 可能尚未注册：主队列定时重试（20ms 起步、100ms 一次、最多 60 秒），类一出现立即挂钩。
+        if (!(gSettingsIconHooksInited && gTableCellHooksInited && gCoreUIHooksInited && gPrefsVCHooksInited) && !gHookInstallTimer) {
+            dispatch_source_t ht = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
+                                                          dispatch_get_main_queue());
+            if (ht) {
+                __block int tries = 0;
+                dispatch_source_set_timer(ht,
+                    dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.02 * NSEC_PER_SEC)),
+                    (uint64_t)(0.10 * NSEC_PER_SEC), (uint64_t)(0.02 * NSEC_PER_SEC));
+                dispatch_source_set_event_handler(ht, ^{
+                    LKTInstallSettingsHooks();
+                    tries++;
+                    if ((gSettingsIconHooksInited && gTableCellHooksInited && gCoreUIHooksInited && gPrefsVCHooksInited) || tries > 600) {
+                        dispatch_source_cancel(ht);
+                    }
+                });
+                dispatch_resume(ht);
+                gHookInstallTimer = ht;
+            }
         }
         LKTLoadConfig();
         if (gDiagEnabled && !gDiagTimer) {
