@@ -52,9 +52,11 @@ static NSMutableDictionary<NSString *, NSDictionary *> *LKTThemeMetaCache(void) 
 
 static NSArray<NSString *> *LKTThemeDirectoryList(void) {
     NSMutableArray *dirs = [NSMutableArray array];
-    for (NSString *dir in @[LKT_THEMES_DIR_JB, LKT_THEMES_DIR_LEGACY]) {
+    for (NSString *dir in @[LKT_THEMES_DIR_JB, LKT_THEMES_DIR_LEGACY,
+                            LKT_THEMES_DIR_SB_JB, LKT_THEMES_DIR_SB_LEGACY,
+                            LKT_THEMES_DIR_SB_MOBILE, LKT_THEMES_DIR_SB_ROOT]) {
         BOOL isDir = NO;
-        if ([LKTFileManager() fileExistsAtPath:dir isDirectory:&isDir] && isDir) {
+        if ([LKTFileManager() fileExistsAtPath:dir isDirectory:&isDir] && isDir && ![dirs containsObject:dir]) {
             [dirs addObject:dir];
         }
     }
@@ -595,7 +597,7 @@ static UIImage *LKTPreviewImageForTheme(NSString *name) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    // v1.7.35：面板打开时立即同步一份 current.plist，保证升级后没改过设置
+    // v1.7.36：面板打开时立即同步一份 current.plist，保证升级后没改过设置
     // 沙盒 App（微信/电话等）也能马上读到当前主题配置。
     LKTWriteCurrentSummary();
     LKTPanelBypass(YES);
@@ -952,7 +954,7 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
 
 - (void)respring {
     NSMutableString *log = [NSMutableString string];
-    // v1.7.35：清掉崩溃/超时熔断标记，允许这次重启桌面正常加载主题 hook
+    // v1.7.36：清掉崩溃/超时熔断标记，允许这次重启桌面正常加载主题 hook
     [[NSFileManager defaultManager] removeItemAtPath:@"/var/jb/Library/LowKeyTheme/panic.flag" error:NULL];
     [[NSFileManager defaultManager] removeItemAtPath:@"/var/jb/Library/LowKeyTheme/boot.marker" error:NULL];
     // Spotlight 的图标由独立守护进程缓存；只重启 SpringBoard 会留下旧图标。

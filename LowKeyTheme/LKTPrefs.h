@@ -13,6 +13,10 @@
 // 旧版路径保留为兼容读取/回退写入。
 #define LKT_THEMES_DIR_JB     @"/var/jb/Library/LowKeyTheme/Themes"
 #define LKT_THEMES_DIR_LEGACY @"/var/mobile/Library/Application Support/LowKeyTheme/Themes"
+#define LKT_THEMES_DIR_SB_JB     @"/var/jb/Library/SnowBoard/Themes"
+#define LKT_THEMES_DIR_SB_LEGACY @"/var/jb/Library/Themes"
+#define LKT_THEMES_DIR_SB_MOBILE @"/var/mobile/Library/SnowBoard/Themes"
+#define LKT_THEMES_DIR_SB_ROOT   @"/var/mobile/Library/Themes"
 
 // MiniUnzip：纯 C 实现的 zip 解压（stored + deflate，zlib inflate）
 BOOL LKTUnzipData(NSData *data, NSString *destDir, NSError **error);

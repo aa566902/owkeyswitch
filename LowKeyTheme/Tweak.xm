@@ -22,9 +22,15 @@
 #define LKT_MIRROR_READY_NAME "com.yg.lowkeytheme.mirrorready"
 #define LKT_THEMES_DIR_JB     @"/var/jb/Library/LowKeyTheme/Themes"
 #define LKT_THEMES_DIR_LEGACY @"/var/mobile/Library/Application Support/LowKeyTheme/Themes"
+// 兼容参考插件（SnowBoard）主题目录：主题包通常装在 SnowBoard/Themes 下，
+// 直接复用这些目录即可显示已安装的 SnowBoard 主题（Bundles/UIImages/Folders/遮罩结构一致）。
+#define LKT_THEMES_DIR_SB_JB     @"/var/jb/Library/SnowBoard/Themes"
+#define LKT_THEMES_DIR_SB_LEGACY @"/var/jb/Library/Themes"
+#define LKT_THEMES_DIR_SB_MOBILE @"/var/mobile/Library/SnowBoard/Themes"
+#define LKT_THEMES_DIR_SB_ROOT   @"/var/mobile/Library/Themes"
 #define LKT_DIAG_DIR          @"/var/jb/Library/LowKeyTheme/diag"
 
-#define LKT_VERSION           "1.7.35"
+#define LKT_VERSION           "1.7.36"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -444,9 +450,11 @@ static BOOL LKTIsSafeName(NSString *name) {
 static NSArray<NSString *> *LKTThemeDirectoryList(void) {
     NSMutableArray *dirs = [NSMutableArray array];
     NSFileManager *fm = [NSFileManager defaultManager];
-    for (NSString *dir in @[LKT_THEMES_DIR_JB, LKT_THEMES_DIR_LEGACY]) {
+    for (NSString *dir in @[LKT_THEMES_DIR_JB, LKT_THEMES_DIR_LEGACY,
+                            LKT_THEMES_DIR_SB_JB, LKT_THEMES_DIR_SB_LEGACY,
+                            LKT_THEMES_DIR_SB_MOBILE, LKT_THEMES_DIR_SB_ROOT]) {
         BOOL isDir = NO;
-        if ([fm fileExistsAtPath:dir isDirectory:&isDir] && isDir) [dirs addObject:dir];
+        if ([fm fileExistsAtPath:dir isDirectory:&isDir] && isDir && ![dirs containsObject:dir]) [dirs addObject:dir];
     }
     NSString *mb = LKTMirrorBaseDir();
     if (mb.length) {
