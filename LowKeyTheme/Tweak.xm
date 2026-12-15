@@ -33,7 +33,7 @@
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.38"
+#define LKT_VERSION           "1.7.39"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -128,6 +128,13 @@ static __thread BOOL tLKTInHook = NO;
 static NSMutableDictionary *gFitCache = nil;
 static volatile BOOL gPanelBypass = NO;    // 设置面板显示期间暂停图片/资源/图标替换，面板自身资源完全走系统原逻辑
 static char gProcCName[64] = "unknown";
+static char gCrashSigPath[512] = "/var/jb/Library/LowKeyTheme/diag/crash_signals.txt";
+static char gCrashExcPath[512] = "/var/jb/Library/LowKeyTheme/diag/crash_exception.txt";
+// v1.7.39：App Extension（键盘扩展等）内存上限很低，打开剪贴板/收藏夹这类面板时
+// 大量图片加载+缩放+永久缓存会迅速触发 Jetsam 被系统杀掉（表现为点键盘功能后注销）。
+// 轻量进程里不再缩放/额外加载原图，并限制所有图片强引用缓存上限。
+static BOOL gLightProcess = NO;
+static NSMutableArray<NSString *> *gKeepOrder = nil;
 
 // 设置面板进入/离开时调用：暂停/恢复主题 hook 替换（由 LKTRootController 通过 dlsym 调用）
 #ifdef __cplusplus
@@ -151,17 +158,18 @@ struct LKTReentryGuard {
 // 崩溃落盘：信号崩溃写入 diag/crash_signals.txt，未捕获 NSException 写入 diag/crash_exception.txt
 static void LKTCrashSignalHandler(int sig) {
     // v1.7.32：记录崩溃标记，下一次 SpringBoard 启动先跳过全部 hook 保证能进桌面，
-    // 避免持续崩溃导致黑屏/安全模式。
-    int pfd = open("/var/jb/Library/LowKeyTheme/panic.flag",
-                   O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (pfd >= 0) {
-        char pb[96];
-        int pn = snprintf(pb, sizeof(pb), "signal=%d proc=%s pid=%d\n", sig, gProcCName, (int)getpid());
-        if (pn > 0) (void)write(pfd, pb, (size_t)pn);
-        close(pfd);
+    // 避免持续崩溃导致黑屏/安全模式。v1.7.39：仅 SpringBoard 写标记，扩展崩溃不触发安全启动。
+    if (strcmp(gProcCName, "SpringBoard") == 0) {
+        int pfd = open("/var/jb/Library/LowKeyTheme/panic.flag",
+                       O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (pfd >= 0) {
+            char pb[96];
+            int pn = snprintf(pb, sizeof(pb), "signal=%d proc=%s pid=%d\n", sig, gProcCName, (int)getpid());
+            if (pn > 0) (void)write(pfd, pb, (size_t)pn);
+            close(pfd);
+        }
     }
-    int fd = open("/var/jb/Library/LowKeyTheme/diag/crash_signals.txt",
-                  O_WRONLY | O_CREAT | O_APPEND, 0644);
+    int fd = open(gCrashSigPath, O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (fd >= 0) {
         char buf[160];
         int n = snprintf(buf, sizeof(buf), "\n=== signal=%d proc=%s pid=%d ===\n",
@@ -178,19 +186,21 @@ static void LKTCrashSignalHandler(int sig) {
 
 static void LKTCrashExceptionHandler(NSException *e) {
     @autoreleasepool {
-        int pfd = open("/var/jb/Library/LowKeyTheme/panic.flag",
-                       O_WRONLY | O_CREAT | O_TRUNC, 0644);
-        if (pfd >= 0) {
-            char pb[96];
-            int pn = snprintf(pb, sizeof(pb), "exception proc=%s pid=%d\n", gProcCName, (int)getpid());
-            if (pn > 0) (void)write(pfd, pb, (size_t)pn);
-            close(pfd);
+        if (strcmp(gProcCName, "SpringBoard") == 0) {
+            int pfd = open("/var/jb/Library/LowKeyTheme/panic.flag",
+                           O_WRONLY | O_CREAT | O_TRUNC, 0644);
+            if (pfd >= 0) {
+                char pb[96];
+                int pn = snprintf(pb, sizeof(pb), "exception proc=%s pid=%d\n", gProcCName, (int)getpid());
+                if (pn > 0) (void)write(pfd, pb, (size_t)pn);
+                close(pfd);
+            }
         }
         NSMutableString *s = [NSMutableString string];
         [s appendFormat:@"\n=== exception proc=%s pid=%d ===\nname=%@\nreason=%@\n",
          gProcCName, (int)getpid(), e.name, e.reason];
         for (NSString *l in e.callStackSymbols) [s appendFormat:@"%@\n", l];
-        NSString *p = @"/var/jb/Library/LowKeyTheme/diag/crash_exception.txt";
+        NSString *p = [NSString stringWithUTF8String:gCrashExcPath];
         NSData *d = [s dataUsingEncoding:NSUTF8StringEncoding];
         if (!d) return;
         int fd = open(p.fileSystemRepresentation, O_WRONLY | O_CREAT | O_APPEND, 0644);
@@ -1059,6 +1069,16 @@ static void LKTKeepImage(NSString *key, UIImage *img) {
     @synchronized([NSValue class]) {
         if (!gImageKeep) gImageKeep = [NSMutableDictionary dictionary];
         gImageKeep[key] = img;
+        if (gLightProcess) {
+            // 扩展进程只保留最近 120 张强引用，防止面板加载大量图片后内存无限增长
+            if (!gKeepOrder) gKeepOrder = [NSMutableArray array];
+            if (![gKeepOrder containsObject:key]) [gKeepOrder addObject:key];
+            while (gKeepOrder.count > 120) {
+                NSString *oldKey = gKeepOrder.firstObject;
+                [gKeepOrder removeObjectAtIndex:0];
+                if (![oldKey isEqualToString:key]) [gImageKeep removeObjectForKey:oldKey];
+            }
+        }
     }
 }
 
@@ -2038,9 +2058,17 @@ static UIImage *LKTScaleToFitSize(UIImage *img, CGSize size) {
     if (!img || size.width < 0.5 || size.height < 0.5) return img;
     if (img.size.width < 0.5 || img.size.height < 0.5) return img;
     if (fabs(img.size.width - size.width) < 0.75 && fabs(img.size.height - size.height) < 0.75) return img;
+    // v1.7.39：防内存炸弹——主题图被要求放大到系统原图尺寸（剪贴板大图/照片可达 4000x3000）时
+    // 一次位图就要上百 MB，直接触发 Jetsam。超过上限一律不缩放，直接用主题原图。
+    CGFloat scale0 = LKTCachedScreenScale();
+    double px = (double)size.width * (double)size.height * (double)scale0 * (double)scale0;
+    if (gLightProcess) return img;                      // 扩展进程不做任何缩放（额外位图占用过高）
+    if (px > 8000000.0) return img;                     // 普通进程上限约 8M 像素
+    if (size.width > 4096.0 || size.height > 4096.0) return img;
     @try {
-        CGFloat scale = LKTCachedScreenScale();
-        NSString *ck = [NSString stringWithFormat:@"fit|%p|%.1fx%.1f@%.0f", img, size.width, size.height, scale];
+        CGFloat scale = scale0;
+        NSString *ck = [NSString stringWithFormat:@"fit|%p|%.0fx%.0f|%.1fx%.1f@%.0f",
+                        img, img.size.width, img.size.height, size.width, size.height, scale];
         UIImage *cached = nil;
         @synchronized([NSValue class]) {
             cached = gFitCache[ck];
@@ -2057,8 +2085,9 @@ static UIImage *LKTScaleToFitSize(UIImage *img, CGSize size) {
         if (out) {
             @synchronized([NSValue class]) {
                 if (!gFitCache) gFitCache = [NSMutableDictionary dictionary];
-                if (gFitCache.count > 4000) {
-                    // 极端情况防内存膨胀，直接清空重建（图像对象仍会被 gImageKeep 持有）
+                NSUInteger fitMax = gLightProcess ? 80 : 2000;
+                if (gFitCache.count > fitMax) {
+                    // 极端情况防内存膨胀，直接清空重建
                     [gFitCache removeAllObjects];
                 }
                 gFitCache[ck] = out;
@@ -2651,7 +2680,9 @@ static UIImage *LKTSystemImageForPath(NSString *path) {
     UIImage *img = LKTSystemImageForPathUncached(path);
     @synchronized([NSValue class]) {
         if (!gPathCache) gPathCache = [NSMutableDictionary dictionary];
-        if (gPathCache.count < 5000) gPathCache[path] = img ?: (id)[NSNull null];
+        NSUInteger pathMax = gLightProcess ? 400 : 5000;
+        if (gLightProcess && gPathCache.count >= pathMax) [gPathCache removeAllObjects];
+        if (gPathCache.count < pathMax) gPathCache[path] = img ?: (id)[NSNull null];
     }
     return img;
 }
@@ -3156,6 +3187,7 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
     LKTStat(@"ui.imageNamed:", t != nil);
     LKTNoteUIReq(@"named", name, t != nil);
     if (t) {
+        if (gLightProcess) return t;
         UIImage *orig = %orig;
         return LKTScaleToFitSize(t, orig.size);
     }
@@ -3171,6 +3203,7 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
     LKTStat(@"ui.imageNamedInBundle:", t != nil);
     LKTNoteUIReq(@"bundle", name, t != nil);
     if (t) {
+        if (gLightProcess) return t;
         UIImage *orig = %orig;
         return LKTScaleToFitSize(t, orig.size);
     }
@@ -3186,6 +3219,7 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
     LKTStat(@"ui.imageNamedInBundle:", t != nil);
     LKTNoteUIReq(@"bundle", name, t != nil);
     if (t) {
+        if (gLightProcess) return t;
         UIImage *orig = %orig;
         return LKTScaleToFitSize(t, orig.size);
     }
@@ -3201,6 +3235,7 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
     LKTStat(@"ui.imageNamedInBundleCfg:", t != nil);
     LKTNoteUIReq(@"bundleCfg", name, t != nil);
     if (t) {
+        if (gLightProcess) return t;
         UIImage *orig = %orig;
         return LKTScaleToFitSize(t, orig.size);
     }
@@ -3216,6 +3251,7 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
     LKTStat(@"ui.imageNamedInBundleVar:", t != nil);
     LKTNoteUIReq(@"bundleVar", name, t != nil);
     if (t) {
+        if (gLightProcess) return t;
         UIImage *orig = %orig;
         return LKTScaleToFitSize(t, orig.size);
     }
@@ -3229,6 +3265,7 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
     LKTStat(@"ui.imageNamedInBundleId:", t != nil);
     LKTNoteUIReq(@"bundleId", name, t != nil);
     if (t) {
+        if (gLightProcess) return t;
         UIImage *orig = %orig;
         return LKTScaleToFitSize(t, orig.size);
     }
@@ -3242,6 +3279,7 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
     LKTStat(@"ui._imageNamedWithTrait:", t != nil);
     LKTNoteUIReq(@"privateNamed", name, t != nil);
     if (t) {
+        if (gLightProcess) return t;
         UIImage *orig = %orig;
         return LKTScaleToFitSize(t, orig.size);
     }
@@ -3254,6 +3292,7 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
     LKTStat(@"ui.systemImageNamed:", t != nil);
     LKTNoteUIReq(@"sym", name, t != nil);
     if (t) {
+        if (gLightProcess) return t;
         UIImage *orig = %orig;
         return LKTScaleToFitSize(t, orig.size);
     }
@@ -3266,6 +3305,7 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
     LKTStat(@"ui.systemImageNamedCfg:", t != nil);
     LKTNoteUIReq(@"symCfg", name, t != nil);
     if (t) {
+        if (gLightProcess) return t;
         UIImage *orig = %orig;
         return LKTScaleToFitSize(t, orig.size);
     }
@@ -3278,6 +3318,7 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
     LKTStat(@"ui.systemImageNamedTrait:", t != nil);
     LKTNoteUIReq(@"symTrait", name, t != nil);
     if (t) {
+        if (gLightProcess) return t;
         UIImage *orig = %orig;
         return LKTScaleToFitSize(t, orig.size);
     }
@@ -3290,6 +3331,7 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
     LKTStat(@"ui.systemImageNamedVar:", t != nil);
     LKTNoteUIReq(@"symVar", name, t != nil);
     if (t) {
+        if (gLightProcess) return t;
         UIImage *orig = %orig;
         return LKTScaleToFitSize(t, orig.size);
     }
@@ -3304,6 +3346,8 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
         LKTNoteUIReq(@"file", path.lastPathComponent, t != nil);
         LKTNoteUIPath(path, t != nil, @"file");
         if (t) {
+            // v1.7.39：扩展进程直接返回主题图，不额外加载系统原图（大图会瞬间占几十 MB 触发 Jetsam）
+            if (gLightProcess) return t;
             // v1.7.38：按系统原图大小缩放（电话/通话界面等直接读文件路径的 UI 素材之前没缩放，
             // 主题图自带的 point 尺寸偏小时显示就会比原界面小一圈）。
             UIImage *orig = %orig;
@@ -3321,6 +3365,7 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
         LKTNoteUIReq(@"atPath", path.lastPathComponent, t != nil);
         LKTNoteUIPath(path, t != nil, @"atPath");
         if (t) {
+            if (gLightProcess) return t;
             UIImage *orig = %orig;
             return LKTScaleToFitSize(t, orig.size);
         }
@@ -3343,7 +3388,7 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
         if (t) {
             // v1.7.38：先拿系统原图尺寸，主题图按原尺寸等比缩放，避免电话等界面图标偏小。
             CGSize targetSize = t.size;
-            @try {
+            if (!gLightProcess) @try {
                 void *origRaw = %orig;
                 if (origRaw) {
                     id origObj = CFBridgingRelease((CFTypeRef)origRaw);
@@ -3465,6 +3510,7 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
     LKTStat(@"ui.assetManager:", t != nil);
     LKTNoteUIReq(@"asset", name.length ? name : @"(nil)", t != nil);
     if (t) {
+        if (gLightProcess) return t;
         UIImage *orig = %orig;
         return LKTScaleToFitSize(t, orig.size);
     }
@@ -3478,6 +3524,7 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
     LKTStat(@"ui.assetManagerCfg:", t != nil);
     LKTNoteUIReq(@"assetCfg", name, t != nil);
     if (t) {
+        if (gLightProcess) return t;
         UIImage *orig = %orig;
         return LKTScaleToFitSize(t, orig.size);
     }
@@ -3490,6 +3537,7 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
     LKTStat(@"ui.assetManagerSimple:", t != nil);
     LKTNoteUIReq(@"assetSimple", name, t != nil);
     if (t) {
+        if (gLightProcess) return t;
         UIImage *orig = %orig;
         return LKTScaleToFitSize(t, orig.size);
     }
@@ -3894,7 +3942,7 @@ static UIImage *LKTThemedActivityImage(id activity) {
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         UIImage *t = LKTImageNamed(@"UISwitchKnob");
         LKTStat(@"ui.switchKnob:", t != nil);
-        if (t) { UIImage *orig = %orig; return LKTScaleToFitSize(t, orig.size); }
+        if (t) { if (gLightProcess) return t; UIImage *orig = %orig; return LKTScaleToFitSize(t, orig.size); }
     }
     return %orig;
 }
@@ -3906,7 +3954,7 @@ static UIImage *LKTThemedActivityImage(id activity) {
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         UIImage *t = LKTImageNamed(@"UISliderKnob");
         LKTStat(@"ui.sliderKnob:", t != nil);
-        if (t) { UIImage *orig = %orig; return LKTScaleToFitSize(t, orig.size); }
+        if (t) { if (gLightProcess) return t; UIImage *orig = %orig; return LKTScaleToFitSize(t, orig.size); }
     }
     return %orig;
 }
@@ -3918,7 +3966,7 @@ static UIImage *LKTThemedActivityImage(id activity) {
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         UIImage *t = LKTThemedActivityImage(self);
         LKTStat(@"ui.activityIcon:", t != nil);
-        if (t) { UIImage *orig = %orig; return LKTScaleToFitSize(t, orig.size); }
+        if (t) { if (gLightProcess) return t; UIImage *orig = %orig; return LKTScaleToFitSize(t, orig.size); }
     }
     return %orig;
 }
@@ -3928,7 +3976,7 @@ static UIImage *LKTThemedActivityImage(id activity) {
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         UIImage *t = LKTThemedActivityImage(self);
         LKTStat(@"ui.activitySettingsIcon:", t != nil);
-        if (t) { UIImage *orig = %orig; return LKTScaleToFitSize(t, orig.size); }
+        if (t) { if (gLightProcess) return t; UIImage *orig = %orig; return LKTScaleToFitSize(t, orig.size); }
     }
     return %orig;
 }
@@ -3985,7 +4033,7 @@ static UIImage *LKTThemedActivityImage(id activity) {
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         UIImage *t = LKTThemedActivityImage(self);
         LKTStat(@"ui.shareActivityIcon:", t != nil);
-        if (t) { UIImage *orig = %orig; return LKTScaleToFitSize(t, orig.size); }
+        if (t) { if (gLightProcess) return t; UIImage *orig = %orig; return LKTScaleToFitSize(t, orig.size); }
     }
     return %orig;
 }
@@ -3995,7 +4043,7 @@ static UIImage *LKTThemedActivityImage(id activity) {
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         UIImage *t = LKTThemedActivityImage(self);
         LKTStat(@"ui.shareActivitySettingsIcon:", t != nil);
-        if (t) { UIImage *orig = %orig; return LKTScaleToFitSize(t, orig.size); }
+        if (t) { if (gLightProcess) return t; UIImage *orig = %orig; return LKTScaleToFitSize(t, orig.size); }
     }
     return %orig;
 }
@@ -4123,6 +4171,14 @@ static void LKTScheduleIconEditHookRetry(int tries) {
         // 所有 UIKit 进程都启用（包括 Sileo/Filza 等第三方 App：只有主题 Folders/Bundles
         // 里明确包含该 App 目录时才会替换它的 UI 素材，见 LKTAllowsNonAppleBundle）。
         gCoreProc = isCore;
+        BOOL isExt = NO;
+        @try {
+            NSString *bp = [NSBundle mainBundle].bundlePath ?: @"";
+            NSString *ct = LKTAppContainerRoot() ?: @"";
+            if ([bp rangeOfString:@".appex"].location != NSNotFound ||
+                [ct rangeOfString:@"/PluginKitPlugin/"].location != NSNotFound) isExt = YES;
+        } @catch (NSException *e) { (void)e; }
+        gLightProcess = (isExt && !isCore);
         gMainBid = [mainBid copy] ?: @"";
         if (!isCore) LKTAllowSandboxPaths();
         @try {
@@ -4137,17 +4193,23 @@ static void LKTScheduleIconEditHookRetry(int tries) {
         } @catch (NSException *e) { (void)e; }
         strncpy(gProcCName, gProcName.UTF8String ?: "unknown", sizeof(gProcCName) - 1);
         gProcCName[sizeof(gProcCName) - 1] = '\0';
-        if (isCore) {
-            signal(SIGSEGV, LKTCrashSignalHandler);
-            signal(SIGBUS,  LKTCrashSignalHandler);
-            signal(SIGABRT, LKTCrashSignalHandler);
-            signal(SIGILL,  LKTCrashSignalHandler);
-            signal(SIGTRAP, LKTCrashSignalHandler);
-            NSSetUncaughtExceptionHandler(LKTCrashExceptionHandler);
+        if (!isCore && LKTAppContainerRoot().length > 0) {
+            NSString *cf = [LKTAppContainerRoot() stringByAppendingPathComponent:@"Library/Caches/LowKeyTheme/diag.txt"];
+            [[NSFileManager defaultManager] createDirectoryAtPath:[cf stringByDeletingLastPathComponent]
+                                      withIntermediateDirectories:YES attributes:nil error:NULL];
+            strncpy(gCrashSigPath, cf.fileSystemRepresentation, sizeof(gCrashSigPath) - 1);
+            strncpy(gCrashExcPath, cf.fileSystemRepresentation, sizeof(gCrashExcPath) - 1);
         }
+        signal(SIGSEGV, LKTCrashSignalHandler);
+        signal(SIGBUS,  LKTCrashSignalHandler);
+        signal(SIGABRT, LKTCrashSignalHandler);
+        signal(SIGILL,  LKTCrashSignalHandler);
+        signal(SIGTRAP, LKTCrashSignalHandler);
+        NSSetUncaughtExceptionHandler(LKTCrashExceptionHandler);
         gTraceEnabled = [gProcName isEqualToString:@"SpringBoard"];
         gColorCache = [[NSCache alloc] init];
         gImageCache = [[NSCache alloc] init];
+        if (gLightProcess) gImageCache.countLimit = 300;
         gTrace = [NSMutableArray array];
         gHookedNames = [NSMutableArray array];
         gStats = [NSMutableDictionary dictionary];
