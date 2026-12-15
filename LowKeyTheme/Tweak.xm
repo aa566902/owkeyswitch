@@ -17,7 +17,7 @@
 #define LKT_THEMES_DIR_LEGACY @"/var/mobile/Library/Application Support/LowKeyTheme/Themes"
 #define LKT_DIAG_DIR          @"/var/jb/Library/LowKeyTheme/diag"
 
-#define LKT_VERSION           "1.7.19"
+#define LKT_VERSION           "1.7.20"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -121,7 +121,6 @@ static void LKTNoteIconReq(NSString *bid, BOOL hit) {
 static void LKTNoteUIPath(NSString *path, BOOL hit, NSString *bid) {
     if (!gDiagEnabled || !gEnabled) return;
     if (![path isKindOfClass:[NSString class]] || path.length == 0) return;
-    if (gUIPathNames.count >= 150) return;
     NSString *p = path;
     if (p.length > 180) p = [p substringFromIndex:p.length - 180];
     NSString *shortBid = (bid.length ? bid : @"-");
@@ -1702,6 +1701,7 @@ static UIImage *LKTThemedIconForBid(NSString *bid) {
         UIImage *t = LKTSystemImageForPath(path);
         LKTStat(@"ui.imageWithContentsOfFile:", t != nil);
         LKTNoteUIReq(@"file", path.lastPathComponent, t != nil);
+        LKTNoteUIPath(path, t != nil, @"file");
         if (t) return t;
     }
     return %orig;
@@ -1711,16 +1711,31 @@ static UIImage *LKTThemedIconForBid(NSString *bid) {
         UIImage *t = LKTSystemImageForPath(path);
         LKTStat(@"ui.imageAtPath:", t != nil);
         LKTNoteUIReq(@"atPath", path.lastPathComponent, t != nil);
+        LKTNoteUIPath(path, t != nil, @"atPath");
         if (t) return t;
     }
     return %orig;
 }
 - (UIImage *)initWithContentsOfFile:(NSString *)path {
-    // 重要：init 家族方法在 ARC + Logos hook 下所有权语义不可靠（先 %orig 再替换会让系统原图被多释放一次，
-    // 导致 UIImageView dealloc -> _clearPretiledImageCacheForImage 中 retain 已释放对象而闪退）。
-    // 这里只做诊断统计并原样透传，不再替换；系统 UI 图片由 +imageWithContentsOfFile: / +imageAtPath: /
-    // +imageNamed: / NSBundle 资源路径 等安全入口覆盖。
-    LKTStat(@"ui.initWithContentsOfFile:", NO);
+    // init 家族方法必须返回 +1 的所有权对象：
+    //  - 不能调用 %orig 后再替换（ARC + Logos hook 下会把系统原图多释放一次 -> UIImageView dealloc 闪退）；
+    //  - 不能返回缓存里的 +0 对象（调用方按 init 约定释放会 over-release）。
+    // 因此这里直接构造一个新的 +1 UIImage 返回，并由 gImageKeep/gPathCache 永久强持有，
+    // 与 1.7.15-1.7.17 写法一致（已验证不崩），既覆盖设置里的路径图片加载，也不会 UAF。
+    if (!tLKTLoading) {
+        UIImage *t = LKTSystemImageForPath(path);
+        LKTStat(@"ui.initWithContentsOfFile:", t != nil);
+        LKTNoteUIPath(path, t != nil, @"init");
+        if (t) {
+            UIImage *owned = t.CGImage
+                ? [[UIImage alloc] initWithCGImage:t.CGImage scale:t.scale orientation:t.imageOrientation]
+                : nil;
+            if (owned) {
+                LKTKeepImage([NSString stringWithFormat:@"init|%@", path ?: @""], owned);
+                return owned;
+            }
+        }
+    }
     return %orig;
 }
 %end
