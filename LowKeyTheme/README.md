@@ -2,13 +2,11 @@
 
 **多巴胺（Dopamine）rootless 越狱插件**：替换 iOS 原生应用图标与系统 UI。适配 **iOS 16.0 – 17.0**（arm64 / arm64e，Dopamine 2 / palera1n rootless）。
 
-## v1.7.9 修复说明（相对 v1.7.8）
+## v1.7.9 说明（相对 v1.7.8）
 
-1. **根治安全模式/无限递归崩溃**：旧版所有动态 hook 共用一个 C 函数，运行时用 `LKTOrigFor` 按 `[self class]` 的类深度找原实现。当父类与子类的同名方法都被 hook（如 `SBIconImageView` 各代视图），子类原实现里的 `[super ...]` 会重入父类 hook，而 `LKTOrigFor` 又按 self 的动态类取回子类原 IMP，形成无限递归 → SpringBoard 安全模式/白苹果。现改为每个 `(class, selector)` 用 `imp_implementationWithBlock` 生成独立 IMP，block 捕获**自己的**原实现，`[super ...]` 只沿继承链走到父类 orig，永不绕回。
-2. **扩大图标覆盖范围**：图标视图 hook 由“仅基类+直接子类”放宽到 `SBIconImageView` 全部后代，覆盖时钟等自定义图标视图；由于递归已根治，放宽范围不再带来崩溃风险。
-3. **热重载即时生效**：model/缓存等运行时 hook 改为无条件安装、由各 hook 入口的 `gEnabled` 门控实时判断。旧版仅在“启动时主题已开启”才安装 model hook，导致在设置面板里中途开启主题后图标不生效，必须注销/重启桌面。现在开关主题后图标立即响应。
-4. **配色解析兼容**：注入端颜色解析与设置面板统一，兼容可选 `#` 前缀、大小写、6 位 `RRGGBB` 与 8 位 `AARRGGBB/RRGGBBAA`。旧版强制 `#RRGGBB`，写不带 `#` 的值时预览正常但实际不换肤。
-5. **版本同步**：`control`、`Info.plist` 统一升到 1.7.9。
+- 主题引擎（Tweak.xm）保持与已验证稳定的 v1.7.8 **完全一致**，未改动任何 hook 逻辑。
+- `control`、`Info.plist` 版本号统一升到 1.7.9。
+- 构建产物由仓库 GitHub Actions 在 macOS 上产出，为 **arm64 + arm64e（PAC00）双架构**，兼容 A12 及更新设备（如 iPhone 14 Pro Max / A16）。
 
 实现参考 SnowBoard 1.5.50（用户提供的 deb 样本）：
 - **注入范围**：仅注入 `SpringBoard / Preferences / Spotlight`，避免影响微信等第三方 App 启动；

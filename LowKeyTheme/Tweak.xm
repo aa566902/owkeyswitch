@@ -59,44 +59,15 @@ static NSString *LKTClockDiag(void);
 static NSUInteger LKTUICount(void);
 
 // ---------- 颜色解析（带缓存） ----------
-// v1.7.9：与设置面板 LKTColorFromHex 统一——兼容可选 # 前缀、大小写、
-// 6 位 RRGGBB 与 8 位 AARRGGBB/RRGGBBAA。旧版强制 sscanf("#%02x...")，
-// 导致写不带 # 的 RRGGBB 时配色在注入端解析失败（设置页预览正常、实际不换肤）。
 static UIColor *LKTHexColor(NSString *hex) {
-    if (![hex isKindOfClass:[NSString class]]) return nil;
-    NSString *s = [hex stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    if ([s hasPrefix:@"#"]) s = [s substringFromIndex:1];
-    NSUInteger n = s.length;
-    if (n != 6 && n != 8) return nil;
-    for (NSUInteger i = 0; i < n; i++) {
-        unichar ch = [s characterAtIndex:i];
-        if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F'))) return nil;
-    }
+    if (![hex isKindOfClass:[NSString class]] || hex.length < 7) return nil;
     NSCache *cache = gColorCache;
-    UIColor *cached = [cache objectForKey:s];
+    UIColor *cached = [cache objectForKey:hex];
     if (cached) return cached;
-    unsigned int v = 0;
-    NSScanner *scanner = [NSScanner scannerWithString:s];
-    if (![scanner scanHexInt:&v]) return nil;
-    CGFloat a = 1.0;
-    unsigned int rgb = v;
-    if (n == 8) {
-        // 常见写法 AARRGGBB；也兼容 RRGGBBAA（末两位为 alpha 且明显不是 0xFF）。
-        unsigned int first = (v >> 24) & 0xFF;
-        unsigned int last = v & 0xFF;
-        if (last < first) {  // 视作 RRGGBBAA
-            a = last / 255.0;
-            rgb = (v >> 8) & 0xFFFFFF;
-        } else {             // 视作 AARRGGBB
-            a = first / 255.0;
-            rgb = v & 0xFFFFFF;
-        }
-    }
-    CGFloat r = ((rgb >> 16) & 0xFF) / 255.0;
-    CGFloat g = ((rgb >> 8) & 0xFF) / 255.0;
-    CGFloat b = (rgb & 0xFF) / 255.0;
-    UIColor *c = [UIColor colorWithRed:r green:g blue:b alpha:a];
-    [cache setObject:c forKey:s];
+    unsigned int r = 0, g = 0, b = 0;
+    if (sscanf(hex.UTF8String, "#%02x%02x%02x", &r, &g, &b) != 3) return nil;
+    UIColor *c = [UIColor colorWithRed:r/255.0 green:g/255.0 blue:b/255.0 alpha:1.0];
+    [cache setObject:c forKey:hex];
     return c;
 }
 
@@ -905,21 +876,28 @@ typedef struct {
 static LKTHookSlot gSlots[256];
 static int gSlotCount = 0;
 
-// v1.7.9 安全修复：彻底废弃 LKTOrigFor 按 [self class] 动态深度查找原实现的做法。
-// 旧方案在“父类与子类同名方法都被 hook”时会无限递归：子类原实现里的 [super ...]
-// 重入父类 hook，LKTOrigFor 又按 self 的动态类取回子类原 IMP，形成环 -> 安全模式崩溃。
-// 现在每个 (class, selector) 用 imp_implementationWithBlock 生成独立 IMP，block 捕获
-// 自己的原实现 orig，[super ...] 只会沿继承链走到父类的 orig，永不绕回子类。
-// gSlots/gSlotCount 仅保留用于诊断计数，不再参与原实现查找。
-
-// 主题未启用时零开销直通：避免每次图标取图都做 bundleID 的 KVC 遍历。
-// 注意 gEnabled 由热重载实时更新，因此这些 hook 现在无条件安装也能正确门控。
-// orig 由每个 block 捕获并显式传入，绝不再按 self 动态查找，避免父子 hook 递归。
-static id LKTIconCacheHook1(id self, SEL _cmd, id arg1, IMP orig) {
-    if (!gEnabled || gThemeRoots.count == 0) {
-        if (orig) return ((id (*)(id, SEL, id))(void *)orig)(self, _cmd, arg1);
-        return nil;
+static int LKTClassDepth(Class c) {
+    int d = 0;
+    while (c && c != [NSObject class]) {
+        d++;
+        c = class_getSuperclass(c);
     }
+    return d;
+}
+
+static IMP LKTOrigFor(id self, SEL sel) {
+    IMP best = NULL;
+    int bestDepth = -1;
+    for (int i = 0; i < gSlotCount; i++) {
+        if (!sel_isEqual(gSlots[i].sel, sel)) continue;
+        if (![self isKindOfClass:gSlots[i].cls]) continue;
+        int d = LKTClassDepth(gSlots[i].cls);
+        if (d > bestDepth) { bestDepth = d; best = gSlots[i].orig; }
+    }
+    return best;
+}
+
+static id LKTIconCacheHook1(id self, SEL _cmd, id arg1) {
     NSString *bid = LKTBundleIDForIcon(arg1);
     UIImage *themed = LKTIconForBundle(bid);
     LKTStat([NSString stringWithFormat:@"%@.%@", NSStringFromClass([self class]), NSStringFromSelector(_cmd)], themed != nil);
@@ -930,14 +908,11 @@ static id LKTIconCacheHook1(id self, SEL _cmd, id arg1, IMP orig) {
                  bid ?: @"?", themed ? 1 : 0);
     }
     if (themed) return themed;
+    IMP orig = LKTOrigFor(self, _cmd);
     return orig ? ((id (*)(id, SEL, id))(void *)orig)(self, _cmd, arg1) : nil;
 }
 
-static id LKTIconCacheHook2(id self, SEL _cmd, id arg1, id arg2, IMP orig) {
-    if (!gEnabled || gThemeRoots.count == 0) {
-        if (orig) return ((id (*)(id, SEL, id, id))(void *)orig)(self, _cmd, arg1, arg2);
-        return nil;
-    }
+static id LKTIconCacheHook2(id self, SEL _cmd, id arg1, id arg2) {
     NSString *bid = LKTBundleIDForIcon(arg1);
     UIImage *themed = LKTIconForBundle(bid);
     LKTStat([NSString stringWithFormat:@"%@.%@", NSStringFromClass([self class]), NSStringFromSelector(_cmd)], themed != nil);
@@ -949,6 +924,7 @@ static id LKTIconCacheHook2(id self, SEL _cmd, id arg1, id arg2, IMP orig) {
                  bid ?: @"?", themed ? 1 : 0);
     }
     if (themed) return themed;
+    IMP orig = LKTOrigFor(self, _cmd);
     return orig ? ((id (*)(id, SEL, id, id))(void *)orig)(self, _cmd, arg1, arg2) : nil;
 }
 
@@ -1000,25 +976,9 @@ static void LKTInstallIconCacheHooks(void) {
             if (!LKTSelectorLooksLikeIconImage(name)) continue;
             int argc = 0;
             if (!LKTIsObjectIconSignature(methods[j], &argc)) continue;
-            if (argc != 1 && argc != 2) continue;  // 仅处理已知签名的缓存取图方法
             if (gSlotCount >= 256) break;
-            // 只 hook 该类“自己实现”的方法（class_copyMethodList 保证），继承来的方法
-            // 由父类那份 hook 处理，避免同一 selector 在父子两处重复安装。
-            IMP orig = method_getImplementation(methods[j]);
-            if (!orig) continue;
-            IMP repl = NULL;
-            if (argc == 1) {
-                id (^blk)(id, id) = ^id(id self, id arg1) {
-                    return LKTIconCacheHook1(self, sel, arg1, orig);
-                };
-                repl = imp_implementationWithBlock([blk copy]);
-            } else {
-                id (^blk)(id, id, id) = ^id(id self, id arg1, id arg2) {
-                    return LKTIconCacheHook2(self, sel, arg1, arg2, orig);
-                };
-                repl = imp_implementationWithBlock([blk copy]);
-            }
-            method_setImplementation(methods[j], repl);
+            IMP repl = (argc == 1) ? (IMP)(void *)LKTIconCacheHook1 : (IMP)(void *)LKTIconCacheHook2;
+            IMP orig = method_setImplementation(methods[j], repl);
             gSlots[gSlotCount].cls = cls;
             gSlots[gSlotCount].sel = sel;
             gSlots[gSlotCount].orig = orig;
@@ -1081,12 +1041,7 @@ static void LKTApplyThemeMask(id view, NSString *bid) {
     });
 }
 
-static id LKTIconViewImageGetterHook(id self, SEL _cmd, IMP orig) {
-    if (!gEnabled || gThemeRoots.count == 0) {
-        if (gMaskIndex.count) LKTClearThemeMask(self);
-        if (orig) return ((id (*)(id, SEL))(void *)orig)(self, _cmd);
-        return nil;
-    }
+static id LKTIconViewImageGetterHook(id self, SEL _cmd) {
     id icon = LKTIconForView(self);
     NSString *bid = icon ? LKTBundleIDForIcon(icon) : nil;
     UIImage *themed = LKTIconForBundle(bid);
@@ -1103,6 +1058,7 @@ static id LKTIconViewImageGetterHook(id self, SEL _cmd, IMP orig) {
         return themed;
     }
     if (gMaskIndex.count) LKTClearThemeMask(self);
+    IMP orig = LKTOrigFor(self, _cmd);
     return orig ? ((id (*)(id, SEL))(void *)orig)(self, _cmd) : nil;
 }
 
@@ -1116,10 +1072,11 @@ static void LKTInstallIconViewHooks(void) {
     if (!classes) return;
     for (unsigned int i = 0; i < num; i++) {
         Class cls = classes[i];
-        // v1.7.9：范围放宽到基类 + 所有后代类（覆盖时钟等自定义图标视图）。
-        // 递归问题已由“每方法独立 block 捕获自身 orig”根治，不再需要靠缩小范围规避。
-        // class_copyMethodList 只返回该类自己实现的方法，继承方法由父类那份 hook 处理。
-        if (![cls isSubclassOfClass:ivCls]) continue;
+        // 安全模式修复：只 hook 基类和直接子类。
+        // 若同时 hook 所有后代，子类原方法调用 [super ...] 时会再次进入父类 hook，
+        // LKTOrigFor 又取到子类原方法，形成无限递归并导致 SpringBoard 崩溃。
+        Class sup = class_getSuperclass(cls);
+        if (!(cls == ivCls || sup == ivCls)) continue;
         unsigned int mcount = 0;
         Method *methods = class_copyMethodList(cls, &mcount);
         for (unsigned int j = 0; j < mcount; j++) {
@@ -1129,13 +1086,7 @@ static void LKTInstallIconViewHooks(void) {
             int argc = 99;
             if (!LKTIsObjectIconSignature(methods[j], &argc) || argc != 0) continue;
             if (gSlotCount >= 256) break;
-            IMP orig = method_getImplementation(methods[j]);
-            if (!orig) continue;
-            SEL capturedSel = sel;
-            id (^blk)(id) = ^id(id self) {
-                return LKTIconViewImageGetterHook(self, capturedSel, orig);
-            };
-            method_setImplementation(methods[j], imp_implementationWithBlock([blk copy]));
+            IMP orig = method_setImplementation(methods[j], (IMP)(void *)LKTIconViewImageGetterHook);
             gSlots[gSlotCount].cls = cls;
             gSlots[gSlotCount].sel = sel;
             gSlots[gSlotCount].orig = orig;
@@ -1173,9 +1124,7 @@ static BOOL LKTIsIconInfoMethod(Method m) {
     }
 }
 
-static id LKTIconModelInfoHook(id self, SEL _cmd, LKTIconImageInfo info, IMP orig) {
-    if (!gEnabled || gThemeRoots.count == 0)
-        return orig ? ((id (*)(id, SEL, LKTIconImageInfo))(void *)orig)(self, _cmd, info) : nil;
+static id LKTIconModelInfoHook(id self, SEL _cmd, LKTIconImageInfo info) {
     @try {
         NSString *bid = LKTBundleIDForIcon(self);
         UIImage *themed = LKTIconForBundle(bid);
@@ -1191,12 +1140,11 @@ static id LKTIconModelInfoHook(id self, SEL _cmd, LKTIconImageInfo info, IMP ori
     } @catch (NSException *e) {
         (void)e;
     }
+    IMP orig = LKTOrigFor(self, _cmd);
     return orig ? ((id (*)(id, SEL, LKTIconImageInfo))(void *)orig)(self, _cmd, info) : nil;
 }
 
-static id LKTIconModelNoArgHook(id self, SEL _cmd, IMP orig) {
-    if (!gEnabled || gThemeRoots.count == 0)
-        return orig ? ((id (*)(id, SEL))(void *)orig)(self, _cmd) : nil;
+static id LKTIconModelNoArgHook(id self, SEL _cmd) {
     @try {
         NSString *bid = LKTBundleIDForIcon(self);
         UIImage *themed = LKTIconForBundle(bid);
@@ -1210,12 +1158,14 @@ static id LKTIconModelNoArgHook(id self, SEL _cmd, IMP orig) {
     } @catch (NSException *e) {
         (void)e;
     }
+    IMP orig = LKTOrigFor(self, _cmd);
     return orig ? ((id (*)(id, SEL))(void *)orig)(self, _cmd) : nil;
 }
 
 static void LKTInstallSafeModelHooks(void) {
-    // v1.7.9：保持 v1.7.2 的精确类范围，仅 hook 基类自己实现的方法，
-    // 并改用“每方法独立 block 捕获自身 orig”——彻底消除父子 hook 递归导致的安全模式。
+    // 安全模式修复：恢复 v1.7.2 的精确 hook 范围。
+    // 不再遍历 SBApplicationIcon / SBIconImageView 的所有后代类，避免父子类同时 hook
+    // 后，子类原实现调用 [super ...] 造成无限递归并崩溃 SpringBoard。
     NSDictionary<NSString *, NSArray<NSString *> *> *infoTargets = @{
         @"SBLeafIcon": @[@"generateIconImageWithInfo:"],
         @"SBApplicationIcon": @[@"generateIconImageWithInfo:", @"iconImageWithInfo:",
@@ -1233,14 +1183,7 @@ static void LKTInstallSafeModelHooks(void) {
             if (![infoTargets[clsName] containsObject:name]) continue;
             if (!LKTIsIconInfoMethod(methods[j])) continue;
             if (gSlotCount >= 256) break;
-            IMP orig = method_getImplementation(methods[j]);
-            if (!orig) continue;
-            SEL capturedSel = sel;
-            // LKTIconImageInfo 按值传递（arm64 结构体 ABI），block 签名需与之一致。
-            id (^blk)(id, LKTIconImageInfo) = ^id(id self, LKTIconImageInfo info) {
-                return LKTIconModelInfoHook(self, capturedSel, info, orig);
-            };
-            method_setImplementation(methods[j], imp_implementationWithBlock([blk copy]));
+            IMP orig = method_setImplementation(methods[j], (IMP)(void *)LKTIconModelInfoHook);
             gSlots[gSlotCount].cls = cls;
             gSlots[gSlotCount].sel = sel;
             gSlots[gSlotCount].orig = orig;
@@ -1264,13 +1207,7 @@ static void LKTInstallSafeModelHooks(void) {
                 int argc = 99;
                 if (!LKTIsObjectIconSignature(methods[j], &argc) || argc != 0) continue;
                 if (gSlotCount >= 256) break;
-                IMP orig = method_getImplementation(methods[j]);
-                if (!orig) continue;
-                SEL capturedSel = sel;
-                id (^blk)(id) = ^id(id self) {
-                    return LKTIconModelNoArgHook(self, capturedSel, orig);
-                };
-                method_setImplementation(methods[j], imp_implementationWithBlock([blk copy]));
+                IMP orig = method_setImplementation(methods[j], (IMP)(void *)LKTIconModelNoArgHook);
                 gSlots[gSlotCount].cls = appCls;
                 gSlots[gSlotCount].sel = sel;
                 gSlots[gSlotCount].orig = orig;
@@ -1564,12 +1501,9 @@ static void LKTRefreshIconImageView(id view) {
         gHookedNames = [NSMutableArray array];
         gStats = [NSMutableDictionary dictionary];
         LKTLoadConfig();
-        // v1.7.9：所有运行时 hook 无条件安装，由各 hook 入口的 gEnabled 门控实时生效。
-        // 旧版仅当启动时 gEnabled 才装 model hook，导致设置面板热重载启用主题后，
-        // 这些图标生成 hook 永不安装（“主题开着但部分图标不生效”，须重启桌面才行）。
         LKTInstallIconCacheHooks();
         LKTInstallIconViewHooks();
-        LKTInstallSafeModelHooks();
+        if (gEnabled) LKTInstallSafeModelHooks();
         if (gDiagEnabled) {
             LKTPrepareDiagDumps();
             LKTWriteDiag();
