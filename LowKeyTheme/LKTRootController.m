@@ -30,6 +30,26 @@ static NSFileManager *LKTFileManager(void) {
     return [NSFileManager defaultManager];
 }
 
+// 面板显示期间暂停主题图片/资源/图标 hook 替换，避免面板自身控件加载图片时
+// 与主题引擎/其它插件相互干扰导致设置进程闪退。
+static void LKTPanelBypass(BOOL on) {
+    static void (*fn)(int) = NULL;
+    static BOOL looked = NO;
+    if (!looked) {
+        looked = YES;
+        fn = (void (*)(int))dlsym(RTLD_DEFAULT, "LKTSetPanelBypass");
+    }
+    if (fn) fn(on ? 1 : 0);
+}
+
+// 主题统计缓存（每个资源包只递归扫描一次，避免每次打开/刷新面板都全量遍历 Bundles）
+static NSMutableDictionary<NSString *, NSDictionary *> *LKTThemeMetaCache(void) {
+    static NSMutableDictionary<NSString *, NSDictionary *> *cache = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cache = [NSMutableDictionary dictionary]; });
+    return cache;
+}
+
 static NSArray<NSString *> *LKTThemeDirectoryList(void) {
     NSMutableArray *dirs = [NSMutableArray array];
     for (NSString *dir in @[LKT_THEMES_DIR_JB, LKT_THEMES_DIR_LEGACY]) {
@@ -542,6 +562,7 @@ static UIImage *LKTPreviewImageForTheme(NSString *name) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
+    LKTPanelBypass(YES);
     self.title = @"低调系统主题";
     self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
     _previewCache = [NSMutableDictionary dictionary];
@@ -550,8 +571,19 @@ static UIImage *LKTPreviewImageForTheme(NSString *name) {
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    LKTPanelBypass(YES);
     [self loadState];
     [_table reloadData];
+}
+
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    LKTPanelBypass(NO);
+}
+
+- (void)viewDidDisappear:(BOOL)animated {
+    [super viewDidDisappear:animated];
+    LKTPanelBypass(NO);
 }
 
 - (void)loadState {
@@ -641,33 +673,43 @@ static UIImage *LKTPreviewImageForTheme(NSString *name) {
         }
         cell.selectionStyle = UITableViewCellSelectionStyleDefault;
         NSString *name = _themes[(NSUInteger)indexPath.row];
-        NSDictionary *plist = LKTThemePlistForName(name) ?: @{};
-        NSString *display = [plist[@"DisplayName"] isKindOfClass:[NSString class]] ? plist[@"DisplayName"] : name;
-        NSString *root = LKTThemeDirectoryForName(name);
-        NSInteger iconCount = 0;
-        if (root) {
-            iconCount = LKTCountImagesInDirectory([root stringByAppendingPathComponent:@"Icons"])
-                      + LKTCountImagesInDirectory([root stringByAppendingPathComponent:@"IconBundles"]);
+        @try {
+            NSDictionary *plist = LKTThemePlistForName(name) ?: @{};
+            NSString *display = [plist[@"DisplayName"] isKindOfClass:[NSString class]] ? plist[@"DisplayName"] : name;
+            NSString *root = LKTThemeDirectoryForName(name);
+            NSDictionary *meta = root ? LKTThemeMetaCache()[root] : nil;
+            if (!meta && root) {
+                NSInteger iconCount = LKTCountImagesInDirectory([root stringByAppendingPathComponent:@"Icons"])
+                                    + LKTCountImagesInDirectory([root stringByAppendingPathComponent:@"IconBundles"]);
+                NSInteger uiCount = LKTCountThemeUI(root);
+                BOOL hasMask = LKTThemeHasMask(root);
+                meta = @{@"icons": @(iconCount), @"ui": @(uiCount), @"mask": @(hasMask)};
+                LKTThemeMetaCache()[root] = meta;
+            }
+            NSInteger iconCount = [meta[@"icons"] integerValue];
+            NSInteger uiCount = [meta[@"ui"] integerValue];
+            BOOL hasMask = [meta[@"mask"] boolValue];
+            NSDictionary *colors = [plist[@"Colors"] isKindOfClass:[NSDictionary class]] ? plist[@"Colors"] : @{};
+            NSMutableString *subtitle = [NSMutableString stringWithFormat:@"%@ · %ld 个图标 · %ld 项配色",
+                                         name, (long)iconCount, (long)colors.count];
+            if (uiCount > 0) [subtitle appendFormat:@" · %ld 张界面图", (long)uiCount];
+            if (hasMask) [subtitle appendString:@" · 含遮罩"];
+            UIImage *preview = _previewCache[name];
+            if (!preview) {
+                preview = LKTPreviewImageForTheme(name);
+                if (preview) _previewCache[name] = preview;
+            }
+            BOOL selected = [_activeThemes containsObject:name];
+            [cell configureTitle:display subtitle:subtitle preview:preview selected:selected];
+            __weak typeof(self) weakSelf = self;
+            cell.onStart = ^{
+                if (!weakSelf) return;
+                [weakSelf toggleTheme:name];
+            };
+        } @catch (NSException *e) {
+            [cell configureTitle:name subtitle:@"资源包信息读取失败" preview:nil
+                        selected:[_activeThemes containsObject:name]];
         }
-        NSDictionary *colors = [plist[@"Colors"] isKindOfClass:[NSDictionary class]] ? plist[@"Colors"] : @{};
-        NSInteger uiCount = root ? LKTCountThemeUI(root) : 0;
-        BOOL hasMask = root ? LKTThemeHasMask(root) : NO;
-        NSMutableString *subtitle = [NSMutableString stringWithFormat:@"%@ · %ld 个图标 · %ld 项配色",
-                                     name, (long)iconCount, (long)colors.count];
-        if (uiCount > 0) [subtitle appendFormat:@" · %ld 张界面图", (long)uiCount];
-        if (hasMask) [subtitle appendString:@" · 含遮罩"];
-        UIImage *preview = _previewCache[name];
-        if (!preview) {
-            preview = LKTPreviewImageForTheme(name);
-            if (preview) _previewCache[name] = preview;
-        }
-        BOOL selected = [_activeThemes containsObject:name];
-        [cell configureTitle:display subtitle:subtitle preview:preview selected:selected];
-        __weak typeof(self) weakSelf = self;
-        cell.onStart = ^{
-            if (!weakSelf) return;
-            [weakSelf toggleTheme:name];
-        };
         return cell;
     }
     LKTActionCell *cell = (LKTActionCell *)[self reusableCellOfClass:[LKTActionCell class] identifier:@"action"];
@@ -838,6 +880,7 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
         LKTWritePref(@"LKTTheme", safe);
         LKTWritePref(@"Enabled", @(YES));
         [_previewCache removeAllObjects];
+        [LKTThemeMetaCache() removeAllObjects];
         LKTPublishState(_enabled, _themeName);
         [self loadState];
         [_table reloadData];

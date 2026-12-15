@@ -9,6 +9,10 @@
 #include <math.h>
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
+#include <signal.h>
+#include <execinfo.h>
+#include <fcntl.h>
+#include <sys/stat.h>
 
 #define LKT_PREFS_ID   CFSTR("com.yg.lowkeytheme")
 #define LKT_STATE_NAME        "com.yg.lowkeytheme.state"
@@ -17,7 +21,7 @@
 #define LKT_THEMES_DIR_LEGACY @"/var/mobile/Library/Application Support/LowKeyTheme/Themes"
 #define LKT_DIAG_DIR          @"/var/jb/Library/LowKeyTheme/diag"
 
-#define LKT_VERSION           "1.7.24"
+#define LKT_VERSION           "1.7.25"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -77,6 +81,51 @@ static NSString     *gDiagCuiInfo = nil;
 static dispatch_source_t gDiagTimer = NULL;
 static BOOL          gCoreProc = NO;      // SpringBoard / Preferences / Spotlight（写诊断）
 static __thread BOOL tLKTLoading = NO;    // 防止加载主题图片时递归进入图片 hook
+static volatile BOOL gPanelBypass = NO;    // 设置面板显示期间暂停图片/资源/图标替换，面板自身资源完全走系统原逻辑
+static char gProcCName[64] = "unknown";
+
+// 设置面板进入/离开时调用：暂停/恢复主题 hook 替换（由 LKTRootController 通过 dlsym 调用）
+#ifdef __cplusplus
+extern "C"
+#endif
+void LKTSetPanelBypass(int on) {
+    gPanelBypass = (on != 0);
+}
+
+// 崩溃落盘：信号崩溃写入 diag/crash_signals.txt，未捕获 NSException 写入 diag/crash_exception.txt
+static void LKTCrashSignalHandler(int sig) {
+    int fd = open("/var/jb/Library/LowKeyTheme/diag/crash_signals.txt",
+                  O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd >= 0) {
+        char buf[160];
+        int n = snprintf(buf, sizeof(buf), "\n=== signal=%d proc=%s pid=%d ===\n",
+                         sig, gProcCName, (int)getpid());
+        if (n > 0) (void)write(fd, buf, (size_t)n);
+        void *frames[48];
+        int cnt = backtrace(frames, 48);
+        if (cnt > 0) backtrace_symbols_fd(frames, cnt, fd);
+        close(fd);
+    }
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+
+static void LKTCrashExceptionHandler(NSException *e) {
+    @autoreleasepool {
+        NSMutableString *s = [NSMutableString string];
+        [s appendFormat:@"\n=== exception proc=%s pid=%d ===\nname=%@\nreason=%@\n",
+         gProcCName, (int)getpid(), e.name, e.reason];
+        for (NSString *l in e.callStackSymbols) [s appendFormat:@"%@\n", l];
+        NSString *p = @"/var/jb/Library/LowKeyTheme/diag/crash_exception.txt";
+        NSData *d = [s dataUsingEncoding:NSUTF8StringEncoding];
+        if (!d) return;
+        int fd = open(p.fileSystemRepresentation, O_WRONLY | O_CREAT | O_APPEND, 0644);
+        if (fd >= 0) {
+            (void)write(fd, d.bytes, d.length);
+            close(fd);
+        }
+    }
+}
 static NSMutableDictionary *gCGKeep = nil; // 持有已替换给系统的 CGImage，避免生命周期问题
 
 // 私有类 CUINamedImage 的属性名（运行时用 respondsToSelector 保护）
@@ -318,9 +367,11 @@ static void LKTTrace(NSString *fmt, ...) {
         va_start(ap, fmt);
         NSString *line = [[NSString alloc] initWithFormat:fmt arguments:ap];
         va_end(ap);
-        if (!gTrace) gTrace = [NSMutableArray array];
-        [gTrace addObject:line];
-        if (gTrace.count >= 80) gTraceFull = YES;
+        @synchronized(gStats) {
+            if (!gTrace) gTrace = [NSMutableArray array];
+            if (gTrace.count < 80) [gTrace addObject:line];
+            if (gTrace.count >= 80) gTraceFull = YES;
+        }
         LKTWriteDiag();
     }
 }
@@ -421,6 +472,7 @@ static NSString *LKTClockDiag(void) {
 static void LKTWriteDiag(void) {
     if (!gDiagEnabled) return;
     @autoreleasepool {
+      @try {
         NSFileManager *fm = [NSFileManager defaultManager];
         [fm createDirectoryAtPath:LKT_DIAG_DIR withIntermediateDirectories:YES attributes:nil error:NULL];
         NSString *proc = gProcName;
@@ -544,9 +596,11 @@ static void LKTWriteDiag(void) {
                  [sample componentsJoinedByString:@", "]];
             }
         }
-        if (gTrace.count > 0) {
-            [text appendFormat:@"trace(%lu):\n", (unsigned long)gTrace.count];
-            for (NSString *l in gTrace) [text appendFormat:@"  %@\n", l];
+        NSArray<NSString *> *traceSnapshot = nil;
+        @synchronized(gStats) { traceSnapshot = [gTrace copy]; }
+        if (traceSnapshot.count > 0) {
+            [text appendFormat:@"trace(%lu):\n", (unsigned long)traceSnapshot.count];
+            for (NSString *l in traceSnapshot) [text appendFormat:@"  %@\n", l];
         } else {
             [text appendString:@"trace=(空)\n"];
         }
@@ -583,6 +637,9 @@ static void LKTWriteDiag(void) {
                 }
             }
         });
+      } @catch (NSException *e) {
+        (void)e;
+      }
     }
 }
 
@@ -592,9 +649,13 @@ extern "C"
 #endif
 void LKTFlushDiagnosticSnapshot(void) {
     if (!gDiagEnabled) return;
-    gDiagForceSync = YES;
-    LKTWriteDiag();
-    gDiagForceSync = NO;
+    @try {
+        gDiagForceSync = YES;
+        LKTWriteDiag();
+        gDiagForceSync = NO;
+    } @catch (NSException *e) {
+        gDiagForceSync = NO;
+    }
 }
 
 // ---------- 图标索引 ----------
@@ -818,11 +879,22 @@ static UIImage *LKTLoadImageAtPath(NSString *path, BOOL isIcon) {
     else if ([lower rangeOfString:@"@2x"].location != NSNotFound ||
              [lower rangeOfString:@"@2."].location != NSNotFound) scale = 2.0;
     else if (isIcon) scale = 3.0;
-    UIImage *raw = [UIImage imageWithContentsOfFile:path];
-    UIImage *out = nil;
+    UIImage *raw = nil;
+    @try {
+        raw = [UIImage imageWithContentsOfFile:path];
+    } @catch (NSException *e) { raw = nil; }
+    UIImage *out = raw;
     if (raw) {
-        out = (raw.scale == scale) ? raw
-            : [UIImage imageWithCGImage:raw.CGImage scale:scale orientation:raw.imageOrientation];
+        // 只有能拿到 CGImage 时才重建缩放版本；PDF/矢量/异常图片 CGImage 可能为 NULL，
+        // 直接 imageWithCGImage:NULL 会崩溃（1.7.24 给 @3 图片启用 3x 缩放后放大了这个风险）。
+        if (raw.scale != scale && raw.CGImage != NULL) {
+            @try {
+                UIImage *scaled = [UIImage imageWithCGImage:raw.CGImage
+                                                      scale:scale
+                                                orientation:raw.imageOrientation];
+                if (scaled) out = scaled;
+            } @catch (NSException *e) { out = raw; }
+        }
         LKTKeepImage([NSString stringWithFormat:@"load|%@|%.0f", path, scale], out);
     }
     tLKTLoading = prev;
@@ -1073,8 +1145,8 @@ static BOOL LKTIsGenericImageKey(NSString *key) {
     return [generic containsObject:key.lowercaseString];
 }
 
-static NSString *LKTUIPathForNameInBundleOpt(NSString *name, NSString *bundleID, BOOL allowMask) {
-    if (gThemeRoots.count == 0 || ![name isKindOfClass:[NSString class]] || name.length == 0) return nil;
+static NSString *LKTUIPathForNameInBundleOptUnsafe(NSString *name, NSString *bundleID, BOOL allowMask) {
+    if (gPanelBypass || gThemeRoots.count == 0 || ![name isKindOfClass:[NSString class]] || name.length == 0) return nil;
     // 图标遮罩资源（AppIconMask / IconMask）：直接重定向到主题遮罩，
     // 让系统用主题的遮罩形状去裁切图标（缺角 / 自定义形状）。
     NSString *last = [name lastPathComponent];
@@ -1154,6 +1226,15 @@ static NSString *LKTUIPathForNameInBundleOpt(NSString *name, NSString *bundleID,
         if (p) return p;
     }
     return nil;
+}
+
+static NSString *LKTUIPathForNameInBundleOpt(NSString *name, NSString *bundleID, BOOL allowMask) {
+    if (gPanelBypass) return nil;
+    NSString *p = nil;
+    @try {
+        p = LKTUIPathForNameInBundleOptUnsafe(name, bundleID, allowMask);
+    } @catch (NSException *e) { p = nil; }
+    return p;
 }
 
 static NSString *LKTUIPathForNameInBundle(NSString *name, NSString *bundleID) {
@@ -1240,7 +1321,7 @@ static UIImage *LKTIconForBundle(NSString *bundleID) {
 }
 
 // ---------- 主题 UI 图片按名称查找 ----------
-static UIImage *LKTImageNamedWithBundle(NSString *name, NSString *bundleID) {
+static UIImage *LKTImageNamedWithBundleUnsafe(NSString *name, NSString *bundleID) {
     if (gThemeRoots.count == 0 || ![name isKindOfClass:[NSString class]] || name.length == 0) return nil;
     if (gUIGlobalIndex.count == 0 && gUIBundleIndex.count == 0) return nil;
     // 第三方 App / 越狱插件 PreferenceBundle 的图片一律不替换（设置里各插件行图标等都来自这里），
@@ -1256,6 +1337,15 @@ static UIImage *LKTImageNamedWithBundle(NSString *name, NSString *bundleID) {
     UIImage *img = path ? LKTLoadImageAtPath(path, NO) : nil;
     if (img) LKTKeepImage(cacheKey, img);
     [cache setObject:(img ?: (id)[NSNull null]) forKey:cacheKey];
+    return img;
+}
+
+static UIImage *LKTImageNamedWithBundle(NSString *name, NSString *bundleID) {
+    if (gPanelBypass) return nil;
+    UIImage *img = nil;
+    @try {
+        img = LKTImageNamedWithBundleUnsafe(name, bundleID);
+    } @catch (NSException *e) { img = nil; }
     return img;
 }
 
@@ -1414,7 +1504,7 @@ static NSArray<NSString *> *LKTCandidateBundleIDsForPath(NSString *path) {
 
 // 按系统文件路径查找主题 UI 图片（覆盖 imageWithContentsOfFile: / imageAtPath: 加载方式）
 // 只处理系统路径，绝不碰 App 沙盒、越狱插件目录与主题自身目录。
-static UIImage *LKTSystemImageForPathUncached(NSString *path) {
+static UIImage *LKTSystemImageForPathUncachedRaw(NSString *path) {
     if (!gEnabled || ![path isKindOfClass:[NSString class]] || path.length == 0) return nil;
     if ([path rangeOfString:@"/LowKeyTheme/"].location != NSNotFound) return nil;
     // 真实 App 沙盒（微信等）一律不碰
@@ -1481,7 +1571,16 @@ static UIImage *LKTSystemImageForPathUncached(NSString *path) {
 
 // 带缓存的路径入口：同一条系统文件路径只解析/读盘一次（命中与未命中都缓存），
 // 避免设置启动时上百次重复匹配带来的主线程卡顿。
+static UIImage *LKTSystemImageForPathUncached(NSString *path) {
+    UIImage *img = nil;
+    @try {
+        img = LKTSystemImageForPathUncachedRaw(path);
+    } @catch (NSException *e) { img = nil; }
+    return img;
+}
+
 static UIImage *LKTSystemImageForPath(NSString *path) {
+    if (gPanelBypass) return nil;
     if (!gEnabled || ![path isKindOfClass:[NSString class]] || path.length == 0) return nil;
     id cached = nil;
     @synchronized([NSValue class]) {
@@ -1588,7 +1687,7 @@ static UIImage *LKTMaskedIcon(UIImage *img, NSString *bid) {
 
 // ---- 按 bundleID 取主题图标（带遮罩），未命中返回 nil ----
 static UIImage *LKTThemedIconForBid(NSString *bid) {
-    if (!gEnabled) return nil;
+    if (gPanelBypass || !gEnabled) return nil;
     UIImage *themed = LKTIconForBundle(bid);
     if (!themed) return nil;
     LKTStat(@"icon.themed", YES);
@@ -1822,11 +1921,16 @@ static BOOL LKTShouldLookupThemedResource(NSString *name, NSString *ext) {
 }
 
 static NSString *LKTThemedBundleResourcePath(NSString *name, NSString *ext, NSString *bid) {
+    if (gPanelBypass) return nil;
     if (!LKTShouldLookupThemedResource(name, ext)) return nil;
     // 第三方 App / 越狱插件 bundle 的资源一律不碰
     if ([bid isKindOfClass:[NSString class]] && bid.length > 0 &&
         ![bid.lowercaseString hasPrefix:@"com.apple."]) return nil;
-    return LKTUIPathForNameInBundle(name, bid);
+    NSString *p = nil;
+    @try {
+        p = LKTUIPathForNameInBundle(name, bid);
+    } @catch (NSException *e) { p = nil; }
+    return p;
 }
 
 static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ext) {
@@ -2049,6 +2153,16 @@ static void LKTReloadNotification(CFNotificationCenterRef center, void *observer
             return;
         }
         gCoreProc = isCore;
+        strncpy(gProcCName, gProcName.UTF8String ?: "unknown", sizeof(gProcCName) - 1);
+        gProcCName[sizeof(gProcCName) - 1] = '\0';
+        if (isCore) {
+            signal(SIGSEGV, LKTCrashSignalHandler);
+            signal(SIGBUS,  LKTCrashSignalHandler);
+            signal(SIGABRT, LKTCrashSignalHandler);
+            signal(SIGILL,  LKTCrashSignalHandler);
+            signal(SIGTRAP, LKTCrashSignalHandler);
+            NSSetUncaughtExceptionHandler(LKTCrashExceptionHandler);
+        }
         gTraceEnabled = [gProcName isEqualToString:@"SpringBoard"];
         gColorCache = [[NSCache alloc] init];
         gImageCache = [[NSCache alloc] init];
