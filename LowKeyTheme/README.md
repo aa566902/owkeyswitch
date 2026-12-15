@@ -4,10 +4,12 @@
 
 实现参考 SnowBoard 1.5.50（用户提供的 deb 样本）：
 - **注入范围**：仅注入 `SpringBoard / Preferences / Spotlight`，避免影响微信等第三方 App 启动；
-- **图标 hook**：`+[UIImage _applicationIconImageForBundleIdentifier:format:scale:]`（SnowBoardBase 同款核心 hook 点）；
+- **图标 hook**：`SBHIconImageCache` 取图方法、`SBIconImageView` 取图/布局/最终 `drawRect:` 绘制，以及 `UIImage +_applicationIconImageForBundleIdentifier:format:scale:`；
 - **图标命名兼容**：既支持本插件 `Icons/<bundleID>@3x.png`，也支持 SnowBoard/IconBundles 风格 `xxx-<bundleID>-large.png`；
+- **多资源包**：可同时启动图标、UI、遮罩包，按启动顺序合并，后启动的同名资源覆盖先启动的；
+- **遮罩兼容**：支持 `Mask/`、`Masks/`、`IconMask/`、`MaskImages/`，以及 `IconBundles/IconMask.png`、`Bundles/<bundleID>/IconMask.png` 等散放格式；名称含 mask/遮罩且只有一张图片的资源包会自动识别为全局遮罩；
 - **依赖**：`preferenceloader` + `ellekit`（对应 SnowBoard 的 mobilesubstrate + preferenceloader）；
-- **应用更改**：偏好面板内直接重启 SpringBoard（借鉴 SnowBoard applyChanges / `/var/jb/usr/bin/killall -9 SpringBoard`）。
+- **应用更改**：偏好面板内重启 `splashboardd` 与 SpringBoard，刷新桌面和搜索图标缓存。
 
 ## 设置面板（先版面后功能）
 
@@ -22,8 +24,10 @@
 
 | 功能 | 实现 |
 |---|---|
-| iOS 原生图标替换 | hook `UIImage +_applicationIconImageForBundleIdentifier:format:scale:`；查找顺序：`Icons/<bundleID>@3x.png → @2x → .png`，再扫描 `Icons/`、`IconBundles/` 内 `xxx-<bundleID>-large.png` |
-| 界面图片替换 | hook `UIImage +imageNamed:`，查 `UI/<name>@3x.png` 等 |
+| iOS 原生图标替换 | hook `SBHIconImageCache`、`SBIconImageView` 和 `UIImage +_applicationIconImageForBundleIdentifier:format:scale:`；查找 `Icons/`、`IconBundles/` 内的主题图标 |
+| 界面图片替换 | hook `UIImage +imageNamed:`、`_UIAssetManager` 和 `NSBundle pathForResource:`，查 `UI/`、`UIImages/`、`Bundles/` |
+| 图标遮罩 | 按 bundleID 或全局遮罩匹配，应用到图标视图 `CALayer.mask`；兼容散放的 `IconMask.png` |
+| 最终绘制兜底 | `SBIconImageView drawRect:` 直接绘制主题图，避免缓存命中但屏幕沿用旧图层 |
 | 系统 UI 配色换肤 | hook `UIColor` 19 个 system 色类方法（背景/分组背景/标签/分隔线/强调色等） |
 
 设置变更通过 Darwin 分布式通知 `com.yg.lowkeytheme.reload` 即时热重载（对应 SnowBoard 的 refresh 通知机制），偏好域 `com.yg.lowkeytheme` 由两端共享（rootless 下自动落在 `/var/jb/var/mobile/Library/Preferences/`）。

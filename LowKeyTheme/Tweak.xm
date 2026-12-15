@@ -49,6 +49,7 @@ static NSString     *gProcName = nil;
 static NSString     *gDiagSbhDump = nil;
 static NSString     *gDiagIVDump = nil;
 static NSString     *gDiagClock = nil;
+static NSString     *gDiagMaskFiles = nil;
 static NSMutableDictionary<NSString *, NSMutableArray<NSNumber *> *> *gStats = nil;
 
 static void LKTWriteDiag(void);
@@ -315,6 +316,7 @@ static void LKTWriteDiag(void) {
             hasSbhWithOpts ? 1 : 0, gExtraHooksInstalled ? 1 : 0,
             gHookedNames.count ? [gHookedNames componentsJoinedByString:@","] : @"(none)",
             (unsigned long)gIconHits, (unsigned long)gReloadCount];
+        if (gDiagMaskFiles.length) [text appendFormat:@"maskFiles=%@\n", gDiagMaskFiles];
         if (gDiagSbhDump.length) [text appendFormat:@"sbhDump=%@\n", gDiagSbhDump];
         if (gDiagIVDump.length) [text appendFormat:@"ivDump=%@\n", gDiagIVDump];
         if (!gDiagClock) gDiagClock = LKTClockDiag();
@@ -368,6 +370,16 @@ static NSInteger LKTIconFileScore(NSString *filename) {
     return 1;
 }
 
+static BOOL LKTIsGenericMaskName(NSString *filename) {
+    NSString *key = LKTNormalizeIconName(filename);
+    if (key.length == 0) return NO;
+    return ([key isEqualToString:@"mask"] || [key isEqualToString:@"iconmask"] ||
+            [key isEqualToString:@"appiconmask"] || [key isEqualToString:@"maskimage"] ||
+            [key isEqualToString:@"iconmaskimage"] || [key isEqualToString:@"icon_mask"] ||
+            [key hasPrefix:@"iconmask"] || [key hasPrefix:@"appiconmask"] ||
+            [key hasPrefix:@"icon_mask"]);
+}
+
 static void LKTScanIconDir(NSString *dir, NSMutableDictionary *paths,
                            NSMutableDictionary *scores, NSInteger depth) {
     NSFileManager *fm = [NSFileManager defaultManager];
@@ -383,6 +395,8 @@ static void LKTScanIconDir(NSString *dir, NSMutableDictionary *paths,
         NSString *ext = f.pathExtension.lowercaseString;
         if (![ext isEqualToString:@"png"] && ![ext isEqualToString:@"jpg"] &&
             ![ext isEqualToString:@"jpeg"]) continue;
+        // IconBundles 里的 IconMask/AppIconMask 是遮罩资源，不是应用图标。
+        if (LKTIsGenericMaskName(f)) continue;
         NSString *key = LKTNormalizeIconName(f);
         if (key.length == 0) continue;
         NSInteger score = LKTIconFileScore(f);
@@ -415,6 +429,8 @@ static void LKTScanAssetDir(NSString *dir, NSString *bundleID, NSInteger depth,
         NSString *ext = f.pathExtension.lowercaseString;
         if (![ext isEqualToString:@"png"] && ![ext isEqualToString:@"jpg"] &&
             ![ext isEqualToString:@"jpeg"]) continue;
+        // 遮罩文件由独立索引处理，避免误计为 UI 图片。
+        if (LKTIsGenericMaskName(f)) continue;
         NSString *key = LKTNormalizeIconName(f);
         if (key.length == 0) continue;
         if (bundleID.length == 0) {
@@ -448,9 +464,7 @@ static void LKTScanMaskDir(NSString *dir, NSInteger depth, NSMutableDictionary<N
         if (![f.pathExtension.lowercaseString isEqualToString:@"png"]) continue;
         NSString *key = LKTNormalizeIconName(f);
         if (key.length == 0) continue;
-        BOOL generic = ([key isEqualToString:@"mask"] || [key isEqualToString:@"iconmask"] ||
-                        [key isEqualToString:@"appiconmask"] || [key isEqualToString:@"maskimage"] ||
-                        [key isEqualToString:@"iconmaskimage"]);
+        BOOL generic = LKTIsGenericMaskName(f);
         if (generic) {
             masks[@"*"] = full;
         } else {
@@ -460,6 +474,63 @@ static void LKTScanMaskDir(NSString *dir, NSInteger depth, NSMutableDictionary<N
             }
         }
     }
+    // 某些资源包在 Mask/ 里只放一张自定义名称的 png（例如“缺角.png”）。
+    // 若该目录没有通用名文件，则把唯一图片当作全局遮罩。
+    if (masks.count == 0) {
+        NSMutableArray<NSString *> *images = [NSMutableArray array];
+        for (NSString *f in items) {
+            if ([f.pathExtension.lowercaseString isEqualToString:@"png"] &&
+                ![f hasPrefix:@"."]) [images addObject:f];
+        }
+        if (images.count == 1) masks[@"*"] = [dir stringByAppendingPathComponent:images.firstObject];
+    }
+}
+
+static void LKTScanLooseMaskFiles(NSString *root, NSMutableDictionary<NSString *, NSString *> *masks) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSMutableArray<NSString *> *candidates = [NSMutableArray array];
+    for (NSString *sub in [fm contentsOfDirectoryAtPath:root error:NULL]) {
+        if ([sub hasPrefix:@"."]) continue;
+        NSString *full = [root stringByAppendingPathComponent:sub];
+        BOOL isDir = NO;
+        if (![fm fileExistsAtPath:full isDirectory:&isDir]) continue;
+        if (!isDir) {
+            if ([sub.pathExtension.lowercaseString isEqualToString:@"png"] &&
+                LKTIsGenericMaskName(sub)) masks[@"*"] = full;
+            continue;
+        }
+        NSString *low = sub.lowercaseString;
+        if ([low isEqualToString:@"bundles"]) {
+            for (NSString *bd in [fm contentsOfDirectoryAtPath:full error:NULL]) {
+                NSString *bdir = [full stringByAppendingPathComponent:bd];
+                BOOL bdDir = NO;
+                if (![fm fileExistsAtPath:bdir isDirectory:&bdDir] || !bdDir) continue;
+                for (NSString *f in [fm contentsOfDirectoryAtPath:bdir error:NULL]) {
+                    if ([f.pathExtension.lowercaseString isEqualToString:@"png"] &&
+                        LKTIsGenericMaskName(f)) masks[@"*"] = [bdir stringByAppendingPathComponent:f];
+                }
+            }
+        } else if ([low isEqualToString:@"icons"] || [low isEqualToString:@"iconbundles"] ||
+                   [low isEqualToString:@"ui"] || [low isEqualToString:@"uiimages"]) {
+            for (NSString *f in [fm contentsOfDirectoryAtPath:full error:NULL]) {
+                NSString *path = [full stringByAppendingPathComponent:f];
+                BOOL fileIsDir = NO;
+                if ([fm fileExistsAtPath:path isDirectory:&fileIsDir] && fileIsDir) continue;
+                if ([f.pathExtension.lowercaseString isEqualToString:@"png"]) {
+                    if (LKTIsGenericMaskName(f)) masks[@"*"] = path;
+                    else [candidates addObject:path];
+                }
+            }
+        }
+    }
+    // 纯遮罩包经常只有一张图片，但文件名不叫 Mask；导入器还可能为它自动
+    // 生成最小 theme.plist。因此按资源包名称 + 唯一图片识别，不依赖 plist。
+    NSString *rootName = root.lastPathComponent.lowercaseString;
+    if (masks[@"*"] == nil && candidates.count == 1 &&
+        ([rootName rangeOfString:@"mask"].location != NSNotFound ||
+         [rootName rangeOfString:@"遮罩"].location != NSNotFound)) {
+        masks[@"*"] = candidates.firstObject;
+    }
 }
 
 static NSUInteger LKTUICount(void) {
@@ -468,7 +539,8 @@ static NSUInteger LKTUICount(void) {
     return n;
 }
 
-static UIImage *LKTLoadImageAtPath(NSString *path, BOOL isIcon) {    if (path.length == 0) return nil;
+static UIImage *LKTLoadImageAtPath(NSString *path, BOOL isIcon) {
+    if (path.length == 0) return nil;
     NSString *lower = path.lowercaseString;
     CGFloat scale = 1.0;
     if ([lower rangeOfString:@"@3x"].location != NSNotFound) scale = 3.0;
@@ -557,7 +629,6 @@ static void LKTLoadConfig(void) {
                 LKTScanIconDir([root stringByAppendingPathComponent:sub], rootPaths, rootScores, 1);
             }
         }
-        [paths addEntriesFromDictionary:rootPaths];
 
         NSMutableDictionary<NSString *, NSString *> *rootUIGlobal = [NSMutableDictionary dictionary];
         NSMutableDictionary<NSString *, NSMutableDictionary<NSString *, NSString *> *> *rootUIBundles = [NSMutableDictionary dictionary];
@@ -582,6 +653,17 @@ static void LKTLoadConfig(void) {
                 LKTScanMaskDir(full, 2, rootMasks);
             }
         }
+        // 兼容 IconBundles/IconMask.png、Bundles/.../IconMask.png 等散放格式。
+        LKTScanLooseMaskFiles(root, rootMasks);
+        NSString *rootName = root.lastPathComponent.lowercaseString;
+        if (rootMasks[@"*"] && rootPaths.count == 1 &&
+            ([rootName rangeOfString:@"mask"].location != NSNotFound ||
+             [rootName rangeOfString:@"遮罩"].location != NSNotFound) &&
+            [[rootPaths allValues] containsObject:rootMasks[@"*"]]) {
+            [rootPaths removeAllObjects];
+            [rootScores removeAllObjects];
+        }
+        [paths addEntriesFromDictionary:rootPaths];
         [uiGlobal addEntriesFromDictionary:rootUIGlobal];
         for (NSString *bid in rootUIBundles) {
             NSMutableDictionary *dest = uiBundles[bid];
@@ -602,6 +684,9 @@ static void LKTLoadConfig(void) {
     gUIGlobalIndex = [uiGlobal copy];
     gUIBundleIndex = [uiBundles copy];
     gMaskIndex = [masks copy];
+    gDiagMaskFiles = gMaskIndex.count
+        ? [[[gMaskIndex allValues] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@" | "]
+        : nil;
 
     gDiagClock = nil;
     gReloadCount++;
@@ -927,7 +1012,11 @@ static void LKTClearThemeMask(id view) {
 }
 
 static void LKTApplyThemeMask(id view, NSString *bid) {
-    if (!gMaskIndex.count || !view) return;
+    if (!view) return;
+    if (!gMaskIndex.count) {
+        LKTClearThemeMask(view);
+        return;
+    }
     UIImage *mask = LKTIconMaskForBundle(bid);
     if (!mask) {
         LKTClearThemeMask(view);
@@ -1274,6 +1363,7 @@ static void LKTRefreshIconImageView(id view) {
                     [(UIView *)imageView setNeedsDisplay];
                 }
                 [(UIView *)v setNeedsLayout];
+                [(UIView *)v setNeedsDisplay];
             } @catch (NSException *e) { (void)e; }
         });
     }
@@ -1291,6 +1381,24 @@ static void LKTRefreshIconImageView(id view) {
 - (void)didMoveToWindow {
     %orig;
     LKTRefreshIconImageView(self);
+}
+
+// 最终绘制兜底：部分 iOS 版本不会重新读取 contentsImage，而是沿用已有图层。
+// 在真正的绘制入口直接画主题图，避免“缓存命中但屏幕不变”。
+- (void)drawRect:(CGRect)rect {
+    if (gEnabled && gThemeRoots.count > 0) {
+        id icon = LKTIconForView(self);
+        NSString *bid = icon ? LKTBundleIDForIcon(icon) : nil;
+        UIImage *themed = LKTIconForBundle(bid);
+        LKTStat(@"SBIconImageView.drawRect", themed != nil);
+        if (themed) {
+            LKTApplyThemeMask(self, bid);
+            [themed drawInRect:self.bounds];
+            return;
+        }
+        if (gMaskIndex.count) LKTClearThemeMask(self);
+    }
+    %orig;
 }
 %end
 

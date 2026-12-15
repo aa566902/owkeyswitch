@@ -93,7 +93,7 @@ static BOOL ZFindThemeRootInDir(NSString *dir, NSInteger depth, NSString **outRo
         }
     }
     // 2) 本目录就是 SnowBoard 风格主题目录（含 Icons/IconBundles/UI/Bundles/Mask 等）
-    for (NSString *subName in @[@"IconBundles", @"Icons", @"UI", @"UIImages", @"Bundles", @"Mask", @"Masks", @"IconMask"]) {
+    for (NSString *subName in @[@"IconBundles", @"Icons", @"UI", @"UIImages", @"Bundles", @"Mask", @"Masks", @"IconMask", @"MaskImages"]) {
         BOOL isDir = NO;
         NSString *cand = [dir stringByAppendingPathComponent:subName];
         if ([fm fileExistsAtPath:cand isDirectory:&isDir] && isDir) {

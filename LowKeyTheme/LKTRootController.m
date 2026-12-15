@@ -225,6 +225,29 @@ static NSString *LKTBuildDiagnosticsReport(void) {
         if (r) [activeRoots addObject:r];
     }
     [r appendFormat:@"已启动主题根目录：%@\n", activeRoots.count ? [activeRoots componentsJoinedByString:@" | "] : @"(无)"];
+    [r appendString:@"--- 已启动资源包明细 ---\n"];
+    for (NSString *name in active) {
+        NSString *packageRoot = LKTThemeDirectoryForName(name);
+        if (!packageRoot) continue;
+        NSArray *packageTop = [[fm contentsOfDirectoryAtPath:packageRoot error:NULL]
+                               sortedArrayUsingSelector:@selector(compare:)];
+        [r appendFormat:@"包：%@\n顶层：%@\n", name, [packageTop componentsJoinedByString:@", "]];
+        for (NSString *sub in @[@"Mask", @"Masks", @"IconMask", @"MaskImages"]) {
+            NSString *dir = [packageRoot stringByAppendingPathComponent:sub];
+            NSInteger count = LKTCountImagesRecursive(dir);
+            if (count > 0) [r appendFormat:@"%@/：%ld 张\n", sub, (long)count];
+        }
+        for (NSString *sub in @[@"Icons", @"IconBundles", @"Bundles"]) {
+            NSString *dir = [packageRoot stringByAppendingPathComponent:sub];
+            for (NSString *f in [fm contentsOfDirectoryAtPath:dir error:NULL]) {
+                NSString *low = f.lowercaseString;
+                if ([low containsString:@"mask"] && [f.pathExtension.lowercaseString isEqualToString:@"png"]) {
+                    [r appendFormat:@"遮罩候选：%@/%@\n", sub, f];
+                }
+            }
+        }
+        [r appendFormat:@"识别到遮罩=%d\n", LKTThemeHasMask(packageRoot) ? 1 : 0];
+    }
     NSString *primaryTheme = active.firstObject;
     NSString *root = primaryTheme ? LKTThemeDirectoryForName(primaryTheme) : nil;
     if (root) {
@@ -352,19 +375,51 @@ static NSInteger LKTCountThemeUI(NSString *root) {
     return n;
 }
 
+static BOOL LKTIsMaskFilename(NSString *name) {
+    NSString *key = [[name stringByDeletingPathExtension] lowercaseString];
+    return ([key isEqualToString:@"mask"] || [key isEqualToString:@"iconmask"] ||
+            [key isEqualToString:@"appiconmask"] || [key isEqualToString:@"maskimage"] ||
+            [key isEqualToString:@"iconmaskimage"] || [key isEqualToString:@"icon_mask"] ||
+            [key hasPrefix:@"iconmask"] || [key hasPrefix:@"appiconmask"] ||
+            [key hasPrefix:@"icon_mask"] || [key hasPrefix:@"mask"]);
+}
+
 static BOOL LKTThemeHasMask(NSString *root) {
     NSFileManager *fm = LKTFileManager();
+    NSMutableArray<NSString *> *looseCandidates = [NSMutableArray array];
     for (NSString *sub in [fm contentsOfDirectoryAtPath:root error:NULL]) {
         BOOL isDir = NO;
         NSString *full = [root stringByAppendingPathComponent:sub];
-        if (![fm fileExistsAtPath:full isDirectory:&isDir] || !isDir) continue;
+        if (![fm fileExistsAtPath:full isDirectory:&isDir]) continue;
+        if (!isDir) {
+            if ([sub.pathExtension.lowercaseString isEqualToString:@"png"] && LKTIsMaskFilename(sub)) return YES;
+            continue;
+        }
         NSString *low = sub.lowercaseString;
         if ([low isEqualToString:@"mask"] || [low isEqualToString:@"masks"] ||
             [low isEqualToString:@"iconmask"] || [low isEqualToString:@"maskimages"]) {
             if (LKTCountImagesRecursive(full) > 0) return YES;
+        } else if ([low isEqualToString:@"icons"] || [low isEqualToString:@"iconbundles"] ||
+                   [low isEqualToString:@"ui"] || [low isEqualToString:@"uiimages"]) {
+            for (NSString *f in [fm contentsOfDirectoryAtPath:full error:NULL]) {
+                if (![f.pathExtension.lowercaseString isEqualToString:@"png"]) continue;
+                if (LKTIsMaskFilename(f)) return YES;
+                [looseCandidates addObject:f];
+            }
+        } else if ([low isEqualToString:@"bundles"]) {
+            for (NSString *bd in [fm contentsOfDirectoryAtPath:full error:NULL]) {
+                NSString *bdir = [full stringByAppendingPathComponent:bd];
+                BOOL bdDir = NO;
+                if (![fm fileExistsAtPath:bdir isDirectory:&bdDir] || !bdDir) continue;
+                for (NSString *f in [fm contentsOfDirectoryAtPath:bdir error:NULL]) {
+                    if ([f.pathExtension.lowercaseString isEqualToString:@"png"] && LKTIsMaskFilename(f)) return YES;
+                }
+            }
         }
     }
-    return NO;
+    NSString *rootName = root.lastPathComponent.lowercaseString;
+    return (looseCandidates.count == 1 &&
+            ([rootName containsString:@"mask"] || [rootName containsString:@"遮罩"]));
 }
 
 static NSString *LKTTemplateIconPath(NSString *root) {
@@ -800,13 +855,23 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
 }
 
 - (void)respring {
+    NSMutableString *log = [NSMutableString string];
+    // Spotlight 的图标由独立守护进程缓存；只重启 SpringBoard 会留下旧图标。
+    // 先重启 splashboardd，launchd 会自动拉起新进程并读取多主题配置。
+    NSString *searchKill = @"/var/jb/usr/bin/killall";
+    if (![LKTFileManager() fileExistsAtPath:searchKill]) searchKill = @"/usr/bin/killall";
+    if ([LKTFileManager() fileExistsAtPath:searchKill]) {
+        char *searchArgs[] = {(char *)"killall", (char *)"-9", (char *)"splashboardd", NULL};
+        pid_t searchPid = 0;
+        int searchRc = posix_spawn(&searchPid, searchKill.fileSystemRepresentation, NULL, NULL, searchArgs, environ);
+        [log appendFormat:@"重启 splashboardd : rc=%d\n", searchRc];
+    }
     NSArray<NSArray *> *attempts = @[
         @[@"/var/jb/usr/bin/sbreload", @[@"sbreload"]],
         @[@"/usr/bin/sbreload",        @[@"sbreload"]],
         @[@"/var/jb/usr/bin/killall",  @[@"killall", @"-9", @"SpringBoard"]],
         @[@"/usr/bin/killall",         @[@"killall", @"-9", @"SpringBoard"]]
     ];
-    NSMutableString *log = [NSMutableString string];
     for (NSArray *attempt in attempts) {
         NSString *path = (NSString *)attempt[0];
         NSArray *args = (NSArray *)attempt[1];
