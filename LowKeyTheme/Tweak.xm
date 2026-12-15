@@ -24,7 +24,7 @@
 #define LKT_THEMES_DIR_LEGACY @"/var/mobile/Library/Application Support/LowKeyTheme/Themes"
 #define LKT_DIAG_DIR          @"/var/jb/Library/LowKeyTheme/diag"
 
-#define LKT_VERSION           "1.7.33"
+#define LKT_VERSION           "1.7.34"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -375,9 +375,7 @@ static id LKTReadPListValueAtPath(NSString *path, NSString *key) {
     return nil;
 }
 
-static id LKTRawPrefValue(CFStringRef key) {
-    CFTypeRef v = CFPreferencesCopyAppValue(key, LKT_PREFS_ID);
-    if (v) return CFBridgingRelease(v);
+static id LKTRawPrefValueFromFiles(CFStringRef key) {
     NSString *ks = (__bridge NSString *)key;
     // 1) 自身容器镜像配置（由 SpringBoard 写入，沙盒内一定可读）
     NSString *mirror = LKTMirrorBaseDir();
@@ -392,6 +390,20 @@ static id LKTRawPrefValue(CFStringRef key) {
         id val = LKTReadPListValueAtPath(p, ks);
         if (val != nil) return val;
     }
+    return nil;
+}
+
+static id LKTRawPrefValue(CFStringRef key) {
+    // 沙盒 App（微信/电话/照片/文件等）里 cfprefsd 经常拒绝读取别的域，
+    // 因此非核心进程先读文件（容器镜像 -> current.plist -> prefs plist），
+    // 核心进程（SpringBoard/Preferences）仍以 CFPreferences 为准。
+    if (!gCoreProc) {
+        id fv = LKTRawPrefValueFromFiles(key);
+        if (fv != nil) return fv;
+    }
+    CFTypeRef v = CFPreferencesCopyAppValue(key, LKT_PREFS_ID);
+    if (v) return CFBridgingRelease(v);
+    if (gCoreProc) return LKTRawPrefValueFromFiles(key);
     return nil;
 }
 
@@ -1093,6 +1105,8 @@ static void LKTLoadConfig(void) {
     }
 
     // notifyd 状态仅能编码单主题，作为旧版/沙盒兼容兜底。
+    BOOL stateExplicitOff = NO;
+    BOOL stateExplicitOn = NO;
     if (selectedNames.count == 0) {
         uint64_t state = 0;
         int token = -1;
@@ -1107,11 +1121,26 @@ static void LKTLoadConfig(void) {
                 NSArray<NSString *> *names = LKTThemeNamesSorted();
                 if ((index - 1) < names.count) [selectedNames addObject:names[index - 1]];
                 enabled = YES;
+                stateExplicitOn = YES;
             } else if (flag == 2) {
                 enabled = NO;
+                stateExplicitOff = YES;
             }
         }
     }
+    // 最后兜底（仅非核心 App 进程）：偏好域被沙盒挡住、notify 状态没写过时，
+    // 只要主题目录存在就默认启用第一个主题，保证微信/电话/照片/文件等 App 也能加载主题 UI。
+    if (!gCoreProc && !stateExplicitOff) {
+        id rawEnabled = LKTRawPrefValue(CFSTR("Enabled"));
+        if (rawEnabled == nil && selectedNames.count == 0) {
+            NSArray<NSString *> *names = LKTThemeNamesSorted();
+            if (names.count > 0) {
+                [selectedNames addObject:names.firstObject];
+                enabled = YES;
+            }
+        }
+    }
+    (void)stateExplicitOn;
 
     NSMutableArray<NSString *> *roots = [NSMutableArray array];
     NSMutableDictionary<NSString *, NSString *> *mergedColors = [NSMutableDictionary dictionary];
@@ -1383,6 +1412,7 @@ static void LKTMirrorContainer(NSString *container, NSArray<NSString *> *roots, 
             [fm removeItemAtPath:stage error:NULL];
             [fm createDirectoryAtPath:stage withIntermediateDirectories:YES attributes:nil error:NULL];
             NSArray<NSString *> *subs = @[@"UIImages", @"UI", @"Bundles", @"Folders",
+                                          @"IconBundles", @"Icons",
                                           @"Mask", @"Masks", @"IconMask", @"MaskImages", @"theme.plist"];
             for (NSString *root in roots) {
                 NSString *dstRoot = [stage stringByAppendingPathComponent:root.lastPathComponent];
@@ -3339,6 +3369,10 @@ static void LKTReloadNotification(CFNotificationCenterRef center, void *observer
 - (UIImage *)_activityImage;
 - (UIImage *)_activitySettingsImage;
 @end
+@interface _UIActivityBundleImageConfiguration : NSObject
+- (UIImage *)fetchedImage;
+@end
+
 @interface SUIHostActivityProxy : NSObject
 - (UIImage *)_activityImage;
 - (UIImage *)_activitySettingsImage;
@@ -3483,6 +3517,48 @@ static UIImage *LKTThemedActivityImage(id activity) {
         UIImage *t = LKTThemedActivityImage(self);
         LKTStat(@"ui.activitySettingsIcon:", t != nil);
         if (t) { UIImage *orig = %orig; return LKTScaleToFitSize(t, orig.size); }
+    }
+    return %orig;
+}
+%end
+%end
+
+%group ShareUIActivityConfigHooks
+%hook _UIActivityBundleImageConfiguration
+- (UIImage *)fetchedImage {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
+    if (gEnabled && !tLKTLoading && !gPanelBypass) {
+        UIImage *t = nil;
+        @try {
+            NSMutableArray<NSString *> *names = [NSMutableArray array];
+            void (^addName)(NSString *) = ^(NSString *n) {
+                if ([n isKindOfClass:[NSString class]] && n.length > 0 && ![names containsObject:n]) [names addObject:n];
+            };
+            for (NSString *k in @[@"activityType", @"activityIdentifier", @"bundleIdentifier", @"type", @"identifier", @"imageName", @"name"]) {
+                id v = nil;
+                @try { v = [self valueForKey:k]; } @catch (NSException *e) { (void)e; }
+                if ([v isKindOfClass:[NSString class]] && [(NSString *)v length] > 0) {
+                    NSString *s = (NSString *)v;
+                    addName(s);
+                    NSString *last = [s componentsSeparatedByString:@"."].lastObject;
+                    if (last.length > 0) {
+                        addName(last);
+                        addName([@"UIActivity" stringByAppendingString:last]);
+                    }
+                }
+            }
+            for (NSString *n in names) {
+                UIImage *img = LKTImageNamed(n);
+                if (img) { t = img; break; }
+            }
+        } @catch (NSException *e) { (void)e; }
+        if (t) {
+            LKTStat(@"ui.activityFetched:", YES);
+            UIImage *orig = %orig;
+            if (orig) return LKTScaleToFitSize(t, orig.size);
+            return t;
+        }
     }
     return %orig;
 }
@@ -3637,6 +3713,7 @@ static void LKTInstallSettingsHooks(void) {
         gSetIconTitleCache = [NSMutableDictionary dictionary];
         gPathCache = [NSMutableDictionary dictionary];
         %init(_ungrouped);
+        %init(ShareUIActivityConfigHooks);
         LKTInstallSettingsHooks();
         // iOS 16 Preferences 进程启动早期 Preferences/PSTableCell/PKIconImageCache/CoreUI
         // 可能尚未注册：主队列定时重试（20ms 起步、100ms 一次、最多 60 秒），类一出现立即挂钩。
