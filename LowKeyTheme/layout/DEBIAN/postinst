@@ -4,5 +4,7 @@ mkdir -p /var/jb/Library/LowKeyTheme/Themes
 chmod 0755 /var/jb/Library/LowKeyTheme
 chmod 0777 /var/jb/Library/LowKeyTheme/Themes
 chown -R mobile:mobile /var/jb/Library/LowKeyTheme 2>/dev/null || true
+# 升级/重装新版本时清除旧版遗留的崩溃熔断标记，便于立即验证新版本
+rm -f /var/jb/Library/LowKeyTheme/panic.flag /var/jb/Library/LowKeyTheme/boot.marker
 killall -9 Preferences 2>/dev/null || true
 exit 0

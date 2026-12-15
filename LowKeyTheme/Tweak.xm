@@ -3295,25 +3295,39 @@ static void LKTInstallSettingsHooks(void) {
         BOOL isCore = [gProcName isEqualToString:@"SpringBoard"] ||
                       [gProcName isEqualToString:@"Preferences"] ||
                       [gProcName isEqualToString:@"Spotlight"];
-        // v1.7.32 崩溃熔断：上次本进程崩溃过就跳过全部 hook 安全启动，
-        // 8 秒稳定后自动移除标记，用户再点一次“重启桌面”即可重试，不会再黑屏/安全模式。
-        if (isCore) {
-            NSString *panicPath = @"/var/jb/Library/LowKeyTheme/panic.flag";
-            if ([[NSFileManager defaultManager] fileExistsAtPath:panicPath]) {
+        // v1.7.32 崩溃/超时熔断：SpringBoard 上次启动若在 12 秒内崩溃或被看门狗杀掉
+        // （boot.marker 未及清除），或崩溃处理器写了 panic.flag，则本次跳过全部 hook
+        // 安全启动；8 秒稳定后自动移除标记，用户再点一次“重启桌面”即可重试。
+        if ([gProcName isEqualToString:@"SpringBoard"]) {
+            NSString *rootDir = @"/var/jb/Library/LowKeyTheme";
+            NSString *panicPath = [rootDir stringByAppendingPathComponent:@"panic.flag"];
+            NSString *markerPath = [rootDir stringByAppendingPathComponent:@"boot.marker"];
+            NSFileManager *fm = [NSFileManager defaultManager];
+            BOOL prevPanic = [fm fileExistsAtPath:panicPath];
+            BOOL prevMarker = [fm fileExistsAtPath:markerPath];
+            if (prevPanic || prevMarker) {
                 gEnabled = NO;
                 NSString *diagDir = LKT_DIAG_DIR;
-                [[NSFileManager defaultManager] createDirectoryAtPath:diagDir
+                [fm createDirectoryAtPath:diagDir
                     withIntermediateDirectories:YES attributes:nil error:NULL];
-                NSString *msg = [NSString stringWithFormat:@"proc=%@\npid=%d\nskip=safe_boot\nver=%s\n",
-                                 gProcName, (int)getpid(), LKT_VERSION];
+                NSString *msg = [NSString stringWithFormat:@"proc=%@\npid=%d\nskip=safe_boot\npanicFlag=%d\nbootMarker=%d\nver=%s\n",
+                                 gProcName, (int)getpid(), prevPanic ? 1 : 0, prevMarker ? 1 : 0, LKT_VERSION];
                 [msg writeToFile:[diagDir stringByAppendingPathComponent:@"safe_boot.txt"]
                       atomically:YES encoding:NSUTF8StringEncoding error:NULL];
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8.0 * NSEC_PER_SEC)),
                                dispatch_get_main_queue(), ^{
                     [[NSFileManager defaultManager] removeItemAtPath:panicPath error:NULL];
+                    [[NSFileManager defaultManager] removeItemAtPath:markerPath error:NULL];
                 });
                 return;
             }
+            // 正常启动：先写启动标记，12 秒后（已稳定进入桌面）再清除
+            NSString *mark = [NSString stringWithFormat:@"pid=%d\n", (int)getpid()];
+            [mark writeToFile:markerPath atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(12.0 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                [[NSFileManager defaultManager] removeItemAtPath:markerPath error:NULL];
+            });
         }
         NSString *mainBid = nil;
         @try { mainBid = [NSBundle mainBundle].bundleIdentifier; } @catch (NSException *e) { (void)e; }
@@ -3377,7 +3391,7 @@ static void LKTInstallSettingsHooks(void) {
         if (gDiagEnabled && !gDiagTimer) {
             // 诊断开启时每 2 秒在主队列刷新一次诊断文件，避免统计长期停留在启动早期
             dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
-                                                             dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_BACKGROUND, 0));
+                                                             dispatch_get_main_queue());
             if (timer) {
                 dispatch_source_set_timer(timer,
                     dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
