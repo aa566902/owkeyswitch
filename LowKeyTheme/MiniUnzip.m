@@ -1,5 +1,6 @@
 #import "LKTPrefs.h"
 #import <zlib.h>
+#include <string.h>
 
 // ============================================================
 // MiniUnzip —— 纯 C/ObjC 实现的 ZIP 解压
@@ -307,7 +308,7 @@ BOOL LKTUnzipDataNamed(NSData *data, NSString *destDir, NSString *themeName, NSE
             }
             inflateEnd(&zs);
             if (streamErr && out.length == 0) {
-                if (error) *error = ZErrorMsg([NSString stringWithFormat:@"ZIP 解压失败（%@）", name);
+                if (error) *error = ZErrorMsg([NSString stringWithFormat:@"ZIP 解压失败（%@）", name]);
                 goto fail;
             }
             outData = out;
