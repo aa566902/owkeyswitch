@@ -27,9 +27,28 @@ static UIColor *LKTHexColor(NSString *hex) {
 static NSString *LKTReadString(CFStringRef key) {
     CFTypeRef v = CFPreferencesCopyAppValue(key, LKT_PREFS_ID);
     if (!v) return nil;
-    NSString *s = (__bridge_transfer NSString *)v;
-    if (![s isKindOfClass:[NSString class]]) return nil;
+    NSString *s = nil;
+    if (CFGetTypeID(v) == CFStringGetTypeID()) {
+        s = [(__bridge NSString *)v copy];
+    }
+    CFRelease(v);
     return s;
+}
+
+// PSSwitchCell 存的是 CFBoolean / NSNumber，兼容字符串形式的 1/0/true
+static BOOL LKTReadBool(CFStringRef key) {
+    CFTypeRef v = CFPreferencesCopyAppValue(key, LKT_PREFS_ID);
+    if (!v) return NO;
+    BOOL b = NO;
+    if (CFGetTypeID(v) == CFBooleanGetTypeID()) {
+        b = CFBooleanGetValue((CFBooleanRef)v);
+    } else if (CFGetTypeID(v) == CFNumberGetTypeID()) {
+        b = [(__bridge NSNumber *)v boolValue];
+    } else if (CFGetTypeID(v) == CFStringGetTypeID()) {
+        b = [(__bridge NSString *)v boolValue];
+    }
+    CFRelease(v);
+    return b;
 }
 
 static BOOL LKTIsSafeName(NSString *name) {
@@ -43,30 +62,46 @@ static BOOL LKTIsSafeName(NSString *name) {
 
 static void LKTLoadConfig(void) {
     // 总开关：读不到就是关闭（默认关闭状态）
-    gEnabled = [LKTReadString(CFSTR("Enabled")) boolValue];
+    gEnabled = LKTReadBool(CFSTR("Enabled"));
     NSString *theme = LKTReadString(CFSTR("LKTTheme"));
     if (!LKTIsSafeName(theme)) theme = nil;   // 无内置主题：未选择/主题缺失时不生效
     NSString *root = theme ? [LKT_THEMES_DIR stringByAppendingPathComponent:theme] : nil;
     NSDictionary *plist = root ? [NSDictionary dictionaryWithContentsOfFile:[root stringByAppendingPathComponent:@"theme.plist"]] : nil;
     NSDictionary *colors = plist[@"Colors"];
     gColors = [colors isKindOfClass:[NSDictionary class]] ? colors : nil;
-    gThemeRoot = (gEnabled && gColors) ? root : nil;
+    // 只要存在合法的 theme.plist 就启用主题（纯图标主题可以没有 Colors）
+    gThemeRoot = (gEnabled && root && [plist isKindOfClass:[NSDictionary class]]) ? root : nil;
     [gColorCache removeAllObjects];
     [gImageCache removeAllObjects];
 }
 
 static UIColor *LKTColor(NSString *key, UIColor *fallback) {
-    if (!gThemeRoot) return fallback;
+    if (!gThemeRoot || !gColors) return fallback;
     UIColor *c = LKTHexColor(gColors[key]);
     return c ?: fallback;
+}
+
+// ---------- 主题 UI 图片路径：UI/<name>@3x.png → @2x → .png ----------
+static NSString *LKTUIPathForName(NSString *name) {
+    if (!gThemeRoot || ![name isKindOfClass:[NSString class]] || name.length == 0) return nil;
+    NSString *base = [name lastPathComponent];
+    NSString *stem = [base stringByDeletingPathExtension];
+    if (stem.length == 0) return nil;
+    NSString *ui = [gThemeRoot stringByAppendingPathComponent:@"UI"];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    for (NSString *suffix in @[@"@3x", @"@2x", @""]) {
+        NSString *path = [ui stringByAppendingPathComponent:[stem stringByAppendingFormat:@"%@.png", suffix]];
+        if ([fm fileExistsAtPath:path]) return path;
+    }
+    return nil;
 }
 
 // ---------- 主题图标：本插件规范 + SnowBoard/IconBundles 兼容 ----------
 static UIImage *LKTIconForBundle(NSString *bundleID) {
     if (!gThemeRoot || ![bundleID isKindOfClass:[NSString class]] || bundleID.length == 0) return nil;
-    // 缓存未命中标记，避免重复扫描目录
-    NSCache *miss = gImageCache;
-    if ([miss objectForKey:bundleID]) return nil;
+    NSString *cacheKey = [@"icon:" stringByAppendingString:bundleID];
+    id cached = [gImageCache objectForKey:cacheKey];
+    if (cached) return [cached isKindOfClass:[UIImage class]] ? cached : nil;
     NSFileManager *fm = [NSFileManager defaultManager];
 
     // 1) Icons/<bundleID>@3x.png → @2x → 无后缀（本插件规范）
@@ -74,10 +109,9 @@ static UIImage *LKTIconForBundle(NSString *bundleID) {
     for (NSString *suffix in @[@"@3x", @"@2x", @""]) {
         NSString *path = [icons stringByAppendingPathComponent:[bundleID stringByAppendingFormat:@"%@.png", suffix]];
         UIImage *img = [UIImage imageWithContentsOfFile:path];
-        if (img) return img;
+        if (img) { [gImageCache setObject:img forKey:cacheKey]; return img; }
     }
-    // 2) IconBundles 风格（SnowBoard 兼容）：Icons 或 IconBundles 目录内
-    //    xxx-<bundleID>-large.png / xxx-<bundleID>.png
+    // 2) IconBundles 风格（SnowBoard 兼容）：xxx-<bundleID>-large.png / xxx-<bundleID>.png
     NSString *needleLarge = [bundleID stringByAppendingString:@"-large.png"];
     NSString *needle = [bundleID stringByAppendingString:@".png"];
     for (NSString *dir in @[icons, [gThemeRoot stringByAppendingPathComponent:@"IconBundles"]]) {
@@ -85,27 +119,25 @@ static UIImage *LKTIconForBundle(NSString *bundleID) {
             if (![f isKindOfClass:[NSString class]]) continue;
             if ([f hasSuffix:needleLarge] || [f hasSuffix:needle]) {
                 UIImage *img = [UIImage imageWithContentsOfFile:[dir stringByAppendingPathComponent:f]];
-                if (img) return img;
+                if (img) { [gImageCache setObject:img forKey:cacheKey]; return img; }
             }
         }
     }
-    [miss setObject:[NSNull null] forKey:bundleID];
+    [gImageCache setObject:(id)[NSNull null] forKey:cacheKey];
     return nil;
 }
 
-// ---------- 主题 UI 图片（UI/<name>@3x.png，替换 imageNamed） ----------
+// ---------- 主题 UI 图片按名称查找 ----------
 static UIImage *LKTImageNamed(NSString *name) {
     if (!gThemeRoot || ![name isKindOfClass:[NSString class]] || name.length == 0) return nil;
     NSCache *cache = gImageCache;
-    UIImage *cached = [cache objectForKey:name];
-    if (cached) return cached;
-    NSString *ui = [gThemeRoot stringByAppendingPathComponent:@"UI"];
-    for (NSString *suffix in @[@"@3x", @"@2x", @""]) {
-        NSString *path = [ui stringByAppendingPathComponent:[name stringByAppendingFormat:@"%@.png", suffix]];
-        UIImage *img = [UIImage imageWithContentsOfFile:path];
-        if (img) { [cache setObject:img forKey:name]; return img; }
-    }
-    return nil;
+    NSString *cacheKey = [@"ui:" stringByAppendingString:name];
+    id cached = [cache objectForKey:cacheKey];
+    if (cached) return [cached isKindOfClass:[UIImage class]] ? cached : nil;
+    NSString *path = LKTUIPathForName(name);
+    UIImage *img = path ? [UIImage imageWithContentsOfFile:path] : nil;
+    [cache setObject:(img ?: (id)[NSNull null]) forKey:cacheKey];
+    return img;
 }
 
 static void LKTReloadNotification(CFNotificationCenterRef center, void *observer, CFStringRef name, const void *object, CFDictionaryRef userInfo) {
@@ -120,7 +152,61 @@ static void LKTReloadNotification(CFNotificationCenterRef center, void *observer
     return %orig;
 }
 
++ (id)_applicationIconImageForBundleIdentifier:(id)bundleIdentifier format:(int)format {
+    UIImage *themed = LKTIconForBundle((NSString *)bundleIdentifier);
+    if (themed) return themed;
+    return %orig;
+}
+
 + (UIImage *)imageNamed:(NSString *)name {
+    UIImage *themed = LKTImageNamed(name);
+    if (themed) return themed;
+    return %orig;
+}
+
++ (UIImage *)imageNamed:(NSString *)name inBundle:(NSBundle *)bundle {
+    UIImage *themed = LKTImageNamed(name);
+    if (themed) return themed;
+    return %orig;
+}
+
++ (UIImage *)imageNamed:(NSString *)name inBundle:(NSBundle *)bundle compatibleWithTraitCollection:(id)traitCollection {
+    UIImage *themed = LKTImageNamed(name);
+    if (themed) return themed;
+    return %orig;
+}
+
++ (UIImage *)_imageNamed:(NSString *)name withTrait:(id)traitCollection {
+    UIImage *themed = LKTImageNamed(name);
+    if (themed) return themed;
+    return %orig;
+}
+%end
+
+// ================= 资源路径重定向（SnowBoard 同款思路） =================
+// 有些系统图片不走 imageNamed:，而是直接通过 NSBundle 取 png 路径；
+// 命中主题 UI/<name>.png 时把路径指到主题文件，图片加载即自动替换。
+%hook NSBundle
+- (NSString *)pathForResource:(NSString *)name ofType:(NSString *)ext {
+    if (ext.length == 0 || [ext caseInsensitiveCompare:@"png"] == NSOrderedSame) {
+        NSString *p = LKTUIPathForName(name);
+        if (p) return p;
+    }
+    return %orig;
+}
+
+- (NSString *)pathForResource:(NSString *)name ofType:(NSString *)ext inDirectory:(NSString *)subpath {
+    if (ext.length == 0 || [ext caseInsensitiveCompare:@"png"] == NSOrderedSame) {
+        NSString *p = LKTUIPathForName(name);
+        if (p) return p;
+    }
+    return %orig;
+}
+%end
+
+// ================= 资源目录（_UIAssetManager）图片替换 =================
+%hook _UIAssetManager
+- (UIImage *)imageNamed:(NSString *)name configuration:(id)configuration cachingOptions:(unsigned long long)cachingOptions attachCatalogImage:(BOOL)attachCatalogImage {
     UIImage *themed = LKTImageNamed(name);
     if (themed) return themed;
     return %orig;

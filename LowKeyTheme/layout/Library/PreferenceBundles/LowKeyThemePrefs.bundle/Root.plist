@@ -50,7 +50,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>低调系统主题 v1.0.1 · 多巴胺（Dopamine）rootless 越狱插件 · 适配 iOS 16.0 – 17.0。
+			<string>低调系统主题 v1.1.0 · 多巴胺（Dopamine）rootless 越狱插件 · 适配 iOS 16.0 – 17.0。
 
 注入范围：UIKit 全域（借鉴 SnowBoard），替换 iOS 原生应用图标与系统 UI 配色。主题 ZIP 规范：压缩包内需包含 theme.plist（含 DisplayName 与 Colors 配色）；图标可放 Icons/（命名 bundleID@3x.png 或 SnowBoard/IconBundles 风格的 xxx-bundleID-large.png）或 IconBundles/ 目录；UI/ 目录放置界面图片替换。</string>
 		</dict>
