@@ -21,7 +21,7 @@
 #define LKT_THEMES_DIR_LEGACY @"/var/mobile/Library/Application Support/LowKeyTheme/Themes"
 #define LKT_DIAG_DIR          @"/var/jb/Library/LowKeyTheme/diag"
 
-#define LKT_VERSION           "1.7.26"
+#define LKT_VERSION           "1.7.27"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -75,6 +75,9 @@ static NSMutableArray<NSString *> *gSetTitleNames = nil; // PSTableCell setIcon:
 static NSMutableSet<NSString *> *gSetTitleSeen = nil;
 static NSMutableDictionary<NSString *, id> *gPathCache = nil; // 系统路径 -> UIImage/NSNull，避免重复匹配与读盘
 static NSMutableDictionary<NSString *, id> *gImageKeep = nil; // 强持有返回给系统的图像，绝不自动驱逐（防 UAF）
+static NSMutableDictionary<NSString *, UIImage *> *gSetIconTitleCache = nil; // 设置行标题 -> 已缩放主题图标（SnowBoard setIcon 同款缓存）
+static BOOL          gSettingsIconHooksInited = NO;
+static BOOL          gTableCellHooksInited = NO;
 static NSArray<NSString *> *gSortedBundleIDs = nil;
 static dispatch_queue_t gDiagQueue = NULL;
 static NSString *gPendingDiagText = nil;
@@ -716,6 +719,14 @@ static NSString *LKTNormalizeIconName(NSString *filename) {
         stem = stem.stringByDeletingPathExtension;
     }
     if (stem.length == 0 || [stem hasPrefix:@"._"]) return nil;
+    // SnowBoard 同款归一（SettingsIconsSB / IconMasks 扩展的反汇编逻辑）：
+    // 文件名里只要出现 "@" 就从 "@" 起全部截断（兼容 "日历@3x-1.png"、"App Store@3x (1).png"），
+    // 再对 "-large" 做同样截断；最后去掉 ~iphone/~ipad 等设备后缀。
+    NSRange rAt = [stem rangeOfString:@"@"];
+    if (rAt.location != NSNotFound) stem = [stem substringToIndex:rAt.location];
+    NSRange rLarge = [stem rangeOfString:@"-large"];
+    if (rLarge.location != NSNotFound) stem = [stem substringToIndex:rLarge.location];
+    if (stem.length == 0) return nil;
     NSArray<NSString *> *suffixes = @[@"@3x", @"@2x", @"@1x", @"@3", @"@2", @"@1",
                                       @"-large", @"-small", @"~iphone", @"~ipad"];
     BOOL changed = YES;
@@ -1099,6 +1110,7 @@ static void LKTLoadConfig(void) {
     // 保证诊断报告随时能看到该进程启动以来的完整命中情况（否则刚切换主题/重载后报告为空）。
     [gColorCache removeAllObjects];
     [gImageCache removeAllObjects];
+    if (gSetIconTitleCache) { @synchronized(gSetIconTitleCache) { [gSetIconTitleCache removeAllObjects]; } }
     LKTWriteDiag();
 }
 
@@ -1380,6 +1392,9 @@ static UIImage *LKTIconForBundle(NSString *bundleID) {
 // 文件名归一与 SnowBoard 一致：@ 前截断（@3x/@2x）、-large 前截断、去扩展名。
 static NSString *LKTSettingsIconKey(NSString *name) {
     if (![name isKindOfClass:[NSString class]] || name.length == 0) return nil;
+    // 设置行标题可能带首尾空白/换行，先裁掉（不影响 "@"/-large 截断规则）
+    name = [name stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (name.length == 0) return nil;
     NSString *stem = name.lastPathComponent;
     if (stem.length == 0) return nil;
     NSString *ext = stem.pathExtension.lowercaseString;
@@ -2260,15 +2275,35 @@ static void LKTReloadNotification(CFNotificationCenterRef center, void *observer
 %group SettingsIconHooks
 %hook PKIconImageCache
 - (UIImage *)imageForKey:(id)key {
+    // 与 SnowBoardSettingsIconsSB 完全一致：先走系统原实现拿到原图，再尝试替换。
+    UIImage *orig = %orig;
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
-        NSString *ks = nil;
-        @try { ks = [key isKindOfClass:[NSString class]] ? key : [key description]; } @catch (NSException *e) { (void)e; }
-        UIImage *t = LKTThemedSettingsIconForName(ks);
-        LKTStat(@"ui.pkIcon:", t != nil);
-        LKTNotePKKey(ks, t != nil);
-        if (t) return t;
+        @try {
+            NSString *ks = nil;
+            ks = [key isKindOfClass:[NSString class]] ? key : [key description];
+            UIImage *t = nil;
+            // SnowBoard 同款第一步：类 SnowBoardThemeLoader -imageForBundleIdentifier:withScale:
+            // 当 key 是 bundle id 形态时，先按主题 IconBundles 查找（设置子页面/特殊行会用到）。
+            if (ks.length > 0 && [ks rangeOfString:@"."].location != NSNotFound) {
+                t = LKTIconForBundle(ks);
+            }
+            // 第二步（核心）：SnowBoardSettingsIconsExtension +imagePathNamed: ——
+            // 用 key 按 SnowBoard 归一规则（去扩展名 / @ 前截断 / -large 前截断）
+            // 在 Bundles/com.apple.preferences-ui-framework 等三个目录里查主题图。
+            if (!t) t = LKTThemedSettingsIconForName(ks);
+            LKTStat(@"ui.pkIcon:", t != nil);
+            LKTNotePKKey(ks, t != nil);
+            if (t) {
+                // SnowBoard 同款：按系统原图尺寸缩放（imageWithImage:scaledToSize:）
+                if (orig && orig.size.width > 0.5 && orig.size.height > 0.5) {
+                    UIImage *scaled = LKTScaledImageToSize(t, orig.size);
+                    if (scaled) t = scaled;
+                }
+                return t;
+            }
+        } @catch (NSException *e) { (void)e; }
     }
-    return %orig;
+    return orig;
 }
 %end
 %end
@@ -2276,20 +2311,35 @@ static void LKTReloadNotification(CFNotificationCenterRef center, void *observer
 %group TableCellHooks
 %hook PSTableCell
 - (void)setIcon:(UIImage *)icon {
-    UIImage *use = icon;
-    if (gEnabled && !tLKTLoading && !gPanelBypass && icon) {
+    if (!icon || !gEnabled || tLKTLoading || gPanelBypass) { %orig(icon); return; }
+    @try {
         NSString *txt = nil;
-        @try { txt = [(id)self text]; } @catch (NSException *e) { (void)e; }
-        UIImage *t = LKTThemedSettingsIconForName(txt);
-        LKTStat(@"ui.tableCellIcon:", t != nil);
-        LKTNoteSetTitle(txt, t != nil);
-        if (t) {
-            CGSize sz = icon.size;
-            UIImage *scaled = LKTScaledImageToSize(t, sz);
-            if (scaled) use = scaled;
+        txt = [(id)self text];
+        if ([txt isKindOfClass:[NSString class]] && txt.length > 0) {
+            if (!gSetIconTitleCache) gSetIconTitleCache = [NSMutableDictionary dictionary];
+            UIImage *cached = nil;
+            @synchronized(gSetIconTitleCache) { cached = gSetIconTitleCache[txt]; }
+            if (cached) {
+                LKTStat(@"ui.tableCellIcon:", YES);
+                LKTNoteSetTitle(txt, YES);
+                %orig(cached);
+                return;
+            }
+            UIImage *t = LKTThemedSettingsIconForName(txt);
+            LKTStat(@"ui.tableCellIcon:", t != nil);
+            LKTNoteSetTitle(txt, t != nil);
+            if (t) {
+                UIImage *scaled = LKTScaledImageToSize(t, icon.size);
+                if (scaled) {
+                    @synchronized(gSetIconTitleCache) { gSetIconTitleCache[txt] = scaled; }
+                    LKTKeepImage([NSString stringWithFormat:@"seticon|%@", txt], scaled);
+                    %orig(scaled);
+                    return;
+                }
+            }
         }
-    }
-    %orig(use);
+    } @catch (NSException *e) { (void)e; }
+    %orig(icon);
 }
 %end
 %end
@@ -2326,18 +2376,28 @@ static void LKTReloadNotification(CFNotificationCenterRef center, void *observer
         gHookedNames = [NSMutableArray array];
         gStats = [NSMutableDictionary dictionary];
         gImageKeep = [NSMutableDictionary dictionary];
+        gSetIconTitleCache = [NSMutableDictionary dictionary];
         gPathCache = [NSMutableDictionary dictionary];
         // CoreUI（CUINamedImage）可能按需加载：先 dlopen 再显式初始化该组 hook
         dlopen("/System/Library/PrivateFrameworks/CoreUI.framework/CoreUI", RTLD_LAZY);
+        // Settings 相关类（PSTableCell/PKIconImageCache）位于 Preferences 私有框架，
+        // dylib 构造时可能尚未被主程序加载；先强制加载，确保 %init 时类已注册。
+        // （SnowBoard 本体在 Snowboard.dylib 里也是提前加载这些框架后再 hook。）
+        dlopen("/System/Library/PrivateFrameworks/Preferences.framework/Preferences", RTLD_LAZY);
+        dlopen("/System/Library/PrivateFrameworks/PreferencesUI.framework/PreferencesUI", RTLD_LAZY);
+        dlopen("/System/Library/PrivateFrameworks/PreferencesKit.framework/PreferencesKit", RTLD_LAZY);
+        dlopen("/System/Library/PrivateFrameworks/Settings.framework/Settings", RTLD_LAZY);
         %init(_ungrouped);
         if (objc_getClass("CUINamedImage") != NULL) {
             %init(CoreUIHooks);
         }
-        if (objc_getClass("PKIconImageCache") != NULL) {
+        if (!gSettingsIconHooksInited && objc_getClass("PKIconImageCache") != NULL) {
             %init(SettingsIconHooks);
+            gSettingsIconHooksInited = YES;
         }
-        if (objc_getClass("PSTableCell") != NULL) {
+        if (!gTableCellHooksInited && objc_getClass("PSTableCell") != NULL) {
             %init(TableCellHooks);
+            gTableCellHooksInited = YES;
         }
         LKTLoadConfig();
         if (gDiagEnabled && !gDiagTimer) {
