@@ -51,11 +51,23 @@ static NSString     *gDiagIVDump = nil;
 static NSString     *gDiagClock = nil;
 static NSString     *gDiagMaskFiles = nil;
 static NSMutableDictionary<NSString *, NSMutableArray<NSNumber *> *> *gStats = nil;
+static NSMutableArray<NSString *> *gUIMissNames = nil;
 
 static void LKTWriteDiag(void);
 static BOOL LKTThemeHasIconForBundle(NSString *bundleID);
 static NSString *LKTClockDiag(void);
 static NSUInteger LKTUICount(void);
+
+// 记录系统请求过、但主题里没匹配到的图片名（用于下一次诊断定位 UI 主题为何不生效）
+static void LKTNoteUIMiss(NSString *name, NSString *bid) {
+    if (!gDiagEnabled || !gEnabled || ![name isKindOfClass:[NSString class]] || name.length == 0) return;
+    @synchronized(gStats) {
+        if (!gUIMissNames) gUIMissNames = [NSMutableArray array];
+        if (gUIMissNames.count >= 80) return;
+        NSString *s = (bid.length > 0) ? [NSString stringWithFormat:@"%@|%@", name, bid] : name;
+        if (![gUIMissNames containsObject:s]) [gUIMissNames addObject:s];
+    }
+}
 
 // ---------- 颜色解析（带缓存） ----------
 static UIColor *LKTHexColor(NSString *hex) {
@@ -330,6 +342,10 @@ static void LKTWriteDiag(void) {
                                   (unsigned long)a[1].unsignedIntegerValue]];
             }
             [text appendFormat:@"stats=%@\n", [lines componentsJoinedByString:@"; "]];
+        }
+        if (gUIMissNames.count > 0) {
+            [text appendFormat:@"uimiss(%lu)=%@\n", (unsigned long)gUIMissNames.count,
+             [gUIMissNames componentsJoinedByString:@", "]];
         }
         if (gTrace.count > 0) {
             [text appendFormat:@"trace(%lu):\n", (unsigned long)gTrace.count];
@@ -695,7 +711,10 @@ static void LKTLoadConfig(void) {
     [gTrace removeAllObjects];
     gTraceFull = NO;
     if (!gStats) gStats = [NSMutableDictionary dictionary];
-    @synchronized(gStats) { [gStats removeAllObjects]; }
+    @synchronized(gStats) {
+        [gStats removeAllObjects];
+        [gUIMissNames removeAllObjects];
+    }
     [gColorCache removeAllObjects];
     [gImageCache removeAllObjects];
     LKTWriteDiag();
@@ -710,6 +729,11 @@ static UIColor *LKTColor(NSString *key, UIColor *fallback) {
 // ---------- 主题 UI 图片路径（UI / UIImages / Bundles 索引查找） ----------
 static NSString *LKTUIPathForNameInBundle(NSString *name, NSString *bundleID) {
     if (gThemeRoots.count == 0 || ![name isKindOfClass:[NSString class]] || name.length == 0) return nil;
+    // 图标遮罩资源（AppIconMask / IconMask）：直接重定向到主题遮罩，
+    // 让系统用主题的遮罩形状去裁切图标（缺角 / 自定义形状）。
+    if (LKTIsGenericMaskName([name lastPathComponent]) && gMaskIndex[@"*"]) {
+        return gMaskIndex[@"*"];
+    }
     if (gUIGlobalIndex.count == 0 && gUIBundleIndex.count == 0) return nil;
     NSString *stem = [[name lastPathComponent] stringByDeletingPathExtension];
     if (stem.length == 0) return nil;
@@ -901,7 +925,8 @@ static UIImage *LKTMaskedIcon(UIImage *img, NSString *bid) {
         UIGraphicsBeginImageContextWithOptions(size, NO, scale);
         CGRect r = CGRectMake(0, 0, size.width, size.height);
         [img drawInRect:r];
-        [mask drawInRect:r];
+        // DestinationIn：保留图标像素、仅按遮罩 alpha 裁切（普通叠加会把遮罩白色画在图标上）
+        [mask drawInRect:r blendMode:kCGBlendModeDestinationIn alpha:1.0];
         UIImage *out = UIGraphicsGetImageFromCurrentImageContext();
         UIGraphicsEndImageContext();
         return out ?: img;
@@ -917,42 +942,122 @@ static UIImage *LKTThemedIconForBid(NSString *bid) {
     UIImage *themed = LKTIconForBundle(bid);
     if (!themed) return nil;
     LKTStat(@"icon.themed", YES);
-    return LKTMaskedIcon(themed, bid);
+    NSString *mk = [@"masked:" stringByAppendingString:(bid.lowercaseString ?: @"")];
+    id c = [gImageCache objectForKey:mk];
+    if (c) return [c isKindOfClass:[UIImage class]] ? c : nil;
+    UIImage *out = LKTMaskedIcon(themed, bid);
+    [gImageCache setObject:(out ?: (id)[NSNull null]) forKey:mk];
+    return out;
 }
+
+// ================= 图标：缓存层（iOS 15/16 真正显示路径，SnowBoard 同款） =================
+// 诊断证实：iOS 16.2 主屏图标显示经过 SBHIconImageCache.unmaskedImageForIcon:，
+// 文件夹小图标经过 SBFolderIconImageCache.gridCellImageForIcon:。
+// 这里全部用标准 Logos %hook —— %orig 由 CydiaSubstrate/ElleKit 安全分派，
+// 不遍历类、不强改 IMP，arm64e PAC 安全（不会重现旧版递归崩溃）。
+%hook SBHIconImageCache
+- (UIImage *)unmaskedImageForIcon:(id)icon {
+    NSString *bid = LKTBundleIDForIcon(icon);
+    UIImage *t = LKTThemedIconForBid(bid);
+    LKTStat(@"SBHIconImageCache.unmaskedImageForIcon:", t != nil);
+    if (t) { LKTTrace(@"cache unmaskedImageForIcon bid=%@ match=1", bid ?: @"?"); return t; }
+    return %orig;
+}
+- (UIImage *)cachedUnmaskedImageForIcon:(id)icon {
+    NSString *bid = LKTBundleIDForIcon(icon);
+    UIImage *t = LKTThemedIconForBid(bid);
+    LKTStat(@"SBHIconImageCache.cachedUnmaskedImageForIcon:", t != nil);
+    if (t) return t;
+    return %orig;
+}
+- (UIImage *)imageForIcon:(id)icon {
+    NSString *bid = LKTBundleIDForIcon(icon);
+    UIImage *t = LKTThemedIconForBid(bid);
+    LKTStat(@"SBHIconImageCache.imageForIcon:", t != nil);
+    if (t) return t;
+    return %orig;
+}
+- (UIImage *)cachedImageForIcon:(id)icon {
+    NSString *bid = LKTBundleIDForIcon(icon);
+    UIImage *t = LKTThemedIconForBid(bid);
+    LKTStat(@"SBHIconImageCache.cachedImageForIcon:", t != nil);
+    if (t) return t;
+    return %orig;
+}
+- (UIImage *)realImageForIcon:(id)icon {
+    NSString *bid = LKTBundleIDForIcon(icon);
+    UIImage *t = LKTThemedIconForBid(bid);
+    LKTStat(@"SBHIconImageCache.realImageForIcon:", t != nil);
+    if (t) return t;
+    return %orig;
+}
+%end
+
+%hook SBFolderIconImageCache
+- (UIImage *)gridCellImageForIcon:(id)icon {
+    NSString *bid = LKTBundleIDForIcon(icon);
+    UIImage *t = LKTThemedIconForBid(bid);
+    LKTStat(@"SBFolderIconImageCache.gridCellImageForIcon:", t != nil);
+    if (t) return t;
+    return %orig;
+}
+%end
 
 // ================= 图标：UIKit 图片层（SnowBoard Snowboard.dylib 同款） =================
 %hook UIImage
 + (UIImage *)_applicationIconImageForBundleIdentifier:(NSString *)bid format:(int)format scale:(CGFloat)scale {
     UIImage *t = LKTThemedIconForBid(bid);
+    LKTStat(@"ui.appIconForBundle:", t != nil);
     if (t) return t;
     return %orig;
 }
 + (UIImage *)_applicationIconImageForBundleIdentifier:(NSString *)bid format:(int)format {
     UIImage *t = LKTThemedIconForBid(bid);
+    LKTStat(@"ui.appIconForBundle:", t != nil);
     if (t) return t;
     return %orig;
 }
 + (UIImage *)imageNamed:(NSString *)name {
     UIImage *t = LKTImageNamed(name);
+    LKTStat(@"ui.imageNamed:", t != nil);
     if (t) return t;
+    LKTNoteUIMiss(name, nil);
     return %orig;
 }
 + (UIImage *)imageNamed:(NSString *)name inBundle:(NSBundle *)bundle {
     NSString *bid = nil;
     @try { bid = bundle.bundleIdentifier; } @catch (NSException *e) { (void)e; }
     UIImage *t = LKTImageNamedWithBundle(name, bid);
+    LKTStat(@"ui.imageNamedInBundle:", t != nil);
     if (t) return t;
+    LKTNoteUIMiss(name, bid);
     return %orig;
 }
 + (UIImage *)imageNamed:(NSString *)name inBundle:(NSBundle *)bundle compatibleWithTraitCollection:(id)trait {
     NSString *bid = nil;
     @try { bid = bundle.bundleIdentifier; } @catch (NSException *e) { (void)e; }
     UIImage *t = LKTImageNamedWithBundle(name, bid);
+    LKTStat(@"ui.imageNamedInBundle:", t != nil);
     if (t) return t;
+    LKTNoteUIMiss(name, bid);
+    return %orig;
+}
++ (UIImage *)imageNamed:(NSString *)name inBundleIdentifier:(NSString *)inBid {
+    UIImage *t = LKTImageNamedWithBundle(name, inBid);
+    LKTStat(@"ui.imageNamedInBundleId:", t != nil);
+    if (t) return t;
+    LKTNoteUIMiss(name, inBid);
     return %orig;
 }
 + (UIImage *)_imageNamed:(NSString *)name withTrait:(id)trait {
     UIImage *t = LKTImageNamed(name);
+    LKTStat(@"ui._imageNamedWithTrait:", t != nil);
+    if (t) return t;
+    return %orig;
+}
++ (UIImage *)systemImageNamed:(NSString *)name {
+    UIImage *t = LKTImageNamed(name);
+    LKTStat(@"ui.systemImageNamed:", t != nil);
     if (t) return t;
     return %orig;
 }
@@ -965,6 +1070,7 @@ static UIImage *LKTThemedIconForBid(NSString *bid) {
         NSString *bid = nil;
         @try { bid = self.bundleIdentifier; } @catch (NSException *e) { (void)e; }
         NSString *p = LKTUIPathForNameInBundle(name, bid);
+        LKTStat(@"ui.pathForResource:", p != nil);
         if (p) return p;
     }
     return %orig;
@@ -974,7 +1080,18 @@ static UIImage *LKTThemedIconForBid(NSString *bid) {
         NSString *bid = nil;
         @try { bid = self.bundleIdentifier; } @catch (NSException *e) { (void)e; }
         NSString *p = LKTUIPathForNameInBundle(name, bid);
+        LKTStat(@"ui.pathForResourceInDir:", p != nil);
         if (p) return p;
+    }
+    return %orig;
+}
+- (NSURL *)URLForResource:(NSString *)name withExtension:(NSString *)ext {
+    if (ext.length == 0 || [ext caseInsensitiveCompare:@"png"] == NSOrderedSame) {
+        NSString *bid = nil;
+        @try { bid = self.bundleIdentifier; } @catch (NSException *e) { (void)e; }
+        NSString *p = LKTUIPathForNameInBundle(name, bid);
+        LKTStat(@"ui.URLForResource:", p != nil);
+        if (p) return [NSURL fileURLWithPath:p];
     }
     return %orig;
 }
@@ -983,6 +1100,14 @@ static UIImage *LKTThemedIconForBid(NSString *bid) {
 %hook _UIAssetManager
 - (UIImage *)imageNamed:(NSString *)name configuration:(id)configuration cachingOptions:(unsigned long long)options attachCatalogImage:(BOOL)attach {
     UIImage *t = LKTImageNamed(name);
+    LKTStat(@"ui.assetManager:", t != nil);
+    if (t) return t;
+    LKTNoteUIMiss(name, @"<asset>");
+    return %orig;
+}
+- (UIImage *)imageNamed:(NSString *)name {
+    UIImage *t = LKTImageNamed(name);
+    LKTStat(@"ui.assetManagerSimple:", t != nil);
     if (t) return t;
     return %orig;
 }
@@ -995,6 +1120,7 @@ static UIImage *LKTThemedIconForBid(NSString *bid) {
 - (UIImage *)generateIconImage:(int)format {
     NSString *bid = LKTBundleIDForIcon(self);
     UIImage *t = LKTThemedIconForBid(bid);
+    LKTStat(@"SBLeafIcon.generateIconImage:", t != nil);
     if (t) return t;
     return %orig;
 }
@@ -1004,6 +1130,7 @@ static UIImage *LKTThemedIconForBid(NSString *bid) {
 - (UIImage *)generateIconImage:(int)format {
     NSString *bid = LKTBundleIDForIcon(self);
     UIImage *t = LKTThemedIconForBid(bid);
+    LKTStat(@"SBApplicationIcon.generateIconImage:", t != nil);
     if (t) return t;
     return %orig;
 }
