@@ -3,7 +3,7 @@
 **多巴胺（Dopamine）rootless 越狱插件**：替换 iOS 原生应用图标与系统 UI。适配 **iOS 16.0 – 17.0**（arm64 / arm64e，Dopamine 2 / palera1n rootless）。
 
 实现参考 SnowBoard 1.5.50（用户提供的 deb 样本）：
-- **注入范围**：`Filter.plist` 的 `Bundles = com.apple.UIKit` —— 注入所有 UIKit 进程（SnowBoard 同款方案），系统 UI 配色与界面图片替换在全部 App 生效；
+- **注入范围**：仅注入 `SpringBoard / Preferences / Spotlight`，避免影响微信等第三方 App 启动；
 - **图标 hook**：`+[UIImage _applicationIconImageForBundleIdentifier:format:scale:]`（SnowBoardBase 同款核心 hook 点）；
 - **图标命名兼容**：既支持本插件 `Icons/<bundleID>@3x.png`，也支持 SnowBoard/IconBundles 风格 `xxx-<bundleID>-large.png`；
 - **依赖**：`preferenceloader` + `ellekit`（对应 SnowBoard 的 mobilesubstrate + preferenceloader）；

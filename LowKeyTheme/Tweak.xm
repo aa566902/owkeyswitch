@@ -950,8 +950,11 @@ static void LKTInstallIconViewHooks(void) {
     if (!classes) return;
     for (unsigned int i = 0; i < num; i++) {
         Class cls = classes[i];
-        // 覆盖 SBIconImageView 及所有后代（SBClockApplicationIconImageView 等动态图标视图类）
-        if (![cls isSubclassOfClass:ivCls]) continue;
+        // 安全模式修复：只 hook 基类和直接子类。
+        // 若同时 hook 所有后代，子类原方法调用 [super ...] 时会再次进入父类 hook，
+        // LKTOrigFor 又取到子类原方法，形成无限递归并导致 SpringBoard 崩溃。
+        Class sup = class_getSuperclass(cls);
+        if (!(cls == ivCls || sup == ivCls)) continue;
         unsigned int mcount = 0;
         Method *methods = class_copyMethodList(cls, &mcount);
         for (unsigned int j = 0; j < mcount; j++) {
@@ -1037,24 +1040,25 @@ static id LKTIconModelNoArgHook(id self, SEL _cmd) {
     return orig ? ((id (*)(id, SEL))(void *)orig)(self, _cmd) : nil;
 }
 
-static BOOL LKTClassDescendsFrom(Class cls, Class base) {
-    Class c = cls;
-    while (c && c != [NSObject class]) {
-        if (c == base) return YES;
-        c = class_getSuperclass(c);
-    }
-    return NO;
-}
-
-static void LKTHookModelClass(Class cls, NSArray<NSString *> *infoSels, NSArray<NSString *> *noArgSels) {
-    if (!cls) return;
-    unsigned int mcount = 0;
-    Method *methods = class_copyMethodList(cls, &mcount);
-    if (!methods) return;
-    for (unsigned int j = 0; j < mcount; j++) {
-        SEL sel = method_getName(methods[j]);
-        NSString *name = NSStringFromSelector(sel);
-        if ([infoSels containsObject:name]) {
+static void LKTInstallSafeModelHooks(void) {
+    // 安全模式修复：恢复 v1.7.2 的精确 hook 范围。
+    // 不再遍历 SBApplicationIcon / SBIconImageView 的所有后代类，避免父子类同时 hook
+    // 后，子类原实现调用 [super ...] 造成无限递归并崩溃 SpringBoard。
+    NSDictionary<NSString *, NSArray<NSString *> *> *infoTargets = @{
+        @"SBLeafIcon": @[@"generateIconImageWithInfo:"],
+        @"SBApplicationIcon": @[@"generateIconImageWithInfo:", @"iconImageWithInfo:",
+                                @"unmaskedIconImageWithInfo:", @"genericIconImageWithInfo:"],
+    };
+    for (NSString *clsName in infoTargets) {
+        Class cls = NSClassFromString(clsName);
+        if (!cls) continue;
+        unsigned int mcount = 0;
+        Method *methods = class_copyMethodList(cls, &mcount);
+        if (!methods) continue;
+        for (unsigned int j = 0; j < mcount; j++) {
+            SEL sel = method_getName(methods[j]);
+            NSString *name = NSStringFromSelector(sel);
+            if (![infoTargets[clsName] containsObject:name]) continue;
             if (!LKTIsIconInfoMethod(methods[j])) continue;
             if (gSlotCount >= 256) break;
             IMP orig = method_setImplementation(methods[j], (IMP)(void *)LKTIconModelInfoHook);
@@ -1065,47 +1069,34 @@ static void LKTHookModelClass(Class cls, NSArray<NSString *> *infoSels, NSArray<
             gSlotCount++;
             [gHookedNames addObject:[NSString stringWithFormat:@"%s.%@/1", class_getName(cls), name]];
             gExtraHooksInstalled = YES;
-        } else if ([noArgSels containsObject:name]) {
-            int argc = 99;
-            if (!LKTIsObjectIconSignature(methods[j], &argc) || argc != 0) continue;
-            if (gSlotCount >= 256) break;
-            IMP orig = method_setImplementation(methods[j], (IMP)(void *)LKTIconModelNoArgHook);
-            gSlots[gSlotCount].cls = cls;
-            gSlots[gSlotCount].sel = sel;
-            gSlots[gSlotCount].orig = orig;
-            gSlots[gSlotCount].argc = 0;
-            gSlotCount++;
-            [gHookedNames addObject:[NSString stringWithFormat:@"%s.%@/0", class_getName(cls), name]];
-            gExtraHooksInstalled = YES;
         }
-    }
-    free(methods);
-}
-
-static void LKTInstallSafeModelHooks(void) {
-    NSArray<NSString *> *infoSels = @[@"generateIconImageWithInfo:", @"iconImageWithInfo:",
-                                      @"unmaskedIconImageWithInfo:", @"genericIconImageWithInfo:"];
-    NSArray<NSString *> *noArgSels = @[@"generateIconImage", @"getUnmaskedIconImage"];
-    Class leaf = NSClassFromString(@"SBLeafIcon");
-    if (leaf) {
-        LKTHookModelClass(leaf, @[@"generateIconImageWithInfo:"], @[]);
+        free(methods);
     }
     Class appCls = NSClassFromString(@"SBApplicationIcon");
-    if (!appCls) return;
-    LKTHookModelClass(appCls, infoSels, noArgSels);
-    // 覆盖 SBApplicationIcon 的所有后代类：
-    // 时钟（SBClockApplicationIcon）、日历等动态图标会重写取图方法，只 hook 父类会漏掉它们。
-    unsigned int num = 0;
-    Class *classes = objc_copyClassList(&num);
-    if (!classes) return;
-    for (unsigned int i = 0; i < num; i++) {
-        Class cls = classes[i];
-        if (!cls || cls == appCls || cls == leaf) continue;
-        if (LKTClassDescendsFrom(cls, appCls)) {
-            LKTHookModelClass(cls, infoSels, noArgSels);
+    if (appCls) {
+        NSArray<NSString *> *noArgSels = @[@"generateIconImage", @"getUnmaskedIconImage"];
+        unsigned int mcount = 0;
+        Method *methods = class_copyMethodList(appCls, &mcount);
+        if (methods) {
+            for (unsigned int j = 0; j < mcount; j++) {
+                SEL sel = method_getName(methods[j]);
+                NSString *name = NSStringFromSelector(sel);
+                if (![noArgSels containsObject:name]) continue;
+                int argc = 99;
+                if (!LKTIsObjectIconSignature(methods[j], &argc) || argc != 0) continue;
+                if (gSlotCount >= 256) break;
+                IMP orig = method_setImplementation(methods[j], (IMP)(void *)LKTIconModelNoArgHook);
+                gSlots[gSlotCount].cls = appCls;
+                gSlots[gSlotCount].sel = sel;
+                gSlots[gSlotCount].orig = orig;
+                gSlots[gSlotCount].argc = 0;
+                gSlotCount++;
+                [gHookedNames addObject:[NSString stringWithFormat:@"%s.%@/0", class_getName(appCls), name]];
+                gExtraHooksInstalled = YES;
+            }
+            free(methods);
         }
     }
-    free(classes);
 }
 
 static void LKTReloadNotification(CFNotificationCenterRef center, void *observer, CFStringRef name, const void *object, CFDictionaryRef userInfo) {
