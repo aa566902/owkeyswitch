@@ -21,7 +21,7 @@
 #define LKT_THEMES_DIR_LEGACY @"/var/mobile/Library/Application Support/LowKeyTheme/Themes"
 #define LKT_DIAG_DIR          @"/var/jb/Library/LowKeyTheme/diag"
 
-#define LKT_VERSION           "1.7.25"
+#define LKT_VERSION           "1.7.26"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -69,6 +69,10 @@ static NSMutableSet<NSString *> *gUIMissSeen = nil;
 static NSMutableSet<NSString *> *gIconReqSeen = nil;
 static NSMutableArray<NSString *> *gResReqNames = nil; // NSBundle 图片/资源请求明细（诊断）
 static NSMutableSet<NSString *> *gResReqSeen = nil;
+static NSMutableArray<NSString *> *gPKKeyNames = nil;   // PKIconImageCache imageForKey: 的 key 记录（诊断）
+static NSMutableSet<NSString *> *gPKKeySeen = nil;
+static NSMutableArray<NSString *> *gSetTitleNames = nil; // PSTableCell setIcon: 的标题记录（诊断）
+static NSMutableSet<NSString *> *gSetTitleSeen = nil;
 static NSMutableDictionary<NSString *, id> *gPathCache = nil; // 系统路径 -> UIImage/NSNull，避免重复匹配与读盘
 static NSMutableDictionary<NSString *, id> *gImageKeep = nil; // 强持有返回给系统的图像，绝不自动驱逐（防 UAF）
 static NSArray<NSString *> *gSortedBundleIDs = nil;
@@ -203,6 +207,36 @@ static void LKTNoteResReq(NSString *tag, NSString *bid, NSString *name, NSString
         if ([gResReqSeen containsObject:seenKey]) return;
         [gResReqSeen addObject:seenKey];
         [gResReqNames addObject:entry];
+    }
+}
+
+// 记录 PKIconImageCache imageForKey: 的 key（设置主列表图标入口，照搬 SnowBoardSettingsIconsSB 诊断）
+static void LKTNotePKKey(NSString *key, BOOL hit) {
+    if (!gDiagEnabled || !gEnabled) return;
+    if (![key isKindOfClass:[NSString class]] || key.length == 0) key = @"(nil)";
+    if (key.length > 80) key = [key substringToIndex:80];
+    @synchronized(gStats) {
+        if (!gPKKeyNames) { gPKKeyNames = [NSMutableArray array]; gPKKeySeen = [NSMutableSet set]; }
+        if (gPKKeyNames.count >= 160) return;
+        NSString *k = [NSString stringWithFormat:@"%@|%@", hit ? @"H" : @"M", key];
+        if ([gPKKeySeen containsObject:k]) return;
+        [gPKKeySeen addObject:k];
+        [gPKKeyNames addObject:k];
+    }
+}
+
+// 记录 PSTableCell setIcon: 的标题文本（设置列表行图标匹配依据）
+static void LKTNoteSetTitle(NSString *title, BOOL hit) {
+    if (!gDiagEnabled || !gEnabled) return;
+    if (![title isKindOfClass:[NSString class]] || title.length == 0) return;
+    if (title.length > 60) title = [title substringToIndex:60];
+    @synchronized(gStats) {
+        if (!gSetTitleNames) { gSetTitleNames = [NSMutableArray array]; gSetTitleSeen = [NSMutableSet set]; }
+        if (gSetTitleNames.count >= 120) return;
+        NSString *k = [NSString stringWithFormat:@"%@|%@", hit ? @"H" : @"M", title];
+        if ([gSetTitleSeen containsObject:k]) return;
+        [gSetTitleSeen addObject:k];
+        [gSetTitleNames addObject:k];
     }
 }
 
@@ -549,10 +583,24 @@ static void LKTWriteDiag(void) {
              [pathSnapshot componentsJoinedByString:@" || "]];
         }
         NSArray<NSString *> *resSnapshot = nil;
-        @synchronized(gStats) { resSnapshot = [gResReqNames copy]; }
+        NSArray<NSString *> *pkSnapshot = nil;
+        NSArray<NSString *> *titleSnapshot = nil;
+        @synchronized(gStats) {
+            resSnapshot = [gResReqNames copy];
+            pkSnapshot = [gPKKeyNames copy];
+            titleSnapshot = [gSetTitleNames copy];
+        }
         if (resSnapshot.count > 0) {
             [text appendFormat:@"resreq(%lu)=%@\n", (unsigned long)resSnapshot.count,
              [resSnapshot componentsJoinedByString:@", "]];
+        }
+        if (pkSnapshot.count > 0) {
+            [text appendFormat:@"pkkeys(%lu)=%@\n", (unsigned long)pkSnapshot.count,
+             [pkSnapshot componentsJoinedByString:@", "]];
+        }
+        if (titleSnapshot.count > 0) {
+            [text appendFormat:@"settitles(%lu)=%@\n", (unsigned long)titleSnapshot.count,
+             [titleSnapshot componentsJoinedByString:@", "]];
         }
         // 主题 UI 资源名样本（方便和 uireq 对照，确认命名差异）
         if (gUIGlobalIndex.count > 0) {
@@ -1092,8 +1140,10 @@ static void LKTUIStore(NSMutableDictionary<NSString *, NSString *> *d, NSString 
 static NSString *LKTUILookupAnyBundle(NSString *key) {
     if (key.length < 2) return nil;
     static NSArray<NSString *> *prefer = nil;
-    if (!prefer) prefer = @[@"com.apple.springboard", @"com.apple.preferences", @"com.apple.uikit",
-                            @"com.apple.uikitcore", @"com.apple.mobileicons", @"com.apple.controlcenter"];
+    if (!prefer) prefer = @[@"com.apple.springboard", @"com.apple.preferences",
+                            @"com.apple.preferences-ui-framework", @"com.apple.preferences-framework",
+                            @"com.apple.uikit", @"com.apple.uikitcore", @"com.apple.mobileicons",
+                            @"com.apple.controlcenter"];
     for (NSString *b in prefer) {
         NSString *p = gUIBundleIndex[b][key];
         if (p) return p;
@@ -1321,6 +1371,74 @@ static UIImage *LKTIconForBundle(NSString *bundleID) {
 }
 
 // ---------- 主题 UI 图片按名称查找 ----------
+// ================= 设置主列表图标（照搬 SnowBoardSettingsIconsSB 逻辑） =================
+// SnowBoard 在 Preferences 进程里单独 hook：
+//   1) PKIconImageCache -imageForKey:  —— 设置主列表图标缓存
+//   2) PSTableCell -setIcon:          —— 用 cell.text 匹配主题图片
+// 主题图片来源固定为 Bundles/ 下的三个设置 bundle：
+//   com.apple.preferences-ui-framework / com.apple.preferences-framework / com.apple.Preferences
+// 文件名归一与 SnowBoard 一致：@ 前截断（@3x/@2x）、-large 前截断、去扩展名。
+static NSString *LKTSettingsIconKey(NSString *name) {
+    if (![name isKindOfClass:[NSString class]] || name.length == 0) return nil;
+    NSString *stem = name.lastPathComponent;
+    if (stem.length == 0) return nil;
+    NSString *ext = stem.pathExtension.lowercaseString;
+    if (ext.length > 0 && ([ext isEqualToString:@"png"] || [ext isEqualToString:@"jpg"] ||
+        [ext isEqualToString:@"jpeg"] || [ext isEqualToString:@"pdf"] || [ext isEqualToString:@"svg"])) {
+        stem = stem.stringByDeletingPathExtension;
+    }
+    NSRange r = [stem rangeOfString:@"@"];
+    if (r.location != NSNotFound) stem = [stem substringToIndex:r.location];
+    NSRange r2 = [stem rangeOfString:@"-large"];
+    if (r2.location != NSNotFound) stem = [stem substringToIndex:r2.location];
+    if (stem.length == 0) return nil;
+    return stem.lowercaseString;
+}
+
+static UIImage *LKTScaledImageToSize(UIImage *img, CGSize size) {
+    if (!img || size.width <= 0.5 || size.height <= 0.5) return img;
+    @try {
+        if (fabs(img.size.width - size.width) < 0.6 && fabs(img.size.height - size.height) < 0.6) return img;
+        UIGraphicsBeginImageContextWithOptions(size, NO, [UIScreen mainScreen].scale);
+        [img drawInRect:CGRectMake(0, 0, size.width, size.height)];
+        UIImage *out = UIGraphicsGetImageFromCurrentImageContext();
+        UIGraphicsEndImageContext();
+        if (out) {
+            LKTKeepImage([NSString stringWithFormat:@"setscale|%p|%.1f", img, size.width], out);
+            return out;
+        }
+    } @catch (NSException *e) { (void)e; }
+    return img;
+}
+
+static UIImage *LKTThemedSettingsIconForName(NSString *name) {
+    if (!gEnabled || gPanelBypass || ![name isKindOfClass:[NSString class]] || name.length == 0) return nil;
+    NSString *key = LKTSettingsIconKey(name);
+    if (key.length == 0) return nil;
+    static NSArray<NSString *> *prefBundles = nil;
+    if (!prefBundles) prefBundles = @[@"com.apple.preferences-ui-framework",
+                                      @"com.apple.preferences-framework",
+                                      @"com.apple.preferences",
+                                      @"preferencesui", @"preferences"];
+    NSString *hitPath = nil;
+    for (NSString *b in prefBundles) {
+        NSDictionary<NSString *, NSString *> *d = gUIBundleIndex[b];
+        if (!d) continue;
+        hitPath = d[key];
+        if (!hitPath) {
+            NSString *alt = LKTStripSep(key);
+            if (alt.length > 0) hitPath = d[[@"~" stringByAppendingString:alt]];
+        }
+        if (hitPath) break;
+    }
+    if (!hitPath) {
+        // 兼容主题把设置图标放在 UIImages 全局目录的情况
+        hitPath = gUIGlobalIndex[key];
+    }
+    if (!hitPath) return nil;
+    return LKTLoadImageAtPath(hitPath, NO);
+}
+
 static UIImage *LKTImageNamedWithBundleUnsafe(NSString *name, NSString *bundleID) {
     if (gThemeRoots.count == 0 || ![name isKindOfClass:[NSString class]] || name.length == 0) return nil;
     if (gUIGlobalIndex.count == 0 && gUIBundleIndex.count == 0) return nil;
@@ -2138,6 +2256,44 @@ static void LKTReloadNotification(CFNotificationCenterRef center, void *observer
 + (UIColor *)systemGrayColor                  { return LKTColor(@"Gray", %orig); }
 %end
 
+// ================= 设置进程专属 hook（SnowBoardSettingsIconsSB 同款） =================
+%group SettingsIconHooks
+%hook PKIconImageCache
+- (UIImage *)imageForKey:(id)key {
+    if (gEnabled && !tLKTLoading && !gPanelBypass) {
+        NSString *ks = nil;
+        @try { ks = [key isKindOfClass:[NSString class]] ? key : [key description]; } @catch (NSException *e) { (void)e; }
+        UIImage *t = LKTThemedSettingsIconForName(ks);
+        LKTStat(@"ui.pkIcon:", t != nil);
+        LKTNotePKKey(ks, t != nil);
+        if (t) return t;
+    }
+    return %orig;
+}
+%end
+%end
+
+%group TableCellHooks
+%hook PSTableCell
+- (void)setIcon:(UIImage *)icon {
+    UIImage *use = icon;
+    if (gEnabled && !tLKTLoading && !gPanelBypass && icon) {
+        NSString *txt = nil;
+        @try { txt = [(id)self text]; } @catch (NSException *e) { (void)e; }
+        UIImage *t = LKTThemedSettingsIconForName(txt);
+        LKTStat(@"ui.tableCellIcon:", t != nil);
+        LKTNoteSetTitle(txt, t != nil);
+        if (t) {
+            CGSize sz = icon.size;
+            UIImage *scaled = LKTScaledImageToSize(t, sz);
+            if (scaled) use = scaled;
+        }
+    }
+    %orig(use);
+}
+%end
+%end
+
 %ctor {
     @autoreleasepool {
         gProcName = [[NSProcessInfo processInfo] processName] ?: @"unknown";
@@ -2176,6 +2332,12 @@ static void LKTReloadNotification(CFNotificationCenterRef center, void *observer
         %init(_ungrouped);
         if (objc_getClass("CUINamedImage") != NULL) {
             %init(CoreUIHooks);
+        }
+        if (objc_getClass("PKIconImageCache") != NULL) {
+            %init(SettingsIconHooks);
+        }
+        if (objc_getClass("PSTableCell") != NULL) {
+            %init(TableCellHooks);
         }
         LKTLoadConfig();
         if (gDiagEnabled && !gDiagTimer) {
