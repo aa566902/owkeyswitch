@@ -43,10 +43,13 @@ static BOOL          gTraceEnabled = NO;
 static NSString     *gProcName = nil;
 static NSString     *gDiagSbhDump = nil;
 static NSString     *gDiagIVDump = nil;
+static NSString     *gDiagClock = nil;
 static NSMutableDictionary<NSString *, NSMutableArray<NSNumber *> *> *gStats = nil;
 
 static void LKTWriteDiag(void);
 static id LKTIconForView(id view);
+static BOOL LKTThemeHasIconForBundle(NSString *bundleID);
+static NSString *LKTClockDiag(void);
 
 // ---------- 颜色解析（带缓存） ----------
 static UIColor *LKTHexColor(NSString *hex) {
@@ -220,6 +223,34 @@ static void LKTPrepareDiagDumps(void) {
     }
 }
 
+static NSString *LKTClockDiag(void) {
+    @autoreleasepool {
+        NSMutableArray<NSString *> *parts = [NSMutableArray array];
+        NSArray<NSString *> *classNames = @[@"SBClockApplicationIcon", @"SBClockApplicationIconImageView",
+                                            @"SBClockIconView", @"SBClockIconImageView", @"SBCalendarApplicationIcon"];
+        for (NSString *cn in classNames) {
+            Class c = NSClassFromString(cn);
+            if (!c) {
+                [parts addObject:[NSString stringWithFormat:@"%@=0", cn]];
+                continue;
+            }
+            Class sup = class_getSuperclass(c);
+            [parts addObject:[NSString stringWithFormat:@"%@=1(sup=%@)", cn, sup ? NSStringFromClass(sup) : @"nil"]];
+        }
+        Class clockCls = NSClassFromString(@"SBClockApplicationIcon");
+        if (clockCls) {
+            [parts addObject:[NSString stringWithFormat:@"clockMethods=%@", LKTMethodDump(clockCls, @"image", 20)]];
+        }
+        Class clockIV = NSClassFromString(@"SBClockApplicationIconImageView");
+        if (clockIV) {
+            [parts addObject:[NSString stringWithFormat:@"clockIVMethods=%@", LKTMethodDump(clockIV, @"", 30)]];
+        }
+        [parts addObject:[NSString stringWithFormat:@"themeClock=%d",
+                          LKTThemeHasIconForBundle(@"com.apple.mobiletimer") ? 1 : 0]];
+        return [parts componentsJoinedByString:@" | "];
+    }
+}
+
 static void LKTWriteDiag(void) {
     if (!gDiagEnabled) return;
     @autoreleasepool {
@@ -246,6 +277,8 @@ static void LKTWriteDiag(void) {
             (unsigned long)gIconHits, (unsigned long)gReloadCount];
         if (gDiagSbhDump.length) [text appendFormat:@"sbhDump=%@\n", gDiagSbhDump];
         if (gDiagIVDump.length) [text appendFormat:@"ivDump=%@\n", gDiagIVDump];
+        if (!gDiagClock) gDiagClock = LKTClockDiag();
+        if (gDiagClock.length) [text appendFormat:@"clock=%@\n", gDiagClock];
         if (gStats.count > 0) {
             NSMutableArray<NSString *> *lines = [NSMutableArray array];
             NSArray<NSString *> *keys = [[gStats allKeys] sortedArrayUsingSelector:@selector(compare:)];
@@ -404,6 +437,7 @@ static void LKTLoadConfig(void) {
     }
     gIconIndex = [paths copy];
 
+    gDiagClock = nil;
     gReloadCount++;
     gIconHits = 0;
     gDiagHitWritten = NO;
@@ -439,6 +473,23 @@ static NSString *LKTUIPathForName(NSString *name) {
 }
 
 // ---------- 主题图标：索引查找 + 直接探测兜底 ----------
+// 仅检查主题里是否存在该 bundle 的图标，不加载图片、不写缓存（供诊断用）
+static BOOL LKTThemeHasIconForBundle(NSString *bundleID) {
+    if (!gThemeRoot || ![bundleID isKindOfClass:[NSString class]] || bundleID.length == 0) return NO;
+    if (gIconIndex[bundleID.lowercaseString]) return YES;
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSArray<NSString *> *dirs = @[[gThemeRoot stringByAppendingPathComponent:@"Icons"],
+                                  [gThemeRoot stringByAppendingPathComponent:@"IconBundles"]];
+    NSArray<NSString *> *suffixes = @[@"@3x.png", @"-large.png", @"@2x.png", @".png"];
+    for (NSString *dir in dirs) {
+        for (NSString *suf in suffixes) {
+            NSString *p = [dir stringByAppendingPathComponent:[bundleID stringByAppendingString:suf]];
+            if ([fm fileExistsAtPath:p]) return YES;
+        }
+    }
+    return NO;
+}
+
 static UIImage *LKTIconForBundle(NSString *bundleID) {
     if (!gThemeRoot || ![bundleID isKindOfClass:[NSString class]] || bundleID.length == 0) return nil;
     NSString *key = bundleID.lowercaseString;
@@ -536,7 +587,7 @@ typedef struct {
     int argc;
 } LKTHookSlot;
 
-static LKTHookSlot gSlots[128];
+static LKTHookSlot gSlots[256];
 static int gSlotCount = 0;
 
 static int LKTClassDepth(Class c) {
@@ -639,7 +690,7 @@ static void LKTInstallIconCacheHooks(void) {
             if (!LKTSelectorLooksLikeIconImage(name)) continue;
             int argc = 0;
             if (!LKTIsObjectIconSignature(methods[j], &argc)) continue;
-            if (gSlotCount >= 128) break;
+            if (gSlotCount >= 256) break;
             IMP repl = (argc == 1) ? (IMP)(void *)LKTIconCacheHook1 : (IMP)(void *)LKTIconCacheHook2;
             IMP orig = method_setImplementation(methods[j], repl);
             gSlots[gSlotCount].cls = cls;
@@ -683,8 +734,8 @@ static void LKTInstallIconViewHooks(void) {
     if (!classes) return;
     for (unsigned int i = 0; i < num; i++) {
         Class cls = classes[i];
-        Class sup = class_getSuperclass(cls);
-        if (!(cls == ivCls || sup == ivCls)) continue;
+        // 覆盖 SBIconImageView 及所有后代（SBClockApplicationIconImageView 等动态图标视图类）
+        if (![cls isSubclassOfClass:ivCls]) continue;
         unsigned int mcount = 0;
         Method *methods = class_copyMethodList(cls, &mcount);
         for (unsigned int j = 0; j < mcount; j++) {
@@ -693,7 +744,7 @@ static void LKTInstallIconViewHooks(void) {
             if (![sels containsObject:name]) continue;
             int argc = 99;
             if (!LKTIsObjectIconSignature(methods[j], &argc) || argc != 0) continue;
-            if (gSlotCount >= 128) break;
+            if (gSlotCount >= 256) break;
             IMP orig = method_setImplementation(methods[j], (IMP)(void *)LKTIconViewImageGetterHook);
             gSlots[gSlotCount].cls = cls;
             gSlots[gSlotCount].sel = sel;
@@ -770,24 +821,26 @@ static id LKTIconModelNoArgHook(id self, SEL _cmd) {
     return orig ? ((id (*)(id, SEL))(void *)orig)(self, _cmd) : nil;
 }
 
-static void LKTInstallSafeModelHooks(void) {
-    NSDictionary<NSString *, NSArray<NSString *> *> *infoTargets = @{
-        @"SBLeafIcon": @[@"generateIconImageWithInfo:"],
-        @"SBApplicationIcon": @[@"generateIconImageWithInfo:", @"iconImageWithInfo:",
-                                @"unmaskedIconImageWithInfo:", @"genericIconImageWithInfo:"],
-    };
-    for (NSString *clsName in infoTargets) {
-        Class cls = NSClassFromString(clsName);
-        if (!cls) continue;
-        unsigned int mcount = 0;
-        Method *methods = class_copyMethodList(cls, &mcount);
-        if (!methods) continue;
-        for (unsigned int j = 0; j < mcount; j++) {
-            SEL sel = method_getName(methods[j]);
-            NSString *name = NSStringFromSelector(sel);
-            if (![infoTargets[clsName] containsObject:name]) continue;
+static BOOL LKTClassDescendsFrom(Class cls, Class base) {
+    Class c = cls;
+    while (c && c != [NSObject class]) {
+        if (c == base) return YES;
+        c = class_getSuperclass(c);
+    }
+    return NO;
+}
+
+static void LKTHookModelClass(Class cls, NSArray<NSString *> *infoSels, NSArray<NSString *> *noArgSels) {
+    if (!cls) return;
+    unsigned int mcount = 0;
+    Method *methods = class_copyMethodList(cls, &mcount);
+    if (!methods) return;
+    for (unsigned int j = 0; j < mcount; j++) {
+        SEL sel = method_getName(methods[j]);
+        NSString *name = NSStringFromSelector(sel);
+        if ([infoSels containsObject:name]) {
             if (!LKTIsIconInfoMethod(methods[j])) continue;
-            if (gSlotCount >= 128) break;
+            if (gSlotCount >= 256) break;
             IMP orig = method_setImplementation(methods[j], (IMP)(void *)LKTIconModelInfoHook);
             gSlots[gSlotCount].cls = cls;
             gSlots[gSlotCount].sel = sel;
@@ -796,34 +849,47 @@ static void LKTInstallSafeModelHooks(void) {
             gSlotCount++;
             [gHookedNames addObject:[NSString stringWithFormat:@"%s.%@/1", class_getName(cls), name]];
             gExtraHooksInstalled = YES;
+        } else if ([noArgSels containsObject:name]) {
+            int argc = 99;
+            if (!LKTIsObjectIconSignature(methods[j], &argc) || argc != 0) continue;
+            if (gSlotCount >= 256) break;
+            IMP orig = method_setImplementation(methods[j], (IMP)(void *)LKTIconModelNoArgHook);
+            gSlots[gSlotCount].cls = cls;
+            gSlots[gSlotCount].sel = sel;
+            gSlots[gSlotCount].orig = orig;
+            gSlots[gSlotCount].argc = 0;
+            gSlotCount++;
+            [gHookedNames addObject:[NSString stringWithFormat:@"%s.%@/0", class_getName(cls), name]];
+            gExtraHooksInstalled = YES;
         }
-        free(methods);
+    }
+    free(methods);
+}
+
+static void LKTInstallSafeModelHooks(void) {
+    NSArray<NSString *> *infoSels = @[@"generateIconImageWithInfo:", @"iconImageWithInfo:",
+                                      @"unmaskedIconImageWithInfo:", @"genericIconImageWithInfo:"];
+    NSArray<NSString *> *noArgSels = @[@"generateIconImage", @"getUnmaskedIconImage"];
+    Class leaf = NSClassFromString(@"SBLeafIcon");
+    if (leaf) {
+        LKTHookModelClass(leaf, @[@"generateIconImageWithInfo:"], @[]);
     }
     Class appCls = NSClassFromString(@"SBApplicationIcon");
-    if (appCls) {
-        NSArray<NSString *> *noArgSels = @[@"generateIconImage", @"getUnmaskedIconImage"];
-        unsigned int mcount = 0;
-        Method *methods = class_copyMethodList(appCls, &mcount);
-        if (methods) {
-            for (unsigned int j = 0; j < mcount; j++) {
-                SEL sel = method_getName(methods[j]);
-                NSString *name = NSStringFromSelector(sel);
-                if (![noArgSels containsObject:name]) continue;
-                int argc = 99;
-                if (!LKTIsObjectIconSignature(methods[j], &argc) || argc != 0) continue;
-                if (gSlotCount >= 128) break;
-                IMP orig = method_setImplementation(methods[j], (IMP)(void *)LKTIconModelNoArgHook);
-                gSlots[gSlotCount].cls = appCls;
-                gSlots[gSlotCount].sel = sel;
-                gSlots[gSlotCount].orig = orig;
-                gSlots[gSlotCount].argc = 0;
-                gSlotCount++;
-                [gHookedNames addObject:[NSString stringWithFormat:@"%s.%@/0", class_getName(appCls), name]];
-                gExtraHooksInstalled = YES;
-            }
-            free(methods);
+    if (!appCls) return;
+    LKTHookModelClass(appCls, infoSels, noArgSels);
+    // 覆盖 SBApplicationIcon 的所有后代类：
+    // 时钟（SBClockApplicationIcon）、日历等动态图标会重写取图方法，只 hook 父类会漏掉它们。
+    unsigned int num = 0;
+    Class *classes = objc_copyClassList(&num);
+    if (!classes) return;
+    for (unsigned int i = 0; i < num; i++) {
+        Class cls = classes[i];
+        if (!cls || cls == appCls || cls == leaf) continue;
+        if (LKTClassDescendsFrom(cls, appCls)) {
+            LKTHookModelClass(cls, infoSels, noArgSels);
         }
     }
+    free(classes);
 }
 
 static void LKTReloadNotification(CFNotificationCenterRef center, void *observer, CFStringRef name, const void *object, CFDictionaryRef userInfo) {
