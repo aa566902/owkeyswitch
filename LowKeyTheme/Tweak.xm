@@ -17,7 +17,7 @@
 #define LKT_THEMES_DIR_LEGACY @"/var/mobile/Library/Application Support/LowKeyTheme/Themes"
 #define LKT_DIAG_DIR          @"/var/jb/Library/LowKeyTheme/diag"
 
-#define LKT_VERSION           "1.7.23"
+#define LKT_VERSION           "1.7.24"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -453,6 +453,7 @@ static void LKTWriteDiag(void) {
         if (gDiagCuiInfo.length) [text appendFormat:@"cui=%@\n", gDiagCuiInfo];
         NSUInteger statsCount = 0;
         @synchronized(gStats) { statsCount = gStats.count; }
+        [text appendFormat:@"statsTotal=%lu\n", (unsigned long)statsCount];
         if (statsCount > 0) {
             NSMutableArray<NSString *> *lines = [NSMutableArray array];
             @synchronized(gStats) {
@@ -586,6 +587,9 @@ static void LKTWriteDiag(void) {
 }
 
 // 供设置页生成诊断报告前调用：把本进程当前统计同步刷到 diag 文件
+#ifdef __cplusplus
+extern "C"
+#endif
 void LKTFlushDiagnosticSnapshot(void) {
     if (!gDiagEnabled) return;
     gDiagForceSync = YES;
@@ -603,7 +607,8 @@ static NSString *LKTNormalizeIconName(NSString *filename) {
         stem = stem.stringByDeletingPathExtension;
     }
     if (stem.length == 0 || [stem hasPrefix:@"._"]) return nil;
-    NSArray<NSString *> *suffixes = @[@"@3x", @"@2x", @"@1x", @"-large", @"-small", @"~iphone", @"~ipad"];
+    NSArray<NSString *> *suffixes = @[@"@3x", @"@2x", @"@1x", @"@3", @"@2", @"@1",
+                                      @"-large", @"-small", @"~iphone", @"~ipad"];
     BOOL changed = YES;
     while (changed) {
         changed = NO;
@@ -808,8 +813,10 @@ static UIImage *LKTLoadImageAtPath(NSString *path, BOOL isIcon) {
     tLKTLoading = YES;
     NSString *lower = path.lowercaseString;
     CGFloat scale = 1.0;
-    if ([lower rangeOfString:@"@3x"].location != NSNotFound) scale = 3.0;
-    else if ([lower rangeOfString:@"@2x"].location != NSNotFound) scale = 2.0;
+    if ([lower rangeOfString:@"@3x"].location != NSNotFound ||
+        [lower rangeOfString:@"@3."].location != NSNotFound) scale = 3.0;
+    else if ([lower rangeOfString:@"@2x"].location != NSNotFound ||
+             [lower rangeOfString:@"@2."].location != NSNotFound) scale = 2.0;
     else if (isIcon) scale = 3.0;
     UIImage *raw = [UIImage imageWithContentsOfFile:path];
     UIImage *out = nil;
