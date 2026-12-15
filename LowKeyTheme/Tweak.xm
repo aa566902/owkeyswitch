@@ -17,7 +17,7 @@
 #define LKT_THEMES_DIR_LEGACY @"/var/mobile/Library/Application Support/LowKeyTheme/Themes"
 #define LKT_DIAG_DIR          @"/var/jb/Library/LowKeyTheme/diag"
 
-#define LKT_VERSION           "1.7.13"
+#define LKT_VERSION           "1.7.14"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -88,19 +88,23 @@ static void LKTNoteUIMiss(NSString *name, NSString *bid) {
     }
 }
 
-// 记录系统实际请求过的图片名（诊断开启时，最多 150 条），用于定位名称差异
+// 记录系统实际请求过的图片名（按名字去重，最多 300 条），用于定位名称差异
 static void LKTNoteUIReq(NSString *tag, NSString *name, BOOL hit) {
     if (!gDiagEnabled || !gEnabled || ![name isKindOfClass:[NSString class]] || name.length == 0) return;
     if (name.length > 80) name = [name substringToIndex:80];
     @synchronized(gStats) {
         if (!gUIReqNames) gUIReqNames = [NSMutableArray array];
-        if (gUIReqNames.count >= 150) return;
-        NSString *s = [NSString stringWithFormat:@"%@:%@=%@", tag, name, hit ? @"H" : @"M"];
-        NSString *prefix = [NSString stringWithFormat:@"%@:%@=", tag, name];
-        for (NSString *e in gUIReqNames) {
-            if ([e hasPrefix:prefix]) return;
+        NSString *suffix = [NSString stringWithFormat:@":%@=", name];
+        for (NSUInteger i = 0; i < gUIReqNames.count; i++) {
+            NSString *e = gUIReqNames[i];
+            if ([e rangeOfString:suffix].location == NSNotFound) continue;
+            if (hit && [e hasSuffix:@"=M"]) {
+                gUIReqNames[i] = [NSString stringWithFormat:@"%@%@H", tag, suffix];
+            }
+            return;
         }
-        [gUIReqNames addObject:s];
+        if (gUIReqNames.count >= 300) return;
+        [gUIReqNames addObject:[NSString stringWithFormat:@"%@:%@=%@", tag, name, hit ? @"H" : @"M"]];
     }
 }
 
@@ -407,10 +411,32 @@ static void LKTWriteDiag(void) {
                 if (![k hasPrefix:@"~"]) [ks addObject:k];
             }
             [ks sortUsingSelector:@selector(compare:)];
-            NSUInteger n = MIN(ks.count, (NSUInteger)40);
+            NSUInteger n = MIN(ks.count, (NSUInteger)200);
             NSArray<NSString *> *sample = n ? [ks subarrayWithRange:NSMakeRange(0, n)] : @[];
             [text appendFormat:@"uikeys(%lu)=%@\n", (unsigned long)ks.count,
              [sample componentsJoinedByString:@", "]];
+        }
+        if (gUIBundleIndex.count > 0) {
+            NSArray<NSString *> *bids = [[gUIBundleIndex allKeys] sortedArrayUsingSelector:@selector(compare:)];
+            NSMutableArray<NSString *> *summ = [NSMutableArray array];
+            for (NSString *b in bids) {
+                [summ addObject:[NSString stringWithFormat:@"%@:%lu", b, (unsigned long)[gUIBundleIndex[b] count]]];
+            }
+            [text appendFormat:@"uibundles(%lu)=%@\n", (unsigned long)bids.count,
+             [summ componentsJoinedByString:@", "]];
+            NSUInteger bn = MIN(bids.count, (NSUInteger)12);
+            for (NSUInteger bi = 0; bi < bn; bi++) {
+                NSString *b = bids[bi];
+                NSMutableArray<NSString *> *bks = [NSMutableArray array];
+                for (NSString *k in gUIBundleIndex[b]) {
+                    if (![k hasPrefix:@"~"]) [bks addObject:k];
+                }
+                [bks sortUsingSelector:@selector(compare:)];
+                NSUInteger kn = MIN(bks.count, (NSUInteger)25);
+                NSArray<NSString *> *sample = kn ? [bks subarrayWithRange:NSMakeRange(0, kn)] : @[];
+                [text appendFormat:@"uibkeys[%@](%lu)=%@\n", b, (unsigned long)bks.count,
+                 [sample componentsJoinedByString:@", "]];
+            }
         }
         if (gTrace.count > 0) {
             [text appendFormat:@"trace(%lu):\n", (unsigned long)gTrace.count];
@@ -428,7 +454,8 @@ static NSString *LKTNormalizeIconName(NSString *filename) {
     if (![filename isKindOfClass:[NSString class]] || filename.length == 0) return nil;
     NSString *stem = filename;
     NSString *ext = stem.pathExtension.lowercaseString;
-    if ([ext isEqualToString:@"png"] || [ext isEqualToString:@"jpg"] || [ext isEqualToString:@"jpeg"]) {
+    if ([ext isEqualToString:@"png"] || [ext isEqualToString:@"jpg"] || [ext isEqualToString:@"jpeg"] ||
+        [ext isEqualToString:@"pdf"] || [ext isEqualToString:@"svg"]) {
         stem = stem.stringByDeletingPathExtension;
     }
     if (stem.length == 0 || [stem hasPrefix:@"._"]) return nil;
@@ -826,6 +853,24 @@ static void LKTUIStore(NSMutableDictionary<NSString *, NSString *> *d, NSString 
     }
 }
 
+// 任意 bundle 兜底（SnowBoard UITheme imageIdentifierInAnyBundle: 同款思路）：
+// 系统请求的 bundleIdentifier 有时是私有/扩展 bundle，而主题把图放在主 App 或 springboard 目录下。
+static NSString *LKTUILookupAnyBundle(NSString *key) {
+    if (key.length < 2) return nil;
+    static NSArray<NSString *> *prefer = nil;
+    if (!prefer) prefer = @[@"com.apple.springboard", @"com.apple.preferences", @"com.apple.uikit",
+                            @"com.apple.uikitcore", @"com.apple.mobileicons", @"com.apple.controlcenter"];
+    for (NSString *b in prefer) {
+        NSString *p = gUIBundleIndex[b][key];
+        if (p) return p;
+    }
+    for (NSString *b in [[gUIBundleIndex allKeys] sortedArrayUsingSelector:@selector(compare:)]) {
+        NSString *p = gUIBundleIndex[b][key];
+        if (p) return p;
+    }
+    return nil;
+}
+
 static NSString *LKTUILookupKey(NSString *key, NSString *bid, NSString *mainBid) {
     if (key.length == 0) return nil;
     NSMutableArray<NSString *> *keys = [NSMutableArray arrayWithObject:key];
@@ -845,6 +890,8 @@ static NSString *LKTUILookupKey(NSString *key, NSString *bid, NSString *mainBid)
             NSString *q = gUIBundleIndex[mainBid][k];
             if (q) return q;
         }
+        NSString *a = LKTUILookupAnyBundle(k);
+        if (a) return a;
     }
     return nil;
 }
@@ -877,6 +924,41 @@ static NSString *LKTUIPathForNameInBundleOpt(NSString *name, NSString *bundleID,
     // 反斜杠/冒号等异常分隔符也做同样归一（极少见）
     if ([name rangeOfString:@":"].location != NSNotFound) {
         addCand([name stringByReplacingOccurrencesOfString:@":" withString:@"_"]);
+    }
+    // iOS 16 控制中心/系统模块资源用反向域名式资源名（如 com.apple.control-center.ConnectivityModule），
+    // 旧主题里常只存短名（Connectivity / ConnectivityModule），这里追加末段与去 Module 后缀候选。
+    if ([name hasPrefix:@"com.apple."]) {
+        NSString *tail = [name componentsSeparatedByString:@"."].lastObject;
+        if (tail.length > 0 && ![tail isEqualToString:name]) {
+            addCand(tail);
+            if ([tail hasSuffix:@"Module"] && tail.length > 6) {
+                addCand([tail substringToIndex:tail.length - 6]);
+            }
+        }
+    }
+    // 资源目录 rendition 名常带尺寸/后缀（phone-60.png / CalendarMonth-120.png / camera-87-settings.png），
+    // 主题文件可能只存基础名，这里追加去掉纯数字分段的候选。
+    NSString *extLow = name.pathExtension.lowercaseString;
+    if ([extLow isEqualToString:@"png"] || [extLow isEqualToString:@"pdf"] ||
+        [extLow isEqualToString:@"svg"] || [extLow isEqualToString:@"jpg"] ||
+        [extLow isEqualToString:@"jpeg"]) {
+        NSString *stem = name.stringByDeletingPathExtension;
+        addCand(stem);
+        NSArray<NSString *> *parts = [stem componentsSeparatedByString:@"-"];
+        if (parts.count > 1) {
+            NSMutableArray<NSString *> *keep = [NSMutableArray array];
+            for (NSString *pt in parts) {
+                BOOL allDigits = pt.length > 0;
+                for (NSUInteger i = 0; i < pt.length; i++) {
+                    unichar ch = [pt characterAtIndex:i];
+                    if (ch < '0' || ch > '9') { allDigits = NO; break; }
+                }
+                if (!allDigits) [keep addObject:pt];
+            }
+            if (keep.count > 0 && keep.count < parts.count) {
+                addCand([keep componentsJoinedByString:@"-"]);
+            }
+        }
     }
     for (NSString *c in cands) {
         NSString *key = LKTNormalizeIconName(c);
@@ -981,8 +1063,21 @@ static UIImage *LKTImageNamed(NSString *name) {
     return LKTImageNamedWithBundle(name, nil);
 }
 
+// CUINamedImage / CUIThemeRendition 找不到图时会返回 "<image asset 'NAME' in resources for bundle ...>" 描述串，
+// 从中把真正的资源名解析出来。
+static NSString *LKTParseAssetDesc(NSString *s) {
+    if (![s isKindOfClass:[NSString class]] || s.length == 0) return nil;
+    NSRange r = [s rangeOfString:@"image asset '"];
+    if (r.location == NSNotFound) return s;
+    NSUInteger start = r.location + r.length;
+    if (start >= s.length) return s;
+    NSRange e = [s rangeOfString:@"'" options:0 range:NSMakeRange(start, s.length - start)];
+    if (e.location == NSNotFound || e.location <= start) return s;
+    return [s substringWithRange:NSMakeRange(start, e.location - start)];
+}
+
 // 从 CUINamedImage 取资源名（iOS 16 系统 UI 图片大多从 .car 资源目录取，走这里）
-static NSString *LKTNameOfNamedImage(id obj) {
+static NSString *LKTNameOfNamedImageRaw(id obj) {
     if (!obj) return nil;
     @try {
         if ([obj respondsToSelector:@selector(imageName)]) {
@@ -1003,9 +1098,13 @@ static NSString *LKTNameOfNamedImage(id obj) {
     return nil;
 }
 
+static NSString *LKTNameOfNamedImage(id obj) {
+    return LKTParseAssetDesc(LKTNameOfNamedImageRaw(obj));
+}
+
 // 从 CUIThemeRendition 取资源名（.car 里每张图的最终位图都走 -uncroppedImage，
 // SnowBoard UI 扩展也是这样兜底，能覆盖 CUINamedImage 没覆盖到的系统 UI 图片）
-static NSString *LKTRenditionName(id obj) {
+static NSString *LKTRenditionNameRaw(id obj) {
     if (!obj) return nil;
     @try {
         for (NSString *selName in @[@"name", @"renditionName", @"imageName"]) {
@@ -1040,6 +1139,10 @@ static NSString *LKTRenditionName(id obj) {
         }
     } @catch (NSException *e) { (void)e; }
     return nil;
+}
+
+static NSString *LKTRenditionName(id obj) {
+    return LKTParseAssetDesc(LKTRenditionNameRaw(obj));
 }
 
 // 长期持有替换给系统的 CGImage，避免返回后提前释放
