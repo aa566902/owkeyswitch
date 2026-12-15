@@ -28,6 +28,7 @@
 
 static BOOL          gEnabled    = NO;
 static NSString     *gThemeRoot  = nil;
+static NSArray<NSString *> *gThemeRoots = nil;
 static NSDictionary *gColors     = nil;
 static NSDictionary *gIconIndex  = nil;
 static NSCache      *gColorCache = nil;
@@ -97,6 +98,23 @@ static BOOL LKTReadBool(CFStringRef key) {
     return b;
 }
 
+static NSArray<NSString *> *LKTReadStringArray(CFStringRef key) {
+    CFTypeRef v = CFPreferencesCopyAppValue(key, LKT_PREFS_ID);
+    if (!v) return @[];
+    NSArray<NSString *> *out = @[];
+    if (CFGetTypeID(v) == CFArrayGetTypeID()) {
+        NSMutableArray<NSString *> *items = [NSMutableArray array];
+        for (id item in (__bridge NSArray *)v) {
+            if ([item isKindOfClass:[NSString class]] && ((NSString *)item).length > 0) {
+                [items addObject:item];
+            }
+        }
+        out = [items copy];
+    }
+    CFRelease(v);
+    return out;
+}
+
 static BOOL LKTIsSafeName(NSString *name) {
     if (![name isKindOfClass:[NSString class]]) return NO;
     if (name.length == 0 || name.length > 64) return NO;
@@ -121,7 +139,7 @@ static BOOL LKTLooksLikeThemeDir(NSString *path) {
     BOOL isDir = NO;
     if (![fm fileExistsAtPath:path isDirectory:&isDir] || !isDir) return NO;
     NSSet<NSString *> *subs = [NSSet setWithArray:@[@"iconbundles", @"icons", @"ui", @"uiimages",
-                                                    @"bundles", @"mask", @"masks", @"iconmask"]];
+                                                    @"bundles", @"mask", @"masks", @"iconmask", @"maskimages"]];
     for (NSString *f in [fm contentsOfDirectoryAtPath:path error:NULL]) {
         NSString *lf = f.lowercaseString;
         if ([lf isEqualToString:@"theme.plist"]) return YES;
@@ -287,9 +305,10 @@ static void LKTWriteDiag(void) {
         BOOL hasSbhIcon = sbhCls && class_getInstanceMethod(sbhCls, NSSelectorFromString(@"iconImageForIcon:")) != NULL;
         BOOL hasSbhImage = sbhCls && class_getInstanceMethod(sbhCls, NSSelectorFromString(@"imageForIcon:")) != NULL;
         BOOL hasSbhWithOpts = sbhCls && class_getInstanceMethod(sbhCls, NSSelectorFromString(@"iconImageForIcon:withOptions:")) != NULL;
+        NSString *rootsDesc = gThemeRoots.count ? [gThemeRoots componentsJoinedByString:@","] : @"(none)";
         NSMutableString *text = [NSMutableString stringWithFormat:
-            @"proc=%@\npid=%d\nenabled=%d\nroot=%@\ncolors=%lu\nicons=%lu\nui=%lu\nmask=%lu\nsbhClass=%d\nsbhIcon=%d\nsbhImage=%d\nsbhWithOpts=%d\nextraHooks=%d\nhooked=%@\nhit=%lu\nreload=%lu\n",
-            proc, (int)getpid(), gEnabled ? 1 : 0, gThemeRoot ?: @"(none)",
+            @"proc=%@\npid=%d\nenabled=%d\nthemeCount=%lu\nroots=%@\ncolors=%lu\nicons=%lu\nui=%lu\nmask=%lu\nsbhClass=%d\nsbhIcon=%d\nsbhImage=%d\nsbhWithOpts=%d\nextraHooks=%d\nhooked=%@\nhit=%lu\nreload=%lu\n",
+            proc, (int)getpid(), gEnabled ? 1 : 0, (unsigned long)gThemeRoots.count, rootsDesc,
             (unsigned long)gColors.count, (unsigned long)gIconIndex.count,
             (unsigned long)LKTUICount(), (unsigned long)gMaskIndex.count,
             sbhCls != nil ? 1 : 0, hasSbhIcon ? 1 : 0, hasSbhImage ? 1 : 0,
@@ -466,25 +485,23 @@ static void LKTLoadConfig(void) {
     gDiagEnabled = LKTReadBool(CFSTR("Diagnostics"));
     gEnabled = NO;
     gThemeRoot = nil;
+    gThemeRoots = @[];
     gColors = nil;
 
-    NSDictionary *plist = nil;
-    NSString *root = nil;
-
-    // 通道一：偏好域（系统 App / SpringBoard 可读）
     BOOL enabled = LKTReadBool(CFSTR("Enabled"));
-    NSString *theme = LKTReadString(CFSTR("LKTTheme"));
-    if (enabled && theme) {
-        root = LKTThemeRootForName(theme);
-        if (root) {
-            plist = [NSDictionary dictionaryWithContentsOfFile:
-                     [root stringByAppendingPathComponent:@"theme.plist"]];
-            if (![plist isKindOfClass:[NSDictionary class]]) plist = @{};
-        }
+    NSMutableArray<NSString *> *selectedNames = [NSMutableArray array];
+
+    // 多主题：LKTThemes 保存启动顺序；兼容旧版单主题 LKTTheme。
+    for (NSString *name in LKTReadStringArray(CFSTR("LKTThemes"))) {
+        if (LKTIsSafeName(name) && ![selectedNames containsObject:name]) [selectedNames addObject:name];
+    }
+    if (selectedNames.count == 0) {
+        NSString *legacy = LKTReadString(CFSTR("LKTTheme"));
+        if (LKTIsSafeName(legacy)) [selectedNames addObject:legacy];
     }
 
-    // 通道二：notifyd 状态（第三方沙盒 App 读不到偏好域时兜底）
-    if (!root) {
+    // notifyd 状态仅能编码单主题，作为旧版/沙盒兼容兜底。
+    if (selectedNames.count == 0) {
         uint64_t state = 0;
         int token = -1;
         if (notify_register_check(LKT_STATE_NAME, &token) == NOTIFY_STATUS_OK) {
@@ -496,72 +513,84 @@ static void LKTLoadConfig(void) {
             uint64_t index = state & 0xffu;
             if (flag == 1 && index >= 1 && index <= 254) {
                 NSArray<NSString *> *names = LKTThemeNamesSorted();
-                if ((index - 1) < names.count) {
-                    NSString *n = names[index - 1];
-                    root = LKTThemeRootForName(n);
-                    if (root) {
-                        plist = [NSDictionary dictionaryWithContentsOfFile:
-                                 [root stringByAppendingPathComponent:@"theme.plist"]];
-                        if (![plist isKindOfClass:[NSDictionary class]]) plist = @{};
-                        enabled = YES;
-                    }
-                }
+                if ((index - 1) < names.count) [selectedNames addObject:names[index - 1]];
+                enabled = YES;
             } else if (flag == 2) {
                 enabled = NO;
-                root = nil;
-                plist = nil;
             }
         }
     }
 
-    if (root && ![plist isKindOfClass:[NSDictionary class]]) plist = @{};
-    NSDictionary *colors = [plist isKindOfClass:[NSDictionary class]] ? plist[@"Colors"] : nil;
-    gColors = [colors isKindOfClass:[NSDictionary class]] ? colors : nil;
-    gEnabled = (enabled && root && [plist isKindOfClass:[NSDictionary class]]);
-    // 只要存在合法的 theme.plist 就启用主题（纯图标主题可以没有 Colors）
-    gThemeRoot = gEnabled ? root : nil;
-
-    // 重建图标索引（一次性扫描，避免每次查图标都遍历目录）
-    NSMutableDictionary *paths = [NSMutableDictionary dictionary];
-    NSMutableDictionary *scores = [NSMutableDictionary dictionary];
-    if (gThemeRoot) {
-        NSFileManager *fm = [NSFileManager defaultManager];
-        for (NSString *sub in [fm contentsOfDirectoryAtPath:gThemeRoot error:NULL]) {
-            NSString *lower = sub.lowercaseString;
-            if ([lower isEqualToString:@"icons"] || [lower isEqualToString:@"iconbundles"]) {
-                LKTScanIconDir([gThemeRoot stringByAppendingPathComponent:sub], paths, scores, 1);
-            }
+    NSMutableArray<NSString *> *roots = [NSMutableArray array];
+    NSMutableDictionary<NSString *, NSString *> *mergedColors = [NSMutableDictionary dictionary];
+    if (enabled) {
+        for (NSString *name in selectedNames) {
+            NSString *root = LKTThemeRootForName(name);
+            if (!root) continue;
+            [roots addObject:root];
+            NSDictionary *plist = [NSDictionary dictionaryWithContentsOfFile:
+                                   [root stringByAppendingPathComponent:@"theme.plist"]];
+            NSDictionary *colors = [plist isKindOfClass:[NSDictionary class]] ? plist[@"Colors"] : nil;
+            if ([colors isKindOfClass:[NSDictionary class]]) [mergedColors addEntriesFromDictionary:colors];
         }
     }
-    gIconIndex = [paths copy];
 
-    // 预扫描主题的 UI / UIImages / Bundles / Mask 资源索引（只建索引，查找为 O(1)）
+    gThemeRoots = [roots copy];
+    gThemeRoot = roots.firstObject;
+    gColors = mergedColors.count ? mergedColors : nil;
+    gEnabled = roots.count > 0;
+
+    // 合并所有已启动主题/资源包：后启动的同名资源覆盖先启动的。
+    NSMutableDictionary<NSString *, NSString *> *paths = [NSMutableDictionary dictionary];
     NSMutableDictionary<NSString *, NSString *> *uiGlobal = [NSMutableDictionary dictionary];
     NSMutableDictionary<NSString *, NSMutableDictionary<NSString *, NSString *> *> *uiBundles = [NSMutableDictionary dictionary];
     NSMutableDictionary<NSString *, NSString *> *masks = [NSMutableDictionary dictionary];
-    if (gThemeRoot) {
-        NSFileManager *ufm = [NSFileManager defaultManager];
-        for (NSString *sub in [ufm contentsOfDirectoryAtPath:gThemeRoot error:NULL]) {
+
+    for (NSString *root in roots) {
+        NSFileManager *fm = [NSFileManager defaultManager];
+
+        NSMutableDictionary *rootPaths = [NSMutableDictionary dictionary];
+        NSMutableDictionary *rootScores = [NSMutableDictionary dictionary];
+        for (NSString *sub in [fm contentsOfDirectoryAtPath:root error:NULL]) {
+            NSString *lower = sub.lowercaseString;
+            if ([lower isEqualToString:@"icons"] || [lower isEqualToString:@"iconbundles"]) {
+                LKTScanIconDir([root stringByAppendingPathComponent:sub], rootPaths, rootScores, 1);
+            }
+        }
+        [paths addEntriesFromDictionary:rootPaths];
+
+        NSMutableDictionary<NSString *, NSString *> *rootUIGlobal = [NSMutableDictionary dictionary];
+        NSMutableDictionary<NSString *, NSMutableDictionary<NSString *, NSString *> *> *rootUIBundles = [NSMutableDictionary dictionary];
+        NSMutableDictionary<NSString *, NSString *> *rootMasks = [NSMutableDictionary dictionary];
+        for (NSString *sub in [fm contentsOfDirectoryAtPath:root error:NULL]) {
             NSString *low = sub.lowercaseString;
-            NSString *full = [gThemeRoot stringByAppendingPathComponent:sub];
+            NSString *full = [root stringByAppendingPathComponent:sub];
             BOOL isDir = NO;
-            if (![ufm fileExistsAtPath:full isDirectory:&isDir] || !isDir) continue;
+            if (![fm fileExistsAtPath:full isDirectory:&isDir] || !isDir) continue;
             if ([low isEqualToString:@"ui"] || [low isEqualToString:@"uiimages"]) {
-                LKTScanAssetDir(full, nil, 2, uiGlobal, uiBundles);
+                LKTScanAssetDir(full, nil, 2, rootUIGlobal, rootUIBundles);
             } else if ([low isEqualToString:@"bundles"]) {
-                for (NSString *bd in [ufm contentsOfDirectoryAtPath:full error:NULL]) {
+                for (NSString *bd in [fm contentsOfDirectoryAtPath:full error:NULL]) {
                     NSString *bdir = [full stringByAppendingPathComponent:bd];
                     BOOL bdDir = NO;
-                    if ([ufm fileExistsAtPath:bdir isDirectory:&bdDir] && bdDir) {
-                        LKTScanAssetDir(bdir, bd.lowercaseString, 3, uiGlobal, uiBundles);
+                    if ([fm fileExistsAtPath:bdir isDirectory:&bdDir] && bdDir) {
+                        LKTScanAssetDir(bdir, bd.lowercaseString, 3, rootUIGlobal, rootUIBundles);
                     }
                 }
             } else if ([low isEqualToString:@"mask"] || [low isEqualToString:@"masks"] ||
                        [low isEqualToString:@"iconmask"] || [low isEqualToString:@"maskimages"]) {
-                LKTScanMaskDir(full, 2, masks);
+                LKTScanMaskDir(full, 2, rootMasks);
             }
         }
+        [uiGlobal addEntriesFromDictionary:rootUIGlobal];
+        for (NSString *bid in rootUIBundles) {
+            NSMutableDictionary *dest = uiBundles[bid];
+            if (!dest) { dest = [NSMutableDictionary dictionary]; uiBundles[bid] = dest; }
+            [dest addEntriesFromDictionary:rootUIBundles[bid]];
+        }
+        [masks addEntriesFromDictionary:rootMasks];
     }
+
     // Bundles/com.apple.springboard/IconMask*.png 也作为全局图标遮罩
     NSDictionary<NSString *, NSString *> *sbUI = uiBundles[@"com.apple.springboard"];
     if (sbUI && !masks[@"*"]) {
@@ -569,6 +598,7 @@ static void LKTLoadConfig(void) {
             if (sbUI[mk]) { masks[@"*"] = sbUI[mk]; break; }
         }
     }
+    gIconIndex = [paths copy];
     gUIGlobalIndex = [uiGlobal copy];
     gUIBundleIndex = [uiBundles copy];
     gMaskIndex = [masks copy];
@@ -588,14 +618,14 @@ static void LKTLoadConfig(void) {
 }
 
 static UIColor *LKTColor(NSString *key, UIColor *fallback) {
-    if (!gThemeRoot || !gColors) return fallback;
+    if (gThemeRoots.count == 0 || !gColors) return fallback;
     UIColor *c = LKTHexColor(gColors[key]);
     return c ?: fallback;
 }
 
 // ---------- 主题 UI 图片路径（UI / UIImages / Bundles 索引查找） ----------
 static NSString *LKTUIPathForNameInBundle(NSString *name, NSString *bundleID) {
-    if (!gThemeRoot || ![name isKindOfClass:[NSString class]] || name.length == 0) return nil;
+    if (gThemeRoots.count == 0 || ![name isKindOfClass:[NSString class]] || name.length == 0) return nil;
     if (gUIGlobalIndex.count == 0 && gUIBundleIndex.count == 0) return nil;
     NSString *stem = [[name lastPathComponent] stringByDeletingPathExtension];
     if (stem.length == 0) return nil;
@@ -637,23 +667,24 @@ static UIImage *LKTIconMaskForBundle(NSString *bundleID) {
 // ---------- 主题图标：索引查找 + 直接探测兜底 ----------
 // 仅检查主题里是否存在该 bundle 的图标，不加载图片、不写缓存（供诊断用）
 static BOOL LKTThemeHasIconForBundle(NSString *bundleID) {
-    if (!gThemeRoot || ![bundleID isKindOfClass:[NSString class]] || bundleID.length == 0) return NO;
+    if (gThemeRoots.count == 0 || ![bundleID isKindOfClass:[NSString class]] || bundleID.length == 0) return NO;
     if (gIconIndex[bundleID.lowercaseString]) return YES;
     NSFileManager *fm = [NSFileManager defaultManager];
-    NSArray<NSString *> *dirs = @[[gThemeRoot stringByAppendingPathComponent:@"Icons"],
-                                  [gThemeRoot stringByAppendingPathComponent:@"IconBundles"]];
     NSArray<NSString *> *suffixes = @[@"@3x.png", @"-large.png", @"@2x.png", @".png"];
-    for (NSString *dir in dirs) {
-        for (NSString *suf in suffixes) {
-            NSString *p = [dir stringByAppendingPathComponent:[bundleID stringByAppendingString:suf]];
-            if ([fm fileExistsAtPath:p]) return YES;
+    for (NSString *root in gThemeRoots) {
+        for (NSString *sub in @[@"Icons", @"IconBundles"]) {
+            NSString *dir = [root stringByAppendingPathComponent:sub];
+            for (NSString *suf in suffixes) {
+                NSString *p = [dir stringByAppendingPathComponent:[bundleID stringByAppendingString:suf]];
+                if ([fm fileExistsAtPath:p]) return YES;
+            }
         }
     }
     return NO;
 }
 
 static UIImage *LKTIconForBundle(NSString *bundleID) {
-    if (!gThemeRoot || ![bundleID isKindOfClass:[NSString class]] || bundleID.length == 0) return nil;
+    if (gThemeRoots.count == 0 || ![bundleID isKindOfClass:[NSString class]] || bundleID.length == 0) return nil;
     NSString *key = bundleID.lowercaseString;
     NSString *cacheKey = [@"icon:" stringByAppendingString:key];
     id cached = [gImageCache objectForKey:cacheKey];
@@ -661,15 +692,17 @@ static UIImage *LKTIconForBundle(NSString *bundleID) {
 
     NSString *path = gIconIndex[key];
     if (!path) {
-        // 兜底：Icons / IconBundles 下常见命名直接探测
+        // 兜底：按启动顺序从后向前直接探测 Icons / IconBundles。
         NSFileManager *fm = [NSFileManager defaultManager];
-        NSArray<NSString *> *dirs = @[[gThemeRoot stringByAppendingPathComponent:@"Icons"],
-                                      [gThemeRoot stringByAppendingPathComponent:@"IconBundles"]];
         NSArray<NSString *> *suffixes = @[@"@3x.png", @"-large.png", @"@2x.png", @".png"];
-        for (NSString *dir in dirs) {
-            for (NSString *suf in suffixes) {
-                NSString *p = [dir stringByAppendingPathComponent:[bundleID stringByAppendingString:suf]];
-                if ([fm fileExistsAtPath:p]) { path = p; break; }
+        for (NSString *root in [[gThemeRoots reverseObjectEnumerator] allObjects]) {
+            for (NSString *sub in @[@"Icons", @"IconBundles"]) {
+                NSString *dir = [root stringByAppendingPathComponent:sub];
+                for (NSString *suf in suffixes) {
+                    NSString *p = [dir stringByAppendingPathComponent:[bundleID stringByAppendingString:suf]];
+                    if ([fm fileExistsAtPath:p]) { path = p; break; }
+                }
+                if (path) break;
             }
             if (path) break;
         }
@@ -688,7 +721,7 @@ static UIImage *LKTIconForBundle(NSString *bundleID) {
 
 // ---------- 主题 UI 图片按名称查找 ----------
 static UIImage *LKTImageNamedWithBundle(NSString *name, NSString *bundleID) {
-    if (!gThemeRoot || ![name isKindOfClass:[NSString class]] || name.length == 0) return nil;
+    if (gThemeRoots.count == 0 || ![name isKindOfClass:[NSString class]] || name.length == 0) return nil;
     if (gUIGlobalIndex.count == 0 && gUIBundleIndex.count == 0) return nil;
     NSString *bid = [bundleID isKindOfClass:[NSString class]] ? bundleID.lowercaseString : @"";
     NSCache *cache = gImageCache;
@@ -1201,9 +1234,69 @@ static id LKTIconViewOwner(id view) {
     return nil;
 }
 
+// 在布局完成后直接刷新内部 UIImageView，解决“缓存 hook 命中但屏幕仍显示原图”的问题。
+static char LKTLastRefreshImageKey;
+
+static void LKTRefreshIconImageView(id view) {
+    if (!gEnabled || gThemeRoots.count == 0 || !view) return;
+    @autoreleasepool {
+        id icon = LKTIconForView(view);
+        NSString *bid = icon ? LKTBundleIDForIcon(icon) : nil;
+        UIImage *themed = LKTIconForBundle(bid);
+        if (!themed) {
+            if (objc_getAssociatedObject(view, &LKTLastRefreshImageKey)) {
+                objc_setAssociatedObject(view, &LKTLastRefreshImageKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            return;
+        }
+        UIImage *last = objc_getAssociatedObject(view, &LKTLastRefreshImageKey);
+        if (last == themed) return;
+        objc_setAssociatedObject(view, &LKTLastRefreshImageKey, themed, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        LKTStat(@"SBIconImageView.layoutRefresh", YES);
+        __weak id weakView = view;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            @try {
+                id v = weakView;
+                if (![v isKindOfClass:[UIView class]]) return;
+                id imageView = nil;
+                for (NSString *key in @[@"_iconImageView", @"iconImageView", @"_imageView", @"imageView"]) {
+                    @try {
+                        id candidate = [v valueForKey:key];
+                        if (candidate && candidate != v && [candidate isKindOfClass:[UIImageView class]]) {
+                            imageView = candidate;
+                            break;
+                        }
+                    } @catch (NSException *e) { (void)e; }
+                }
+                if (imageView) {
+                    [(UIImageView *)imageView setImage:themed];
+                    [(UIView *)imageView setNeedsLayout];
+                    [(UIView *)imageView setNeedsDisplay];
+                }
+                [(UIView *)v setNeedsLayout];
+            } @catch (NSException *e) { (void)e; }
+        });
+    }
+}
+
+@interface SBIconImageView : UIView
+@end
+
+%hook SBIconImageView
+- (void)layoutSubviews {
+    %orig;
+    LKTRefreshIconImageView(self);
+}
+
+- (void)didMoveToWindow {
+    %orig;
+    LKTRefreshIconImageView(self);
+}
+%end
+
 %hook UIImageView
 - (void)setImage:(UIImage *)image {
-    if (gEnabled && gThemeRoot) {
+    if (gEnabled && gThemeRoots.count > 0) {
         id owner = LKTIconViewOwner(self);
         if (owner) {
             id icon = LKTIconForView(owner);

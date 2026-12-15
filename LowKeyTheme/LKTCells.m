@@ -125,9 +125,15 @@
     _subtitleLabel.text = subtitle;
     _previewView.image = preview;
     _previewView.hidden = (preview == nil);
-    // 不再用打勾标记当前主题，只通过字重区分；应用入口统一为右侧“启动主题”按钮
+    // 不打勾；已启动的资源包通过“停用”按钮和字重区分。
     _titleLabel.font = selected ? [UIFont systemFontOfSize:17.0 weight:UIFontWeightSemibold]
                                 : [UIFont systemFontOfSize:17.0];
+    [_startButton setTitle:selected ? @"停用" : @"启动主题" forState:UIControlStateNormal];
+    [_startButton setTitleColor:selected ? [UIColor systemRedColor] : [UIColor systemBlueColor]
+                     forState:UIControlStateNormal];
+    _startButton.backgroundColor = selected
+        ? [[UIColor systemRedColor] colorWithAlphaComponent:0.12]
+        : [[UIColor systemBlueColor] colorWithAlphaComponent:0.12];
     [self setNeedsLayout];
 }
 

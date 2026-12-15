@@ -42,7 +42,7 @@ static BOOL LKTLooksLikeThemeDir(NSString *path) {
     BOOL isDir = NO;
     if (![fm fileExistsAtPath:path isDirectory:&isDir] || !isDir) return NO;
     NSSet<NSString *> *subs = [NSSet setWithArray:@[@"iconbundles", @"icons", @"ui", @"uiimages",
-                                                    @"bundles", @"mask", @"masks", @"iconmask"]];
+                                                    @"bundles", @"mask", @"masks", @"iconmask", @"maskimages"]];
     for (NSString *f in [fm contentsOfDirectoryAtPath:path error:NULL]) {
         NSString *lf = f.lowercaseString;
         if ([lf isEqualToString:@"theme.plist"]) return YES;
@@ -148,6 +148,22 @@ static NSString *LKTReadPrefString(NSString *key) {
     return s;
 }
 
+static NSArray<NSString *> *LKTReadPrefStringArray(NSString *key) {
+    CFTypeRef v = CFPreferencesCopyAppValue((__bridge CFStringRef)key,
+                                            (__bridge CFStringRef)LKT_PREFS_ID);
+    if (!v) return @[];
+    NSArray<NSString *> *out = @[];
+    if (CFGetTypeID(v) == CFArrayGetTypeID()) {
+        NSMutableArray<NSString *> *items = [NSMutableArray array];
+        for (id item in (__bridge NSArray *)v) {
+            if ([item isKindOfClass:[NSString class]] && ((NSString *)item).length > 0) [items addObject:item];
+        }
+        out = [items copy];
+    }
+    CFRelease(v);
+    return out;
+}
+
 static void LKTWritePref(NSString *key, id value) {
     CFPreferencesSetAppValue((__bridge CFStringRef)key,
                              (__bridge CFPropertyListRef)value,
@@ -183,7 +199,11 @@ static NSString *LKTBuildDiagnosticsReport(void) {
     BOOL enabled = LKTReadPrefBool(@"Enabled");
     BOOL diag = LKTReadPrefBool(@"Diagnostics");
     NSString *theme = LKTReadPrefString(@"LKTTheme");
-    [r appendFormat:@"设置：Enabled=%d Diagnostics=%d 主题=%@\n", enabled ? 1 : 0, diag ? 1 : 0, theme ?: @"(无)"];
+    NSArray<NSString *> *active = LKTReadPrefStringArray(@"LKTThemes");
+    if (active.count == 0 && theme.length > 0) active = @[theme];
+    [r appendFormat:@"设置：Enabled=%d Diagnostics=%d 已启动=%lu 主题=%@\n",
+        enabled ? 1 : 0, diag ? 1 : 0, (unsigned long)active.count,
+        active.count ? [active componentsJoinedByString:@" | "] : @"(无)"];
 
     NSFileManager *fm = LKTFileManager();
     NSString *jbDir = @"/var/jb/Library/LowKeyTheme/Themes";
@@ -199,9 +219,16 @@ static NSString *LKTBuildDiagnosticsReport(void) {
     [r appendFormat:@"Preferences进程：SBHIconImageCache=%d iconImageForIcon=%d imageForIcon=%d withOptions=%d\n",
         sbhCls != NULL ? 1 : 0, hasIcon ? 1 : 0, hasImage ? 1 : 0, hasWithOpts ? 1 : 0];
 
-    NSString *root = theme ? LKTThemeDirectoryForName(theme) : nil;
+    NSMutableArray<NSString *> *activeRoots = [NSMutableArray array];
+    for (NSString *name in active) {
+        NSString *r = LKTThemeDirectoryForName(name);
+        if (r) [activeRoots addObject:r];
+    }
+    [r appendFormat:@"已启动主题根目录：%@\n", activeRoots.count ? [activeRoots componentsJoinedByString:@" | "] : @"(无)"];
+    NSString *primaryTheme = active.firstObject;
+    NSString *root = primaryTheme ? LKTThemeDirectoryForName(primaryTheme) : nil;
     if (root) {
-        NSDictionary *plist = LKTThemePlistForName(theme) ?: @{};
+        NSDictionary *plist = LKTThemePlistForName(primaryTheme) ?: @{};
         id display = plist[@"DisplayName"];
         id colors = plist[@"Colors"];
         NSUInteger colorCount = [colors isKindOfClass:[NSDictionary class]] ? [(NSDictionary *)colors count] : 0;
@@ -426,6 +453,7 @@ static UIImage *LKTPreviewImageForTheme(NSString *name) {
     BOOL         _enabled;
     BOOL         _diagnostics;
     NSString    *_themeName;
+    NSArray<NSString *> *_activeThemes;
     NSArray<NSString *> *_themes;
     NSMutableDictionary<NSString *, UIImage *> *_previewCache;
 }
@@ -458,11 +486,17 @@ static UIImage *LKTPreviewImageForTheme(NSString *name) {
 - (void)loadState {
     _enabled = LKTReadPrefBool(@"Enabled");
     _diagnostics = LKTReadPrefBool(@"Diagnostics");
-    _themeName = LKTReadPrefString(@"LKTTheme");
     _themes = LKTThemeNames();
-    if (_themeName && ![_themes containsObject:_themeName]) {
-        _themeName = nil;
+    NSMutableArray<NSString *> *active = [NSMutableArray array];
+    for (NSString *name in LKTReadPrefStringArray(@"LKTThemes")) {
+        if ([_themes containsObject:name] && ![active containsObject:name]) [active addObject:name];
     }
+    if (active.count == 0) {
+        NSString *legacy = LKTReadPrefString(@"LKTTheme");
+        if (legacy && [_themes containsObject:legacy]) [active addObject:legacy];
+    }
+    _activeThemes = active;
+    _themeName = active.firstObject;
 }
 
 - (NSInteger)themeCount {
@@ -485,7 +519,7 @@ static UIImage *LKTPreviewImageForTheme(NSString *name) {
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     switch (section) {
         case LKTSectionMaster: return @"主题开关";
-        case LKTSectionThemes: return @"主题列表（点右侧“启动主题”应用）";
+        case LKTSectionThemes: return @"主题与资源包（可同时启动多个）";
         case LKTSectionActions: return @"操作";
         default: return nil;
     }
@@ -494,12 +528,12 @@ static UIImage *LKTPreviewImageForTheme(NSString *name) {
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     switch (section) {
         case LKTSectionMaster:
-            return @"从 ZIP 导入主题会自动启动该主题；关闭开关则恢复系统原生外观。“运行诊断报告”默认关闭，开启后收集引擎状态，关闭时自动删除诊断数据。";
+            return @"支持同时启动多个主题/资源包：图标、UI、遮罩会合并生效；后启动的同名资源覆盖先启动的。关闭总开关恢复系统原生外观。“运行诊断报告”默认关闭，关闭时自动删除诊断数据。";
         case LKTSectionThemes:
             if (_themes.count == 0) return @"还没有导入主题。点下方“从 ZIP 导入主题”即可添加并立即启动。";
-            return @"所有已导入的主题都会显示在这里，点右侧“启动主题”立即应用，无需注销；桌面图标若因缓存未刷新，可点下方“重启桌面”。";
+            return @"点“启动主题”加入当前组合，再点“停用”移除。可分别启动图标主题、遮罩包、系统 UI 包，它们会同时生效；无需注销。";
         case LKTSectionActions:
-            return @"主题 ZIP 需包含 theme.plist（DisplayName、Colors），可选 Icons/、IconBundles/、UI/、UIImages/、Bundles/、Mask/ 和 preview.png。";
+            return @"主题 ZIP 可包含 theme.plist、Icons/、IconBundles/、UI/、UIImages/、Bundles/、Mask/、Masks/ 和 preview.png；纯遮罩或纯 UI 包也可以导入。";
         default: return nil;
     }
 }
@@ -515,7 +549,7 @@ static UIImage *LKTPreviewImageForTheme(NSString *name) {
         __weak typeof(self) weakSelf = self;
         if (indexPath.row == 0) {
             LKTSwitchCell *cell = (LKTSwitchCell *)[self reusableCellOfClass:[LKTSwitchCell class] identifier:@"master"];
-            [cell configureTitle:@"启用主题" subtitle:_themeName ? [NSString stringWithFormat:@"当前：%@", _themeName] : @"尚未选择主题"];
+            [cell configureTitle:@"启用主题" subtitle:_activeThemes.count ? [NSString stringWithFormat:@"已启动 %lu 个：%@", (unsigned long)_activeThemes.count, [_activeThemes componentsJoinedByString:@"、"]] : @"尚未启动主题或资源包"];
             [cell setOn:_enabled animated:NO];
             cell.onToggle = ^(BOOL on) { [weakSelf handleEnabledChanged:on]; };
             return cell;
@@ -556,12 +590,12 @@ static UIImage *LKTPreviewImageForTheme(NSString *name) {
             preview = LKTPreviewImageForTheme(name);
             if (preview) _previewCache[name] = preview;
         }
-        BOOL selected = (_themeName && [name isEqualToString:_themeName]);
+        BOOL selected = [_activeThemes containsObject:name];
         [cell configureTitle:display subtitle:subtitle preview:preview selected:selected];
         __weak typeof(self) weakSelf = self;
         cell.onStart = ^{
             if (!weakSelf) return;
-            [weakSelf applyTheme:name];
+            [weakSelf toggleTheme:name];
         };
         return cell;
     }
@@ -588,7 +622,7 @@ static UIImage *LKTPreviewImageForTheme(NSString *name) {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     if (indexPath.section == LKTSectionThemes) {
         if (_themes.count == 0) return;
-        [self applyTheme:_themes[(NSUInteger)indexPath.row]];
+        [self toggleTheme:_themes[(NSUInteger)indexPath.row]];
     } else if (indexPath.section == LKTSectionActions) {
         if (indexPath.row == 0) {
             [self presentImportPicker];
@@ -602,8 +636,10 @@ static UIImage *LKTPreviewImageForTheme(NSString *name) {
 
 - (void)handleEnabledChanged:(BOOL)on {
     _enabled = on;
-    if (on && !_themeName && _themes.count > 0) {
-        _themeName = _themes.firstObject;
+    if (on && _activeThemes.count == 0 && _themes.count > 0) {
+        _activeThemes = @[_themes.firstObject];
+        _themeName = _activeThemes.firstObject;
+        LKTWritePref(@"LKTThemes", _activeThemes);
         LKTWritePref(@"LKTTheme", _themeName);
     }
     LKTWritePref(@"Enabled", @(on));
@@ -647,12 +683,21 @@ static UIImage *LKTPreviewImageForTheme(NSString *name) {
     [self presentViewController:alert animated:YES completion:nil];
 }
 
-- (void)applyTheme:(NSString *)name {
-    if (!name) return;
-    _themeName = name;
-    _enabled = YES;
-    LKTWritePref(@"LKTTheme", name);
-    LKTWritePref(@"Enabled", @(YES));
+- (void)toggleTheme:(NSString *)name {
+    if (!name || ![_themes containsObject:name]) return;
+    NSMutableArray<NSString *> *active = [_activeThemes mutableCopy];
+    if ([active containsObject:name]) {
+        [active removeObject:name];
+    } else {
+        // 后启动的资源包优先级更高，因此追加到末尾。
+        [active addObject:name];
+    }
+    _activeThemes = active;
+    _themeName = active.firstObject;
+    _enabled = active.count > 0;
+    LKTWritePref(@"LKTThemes", _activeThemes);
+    LKTWritePref(@"LKTTheme", _themeName ?: @"");
+    LKTWritePref(@"Enabled", @(_enabled));
     LKTPublishState(_enabled, _themeName);
     [self loadState];
     [_table reloadData];
@@ -710,9 +755,14 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     if (scoped) [url stopAccessingSecurityScopedResource];
 
     if (ok) {
-        // 导入即生效：自动选中 + 自动开启总开关
-        _themeName = safe;
+        // 导入即生效：追加到当前组合并自动开启总开关，不关闭其他已启动资源包。
+        NSMutableArray<NSString *> *active = [_activeThemes mutableCopy] ?: [NSMutableArray array];
+        [active removeObject:safe];
+        [active addObject:safe];
+        _activeThemes = active;
+        _themeName = active.firstObject;
         _enabled = YES;
+        LKTWritePref(@"LKTThemes", _activeThemes);
         LKTWritePref(@"LKTTheme", safe);
         LKTWritePref(@"Enabled", @(YES));
         [_previewCache removeAllObjects];
