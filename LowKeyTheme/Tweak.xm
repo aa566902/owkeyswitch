@@ -24,7 +24,7 @@
 #define LKT_THEMES_DIR_LEGACY @"/var/mobile/Library/Application Support/LowKeyTheme/Themes"
 #define LKT_DIAG_DIR          @"/var/jb/Library/LowKeyTheme/diag"
 
-#define LKT_VERSION           "1.7.34"
+#define LKT_VERSION           "1.7.35"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -1347,14 +1347,20 @@ static void LKTWriteAppDiag(NSString *tag) {
         NSString *mirrorCfg = @"0";
         if (mirror.length && [[NSFileManager defaultManager] fileExistsAtPath:
             [mirror stringByAppendingPathComponent:@"config.plist"]]) mirrorCfg = @"1";
+        NSArray *req = gUIReqNames ? [gUIReqNames copy] : @[];
+        NSArray *miss = gUIMissNames ? [gUIMissNames copy] : @[];
+        if (req.count > 60) req = [req subarrayWithRange:NSMakeRange(req.count - 60, 60)];
+        if (miss.count > 60) miss = [miss subarrayWithRange:NSMakeRange(miss.count - 60, 60)];
         NSString *text = [NSString stringWithFormat:
-            @"ver=%s\ntag=%@\nproc=%@\nbid=%@\ncontainer=%@\nenabled=%d\nroots=%lu\nthemes=%@\nuiGlobal=%lu\nuiBundles=%lu\nmirrorCfg=%@\n",
+            @"ver=%s\ntag=%@\nproc=%@\nbid=%@\ncontainer=%@\nenabled=%d\nroots=%lu\nthemes=%@\nuiGlobal=%lu\nuiBundles=%lu\nmirrorCfg=%@\nuireq=%@\nuimiss=%@\n",
             LKT_VERSION, tag ?: @"", gProcName ?: @"", gMainBid ?: @"",
             LKTAppContainerRoot() ?: @"-", gEnabled ? 1 : 0,
             (unsigned long)gThemeRoots.count,
             [gThemeRoots componentsJoinedByString:@"|"] ?: @"",
             (unsigned long)gUIGlobalIndex.count,
-            (unsigned long)gUIBundleIndex.count, mirrorCfg];
+            (unsigned long)gUIBundleIndex.count, mirrorCfg,
+            [req componentsJoinedByString:@","] ?: @"",
+            [miss componentsJoinedByString:@","] ?: @""];
         NSFileManager *fm = [NSFileManager defaultManager];
         NSString *diagDir = LKT_DIAG_DIR;
         [fm createDirectoryAtPath:diagDir withIntermediateDirectories:YES attributes:nil error:NULL];
@@ -1637,7 +1643,19 @@ static NSDictionary<NSString *, NSString *> *LKTFindBundleUIMap(NSString *bid) {
 
 static BOOL LKTAllowsNonAppleBundle(NSString *bid) {
     if (![bid isKindOfClass:[NSString class]] || bid.length == 0) return YES;
-    if ([bid.lowercaseString hasPrefix:@"com.apple."]) return YES;
+    NSString *lb = bid.lowercaseString;
+    if ([lb hasPrefix:@"com.apple."]) return YES;
+    // 当前进程主 App / 键盘扩展自身 bundle：允许按资源名去主题全局 UIImages 匹配。
+    // （SquidExtender 等键盘工具栏插件用 imageNamed:inBundle: 从自身/宿主 bundle 取 SF Symbol）
+    NSString *mb = gMainBid.length ? gMainBid.lowercaseString : @"";
+    if (mb.length == 0) {
+        @try { mb = [NSBundle mainBundle].bundleIdentifier.lowercaseString ?: @""; } @catch (NSException *e) { (void)e; }
+    }
+    if (mb.length > 0 && [lb isEqualToString:mb]) return YES;
+    // 第三方 App/扩展进程：对齐参考插件（SnowBoard）行为——资源名全局匹配主题 UIImages，
+    // 让微信/电话/照片/文件以及第三方键盘扩展里的插件 UI 也能显示主题素材。
+    // 设置/桌面进程仍走白名单，保护设置里各插件 PreferenceBundle 的通用 icon.png 不被误替换。
+    if (!gCoreProc) return YES;
     return LKTFindBundleUIMap(bid) != nil;
 }
 

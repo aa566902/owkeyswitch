@@ -595,7 +595,7 @@ static UIImage *LKTPreviewImageForTheme(NSString *name) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    // v1.7.34：面板打开时立即同步一份 current.plist，保证升级后没改过设置
+    // v1.7.35：面板打开时立即同步一份 current.plist，保证升级后没改过设置
     // 沙盒 App（微信/电话等）也能马上读到当前主题配置。
     LKTWriteCurrentSummary();
     LKTPanelBypass(YES);
@@ -952,7 +952,7 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
 
 - (void)respring {
     NSMutableString *log = [NSMutableString string];
-    // v1.7.34：清掉崩溃/超时熔断标记，允许这次重启桌面正常加载主题 hook
+    // v1.7.35：清掉崩溃/超时熔断标记，允许这次重启桌面正常加载主题 hook
     [[NSFileManager defaultManager] removeItemAtPath:@"/var/jb/Library/LowKeyTheme/panic.flag" error:NULL];
     [[NSFileManager defaultManager] removeItemAtPath:@"/var/jb/Library/LowKeyTheme/boot.marker" error:NULL];
     // Spotlight 的图标由独立守护进程缓存；只重启 SpringBoard 会留下旧图标。
