@@ -17,7 +17,7 @@
 #define LKT_THEMES_DIR_LEGACY @"/var/mobile/Library/Application Support/LowKeyTheme/Themes"
 #define LKT_DIAG_DIR          @"/var/jb/Library/LowKeyTheme/diag"
 
-#define LKT_VERSION           "1.7.18"
+#define LKT_VERSION           "1.7.19"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -1716,23 +1716,12 @@ static UIImage *LKTThemedIconForBid(NSString *bid) {
     return %orig;
 }
 - (UIImage *)initWithContentsOfFile:(NSString *)path {
-    // 参考 SnowBoard：先走原实现拿到 +1 的原图，再决定是否用主题图替换；
-    // 返回给系统的新图必须是 +1 的所有权对象，且由 gImageKeep 强持有，避免调用方未 retain 时被提前释放。
-    UIImage *orig = %orig;
-    if (!tLKTLoading) {
-        UIImage *t = LKTSystemImageForPath(path);
-        LKTStat(@"ui.initWithContentsOfFile:", t != nil);
-        if (t) {
-            UIImage *owned = t.CGImage
-                ? [[UIImage alloc] initWithCGImage:t.CGImage scale:t.scale orientation:t.imageOrientation]
-                : nil;
-            if (owned) {
-                LKTKeepImage([NSString stringWithFormat:@"init|%@", path ?: @""], owned);
-                return owned;
-            }
-        }
-    }
-    return orig;
+    // 重要：init 家族方法在 ARC + Logos hook 下所有权语义不可靠（先 %orig 再替换会让系统原图被多释放一次，
+    // 导致 UIImageView dealloc -> _clearPretiledImageCacheForImage 中 retain 已释放对象而闪退）。
+    // 这里只做诊断统计并原样透传，不再替换；系统 UI 图片由 +imageWithContentsOfFile: / +imageAtPath: /
+    // +imageNamed: / NSBundle 资源路径 等安全入口覆盖。
+    LKTStat(@"ui.initWithContentsOfFile:", NO);
+    return %orig;
 }
 %end
 
