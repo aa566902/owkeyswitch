@@ -22,7 +22,7 @@
 #define LKT_THEMES_DIR_LEGACY @"/var/mobile/Library/Application Support/LowKeyTheme/Themes"
 #define LKT_DIAG_DIR          @"/var/jb/Library/LowKeyTheme/diag"
 
-#define LKT_VERSION           "1.7.31"
+#define LKT_VERSION           "1.7.32"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -108,6 +108,12 @@ static NSString     *gDiagCuiInfo = nil;
 static dispatch_source_t gDiagTimer = NULL;
 static BOOL          gCoreProc = NO;      // SpringBoard / Preferences / Spotlight（写诊断）
 static __thread BOOL tLKTLoading = NO;    // 防止加载主题图片时递归进入图片 hook
+// v1.7.32：图片/资源 hook 防重入标记。1.7.30 起 hook 里会先算主题图再调 %orig，
+// 而 UIKit 各图片接口之间会互相调用；若两层 hook 同时命中主题图就会反复进入造成栈溢出
+// （表现为点刷新桌面后 SpringBoard 启动即崩、黑屏、重启越狱直接进安全模式）。
+// 进入 hook 时置位，期间嵌套触发的 hook 直接走 %orig，不再做主题替换/缩放。
+static __thread BOOL tLKTInHook = NO;
+static NSMutableDictionary *gFitCache = nil;
 static volatile BOOL gPanelBypass = NO;    // 设置面板显示期间暂停图片/资源/图标替换，面板自身资源完全走系统原逻辑
 static char gProcCName[64] = "unknown";
 
@@ -119,8 +125,29 @@ void LKTSetPanelBypass(int on) {
     gPanelBypass = (on != 0);
 }
 
+// 自动复位 tLKTInHook 的 RAII 守卫（任意 return 都会恢复）
+struct LKTReentryGuard {
+    BOOL active;
+    LKTReentryGuard() : active(tLKTInHook ? NO : YES) {
+        if (active) tLKTInHook = YES;
+    }
+    ~LKTReentryGuard() {
+        if (active) tLKTInHook = NO;
+    }
+};
+
 // 崩溃落盘：信号崩溃写入 diag/crash_signals.txt，未捕获 NSException 写入 diag/crash_exception.txt
 static void LKTCrashSignalHandler(int sig) {
+    // v1.7.32：记录崩溃标记，下一次 SpringBoard 启动先跳过全部 hook 保证能进桌面，
+    // 避免持续崩溃导致黑屏/安全模式。
+    int pfd = open("/var/jb/Library/LowKeyTheme/panic.flag",
+                   O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (pfd >= 0) {
+        char pb[96];
+        int pn = snprintf(pb, sizeof(pb), "signal=%d proc=%s pid=%d\n", sig, gProcCName, (int)getpid());
+        if (pn > 0) (void)write(pfd, pb, (size_t)pn);
+        close(pfd);
+    }
     int fd = open("/var/jb/Library/LowKeyTheme/diag/crash_signals.txt",
                   O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (fd >= 0) {
@@ -139,6 +166,14 @@ static void LKTCrashSignalHandler(int sig) {
 
 static void LKTCrashExceptionHandler(NSException *e) {
     @autoreleasepool {
+        int pfd = open("/var/jb/Library/LowKeyTheme/panic.flag",
+                       O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (pfd >= 0) {
+            char pb[96];
+            int pn = snprintf(pb, sizeof(pb), "exception proc=%s pid=%d\n", gProcCName, (int)getpid());
+            if (pn > 0) (void)write(pfd, pb, (size_t)pn);
+            close(pfd);
+        }
         NSMutableString *s = [NSMutableString string];
         [s appendFormat:@"\n=== exception proc=%s pid=%d ===\nname=%@\nreason=%@\n",
          gProcCName, (int)getpid(), e.name, e.reason];
@@ -1522,9 +1557,9 @@ static UIImage *LKTIconForBundle(NSString *bundleID) {
             if (path) break;
         }
     }
-    if (!path) {
+    if (!path && gCoreProc) {
         // 部分中文主题用 App 的显示名（如「中国电信.png」「微信.png」）而不是 bundleID 命名图标。
-        // 用 LSApplicationProxy 取本地化名称再查一次索引。
+        // 用 LSApplicationProxy 取本地化名称再查一次索引（仅系统核心进程做，避免第三方 App 里探测慢/异常）。
         @try {
             Class LSCls = NSClassFromString(@"LSApplicationProxy");
             if (LSCls) {
@@ -1608,13 +1643,31 @@ static UIImage *LKTScaledImageToSize(UIImage *img, CGSize size) {
 // 把主题图缩放到系统原图尺寸（SnowBoard imageWithImage:scaledToSize: 同款逻辑）。
 // 主题素材常是 500x500 的大图（如 UIActivityAirDrop、lock.rotation 的 SF Symbol 替换图），
 // 直接返回会被系统按像素尺寸画出来，表现为「图标特别大」。这里按原图 point 尺寸等比缩放并居中。
+// v1.7.32：结果按「源图指针 + 目标尺寸 + scale」缓存，避免 SpringBoard 启动时同一张图
+// 被反复同步重绘导致启动超时（watchdog 杀进程 -> 黑屏循环）。
+static CGFloat LKTCachedScreenScale(void) {
+    static CGFloat s = 0;
+    if (s <= 0.5) {
+        if ([NSThread isMainThread]) {
+            s = [UIScreen mainScreen].scale;
+        }
+        if (s <= 0.5) s = 3.0; // A16 等 @3x 机型兜底，避免非主线程访问 UIScreen
+    }
+    return s;
+}
+
 static UIImage *LKTScaleToFitSize(UIImage *img, CGSize size) {
     if (!img || size.width < 0.5 || size.height < 0.5) return img;
     if (img.size.width < 0.5 || img.size.height < 0.5) return img;
     if (fabs(img.size.width - size.width) < 0.75 && fabs(img.size.height - size.height) < 0.75) return img;
     @try {
-        CGFloat scale = [UIScreen mainScreen].scale;
-        if (scale < 1.0) scale = 1.0;
+        CGFloat scale = LKTCachedScreenScale();
+        NSString *ck = [NSString stringWithFormat:@"fit|%p|%.1fx%.1f@%.0f", img, size.width, size.height, scale];
+        UIImage *cached = nil;
+        @synchronized([NSValue class]) {
+            cached = gFitCache[ck];
+        }
+        if (cached) return cached;
         CGFloat sw = size.width / img.size.width;
         CGFloat sh = size.height / img.size.height;
         CGFloat k = MIN(sw, sh);
@@ -1624,6 +1677,14 @@ static UIImage *LKTScaleToFitSize(UIImage *img, CGSize size) {
         UIImage *out = UIGraphicsGetImageFromCurrentImageContext();
         UIGraphicsEndImageContext();
         if (out) {
+            @synchronized([NSValue class]) {
+                if (!gFitCache) gFitCache = [NSMutableDictionary dictionary];
+                if (gFitCache.count > 4000) {
+                    // 极端情况防内存膨胀，直接清空重建（图像对象仍会被 gImageKeep 持有）
+                    [gFitCache removeAllObjects];
+                }
+                gFitCache[ck] = out;
+            }
             LKTKeepImage([NSString stringWithFormat:@"uifit|%p|%.1fx%.1f", img, size.width, size.height], out);
             return out;
         }
@@ -2329,6 +2390,8 @@ static UIImage *LKTThemedIconForBid(NSString *bid) {
 // 不遍历类、不强改 IMP，arm64e PAC 安全（不会重现旧版递归崩溃）。
 %hook SBHIconImageCache
 - (UIImage *)unmaskedImageForIcon:(id)icon {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
     NSString *bid = LKTBundleIDForIcon(icon);
     UIImage *t = LKTThemedIconForBid(bid);
     LKTStat(@"SBHIconImageCache.unmaskedImageForIcon:", t != nil);
@@ -2336,6 +2399,8 @@ static UIImage *LKTThemedIconForBid(NSString *bid) {
     return %orig;
 }
 - (UIImage *)cachedUnmaskedImageForIcon:(id)icon {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
     NSString *bid = LKTBundleIDForIcon(icon);
     UIImage *t = LKTThemedIconForBid(bid);
     LKTStat(@"SBHIconImageCache.cachedUnmaskedImageForIcon:", t != nil);
@@ -2343,6 +2408,8 @@ static UIImage *LKTThemedIconForBid(NSString *bid) {
     return %orig;
 }
 - (UIImage *)imageForIcon:(id)icon {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
     NSString *bid = LKTBundleIDForIcon(icon);
     UIImage *t = LKTThemedIconForBid(bid);
     LKTStat(@"SBHIconImageCache.imageForIcon:", t != nil);
@@ -2350,6 +2417,8 @@ static UIImage *LKTThemedIconForBid(NSString *bid) {
     return %orig;
 }
 - (UIImage *)cachedImageForIcon:(id)icon {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
     NSString *bid = LKTBundleIDForIcon(icon);
     UIImage *t = LKTThemedIconForBid(bid);
     LKTStat(@"SBHIconImageCache.cachedImageForIcon:", t != nil);
@@ -2357,6 +2426,8 @@ static UIImage *LKTThemedIconForBid(NSString *bid) {
     return %orig;
 }
 - (UIImage *)realImageForIcon:(id)icon {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
     NSString *bid = LKTBundleIDForIcon(icon);
     UIImage *t = LKTThemedIconForBid(bid);
     LKTStat(@"SBHIconImageCache.realImageForIcon:", t != nil);
@@ -2367,6 +2438,8 @@ static UIImage *LKTThemedIconForBid(NSString *bid) {
 
 %hook SBFolderIconImageCache
 - (UIImage *)gridCellImageForIcon:(id)icon {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
     NSString *bid = LKTBundleIDForIcon(icon);
     UIImage *t = LKTThemedIconForBid(bid);
     LKTStat(@"SBFolderIconImageCache.gridCellImageForIcon:", t != nil);
@@ -2378,18 +2451,24 @@ static UIImage *LKTThemedIconForBid(NSString *bid) {
 // ================= 图标：UIKit 图片层（SnowBoard Snowboard.dylib 同款） =================
 %hook UIImage
 + (UIImage *)_applicationIconImageForBundleIdentifier:(NSString *)bid format:(int)format scale:(CGFloat)scale {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
     UIImage *t = LKTThemedIconForBid(bid);
     LKTStat(@"ui.appIconForBundle:", t != nil);
     if (t) return t;
     return %orig;
 }
 + (UIImage *)_applicationIconImageForBundleIdentifier:(NSString *)bid format:(int)format {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
     UIImage *t = LKTThemedIconForBid(bid);
     LKTStat(@"ui.appIconForBundle:", t != nil);
     if (t) return t;
     return %orig;
 }
 + (UIImage *)imageNamed:(NSString *)name {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
     UIImage *t = LKTImageNamed(name);
     LKTStat(@"ui.imageNamed:", t != nil);
     LKTNoteUIReq(@"named", name, t != nil);
@@ -2401,6 +2480,8 @@ static UIImage *LKTThemedIconForBid(NSString *bid) {
     return %orig;
 }
 + (UIImage *)imageNamed:(NSString *)name inBundle:(NSBundle *)bundle {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
     NSString *bid = nil;
     @try { bid = bundle.bundleIdentifier; } @catch (NSException *e) { (void)e; }
     UIImage *t = LKTImageNamedWithBundle(name, bid);
@@ -2414,6 +2495,8 @@ static UIImage *LKTThemedIconForBid(NSString *bid) {
     return %orig;
 }
 + (UIImage *)imageNamed:(NSString *)name inBundle:(NSBundle *)bundle compatibleWithTraitCollection:(id)trait {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
     NSString *bid = nil;
     @try { bid = bundle.bundleIdentifier; } @catch (NSException *e) { (void)e; }
     UIImage *t = LKTImageNamedWithBundle(name, bid);
@@ -2427,6 +2510,8 @@ static UIImage *LKTThemedIconForBid(NSString *bid) {
     return %orig;
 }
 + (UIImage *)imageNamed:(NSString *)name inBundle:(NSBundle *)bundle withConfiguration:(id)configuration {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
     NSString *bid = nil;
     @try { bid = bundle.bundleIdentifier; } @catch (NSException *e) { (void)e; }
     UIImage *t = LKTImageNamedWithBundle(name, bid);
@@ -2440,6 +2525,8 @@ static UIImage *LKTThemedIconForBid(NSString *bid) {
     return %orig;
 }
 + (UIImage *)imageNamed:(NSString *)name inBundle:(NSBundle *)bundle variableValue:(double)value withConfiguration:(id)configuration {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
     NSString *bid = nil;
     @try { bid = bundle.bundleIdentifier; } @catch (NSException *e) { (void)e; }
     UIImage *t = LKTImageNamedWithBundle(name, bid);
@@ -2453,6 +2540,8 @@ static UIImage *LKTThemedIconForBid(NSString *bid) {
     return %orig;
 }
 + (UIImage *)imageNamed:(NSString *)name inBundleIdentifier:(NSString *)inBid {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
     UIImage *t = LKTImageNamedWithBundle(name, inBid);
     LKTStat(@"ui.imageNamedInBundleId:", t != nil);
     LKTNoteUIReq(@"bundleId", name, t != nil);
@@ -2464,6 +2553,8 @@ static UIImage *LKTThemedIconForBid(NSString *bid) {
     return %orig;
 }
 + (UIImage *)_imageNamed:(NSString *)name withTrait:(id)trait {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
     UIImage *t = LKTImageNamed(name);
     LKTStat(@"ui._imageNamedWithTrait:", t != nil);
     LKTNoteUIReq(@"privateNamed", name, t != nil);
@@ -2474,6 +2565,8 @@ static UIImage *LKTThemedIconForBid(NSString *bid) {
     return %orig;
 }
 + (UIImage *)systemImageNamed:(NSString *)name {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
     UIImage *t = LKTImageNamed(name);
     LKTStat(@"ui.systemImageNamed:", t != nil);
     LKTNoteUIReq(@"sym", name, t != nil);
@@ -2484,6 +2577,8 @@ static UIImage *LKTThemedIconForBid(NSString *bid) {
     return %orig;
 }
 + (UIImage *)systemImageNamed:(NSString *)name withConfiguration:(id)configuration {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
     UIImage *t = LKTImageNamed(name);
     LKTStat(@"ui.systemImageNamedCfg:", t != nil);
     LKTNoteUIReq(@"symCfg", name, t != nil);
@@ -2494,6 +2589,8 @@ static UIImage *LKTThemedIconForBid(NSString *bid) {
     return %orig;
 }
 + (UIImage *)systemImageNamed:(NSString *)name compatibleWithTraitCollection:(id)trait {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
     UIImage *t = LKTImageNamed(name);
     LKTStat(@"ui.systemImageNamedTrait:", t != nil);
     LKTNoteUIReq(@"symTrait", name, t != nil);
@@ -2504,6 +2601,8 @@ static UIImage *LKTThemedIconForBid(NSString *bid) {
     return %orig;
 }
 + (UIImage *)systemImageNamed:(NSString *)name variableValue:(double)value withConfiguration:(id)configuration {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
     UIImage *t = LKTImageNamed(name);
     LKTStat(@"ui.systemImageNamedVar:", t != nil);
     LKTNoteUIReq(@"symVar", name, t != nil);
@@ -2514,6 +2613,8 @@ static UIImage *LKTThemedIconForBid(NSString *bid) {
     return %orig;
 }
 + (UIImage *)imageWithContentsOfFile:(NSString *)path {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
     if (!tLKTLoading) {
         UIImage *t = LKTSystemImageForPath(path);
         LKTStat(@"ui.imageWithContentsOfFile:", t != nil);
@@ -2524,6 +2625,8 @@ static UIImage *LKTThemedIconForBid(NSString *bid) {
     return %orig;
 }
 + (UIImage *)imageAtPath:(NSString *)path {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
     if (!tLKTLoading) {
         UIImage *t = LKTSystemImageForPath(path);
         LKTStat(@"ui.imageAtPath:", t != nil);
@@ -2534,6 +2637,8 @@ static UIImage *LKTThemedIconForBid(NSString *bid) {
     return %orig;
 }
 - (UIImage *)initWithContentsOfFile:(NSString *)path {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
     // init 家族方法必须返回 +1 的所有权对象：
     //  - 不能调用 %orig 后再替换（ARC + Logos hook 下会把系统原图多释放一次 -> UIImageView dealloc 闪退）；
     //  - 不能返回缓存里的 +0 对象（调用方按 init 约定释放会 over-release）。
@@ -2597,6 +2702,8 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
 
 %hook NSBundle
 - (NSString *)pathForResource:(NSString *)name ofType:(NSString *)ext {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
     if (gEnabled) {
         NSString *bid = nil;
         @try { bid = self.bundleIdentifier; } @catch (NSException *e) { (void)e; }
@@ -2613,6 +2720,8 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
     return %orig;
 }
 - (NSString *)pathForResource:(NSString *)name ofType:(NSString *)ext inDirectory:(NSString *)subpath {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
     if (gEnabled && LKTShouldLookupThemedResource(name, ext)) {
         NSString *bid = nil;
         @try { bid = self.bundleIdentifier; } @catch (NSException *e) { (void)e; }
@@ -2624,6 +2733,8 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
     return %orig;
 }
 - (NSURL *)URLForResource:(NSString *)name withExtension:(NSString *)ext {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
     if (gEnabled) {
         NSString *bid = nil;
         @try { bid = self.bundleIdentifier; } @catch (NSException *e) { (void)e; }
@@ -2643,6 +2754,8 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
 
 %hook _UIAssetManager
 - (UIImage *)imageNamed:(NSString *)name configuration:(id)configuration cachingOptions:(unsigned long long)options attachCatalogImage:(BOOL)attach {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
     UIImage *t = LKTImageNamed(name);
     LKTStat(@"ui.assetManager:", t != nil);
     LKTNoteUIReq(@"asset", name.length ? name : @"(nil)", t != nil);
@@ -2654,6 +2767,8 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
     return %orig;
 }
 - (UIImage *)imageNamed:(NSString *)name configuration:(id)configuration {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
     UIImage *t = LKTImageNamed(name);
     LKTStat(@"ui.assetManagerCfg:", t != nil);
     LKTNoteUIReq(@"assetCfg", name, t != nil);
@@ -2664,6 +2779,8 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
     return %orig;
 }
 - (UIImage *)imageNamed:(NSString *)name {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
     UIImage *t = LKTImageNamed(name);
     LKTStat(@"ui.assetManagerSimple:", t != nil);
     LKTNoteUIReq(@"assetSimple", name, t != nil);
@@ -2693,6 +2810,8 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
 %group CoreUIHooks
 %hook CUIThemeRendition
 - (CGImageRef)uncroppedImage {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
     if (gEnabled && !tLKTLoading) {
         NSString *nm = LKTRenditionName(self);
         if (nm.length > 0) {
@@ -2736,6 +2855,8 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
 %end
 %hook CUINamedImage
 - (UIImage *)UIImageWithAsset:(id)asset configuration:(id)configuration flippedHorizontally:(BOOL)flipped optionalVectorImage:(id)optionalVector {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
     if (gEnabled) {
         NSString *nm = LKTNameOfNamedImage(self);
         UIImage *t = LKTImageNamed(nm);
@@ -2750,6 +2871,8 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
     return %orig;
 }
 - (UIImage *)image {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
     if (gEnabled) {
         NSString *nm = LKTNameOfNamedImage(self);
         UIImage *t = LKTImageNamed(nm);
@@ -2764,6 +2887,8 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
     return %orig;
 }
 - (UIImage *)croppedImage {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
     if (gEnabled) {
         NSString *nm = LKTNameOfNamedImage(self);
         UIImage *t = LKTImageNamed(nm);
@@ -2783,6 +2908,8 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
 // %orig 由 Substrate 沿继承链分派，不会自我递归。
 %hook SBLeafIcon
 - (UIImage *)generateIconImage:(int)format {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
     NSString *bid = LKTBundleIDForIcon(self);
     UIImage *t = LKTThemedIconForBid(bid);
     LKTStat(@"SBLeafIcon.generateIconImage:", t != nil);
@@ -2793,6 +2920,8 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
 
 %hook SBApplicationIcon
 - (UIImage *)generateIconImage:(int)format {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
     NSString *bid = LKTBundleIDForIcon(self);
     UIImage *t = LKTThemedIconForBid(bid);
     LKTStat(@"SBApplicationIcon.generateIconImage:", t != nil);
@@ -3043,6 +3172,8 @@ static UIImage *LKTThemedActivityImage(id activity) {
 %group ExtraUIKitHooks
 %hook UISwitchModernVisualElement
 - (UIImage *)_effectiveThumbImage {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         UIImage *t = LKTImageNamed(@"UISwitchKnob");
         LKTStat(@"ui.switchKnob:", t != nil);
@@ -3053,6 +3184,8 @@ static UIImage *LKTThemedActivityImage(id activity) {
 %end
 %hook UISlider
 + (UIImage *)_modernThumbImageWithTraitCollection:(id)trait tintColor:(id)color {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         UIImage *t = LKTImageNamed(@"UISliderKnob");
         LKTStat(@"ui.sliderKnob:", t != nil);
@@ -3063,6 +3196,8 @@ static UIImage *LKTThemedActivityImage(id activity) {
 %end
 %hook UIActivity
 - (UIImage *)_activityImage {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         UIImage *t = LKTThemedActivityImage(self);
         LKTStat(@"ui.activityIcon:", t != nil);
@@ -3071,6 +3206,8 @@ static UIImage *LKTThemedActivityImage(id activity) {
     return %orig;
 }
 - (UIImage *)_activitySettingsImage {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         UIImage *t = LKTThemedActivityImage(self);
         LKTStat(@"ui.activitySettingsIcon:", t != nil);
@@ -3084,6 +3221,8 @@ static UIImage *LKTThemedActivityImage(id activity) {
 %group ShareUIHooks
 %hook SUIHostActivityProxy
 - (UIImage *)_activityImage {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         UIImage *t = LKTThemedActivityImage(self);
         LKTStat(@"ui.shareActivityIcon:", t != nil);
@@ -3092,6 +3231,8 @@ static UIImage *LKTThemedActivityImage(id activity) {
     return %orig;
 }
 - (UIImage *)_activitySettingsImage {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         UIImage *t = LKTThemedActivityImage(self);
         LKTStat(@"ui.shareActivitySettingsIcon:", t != nil);
@@ -3154,6 +3295,26 @@ static void LKTInstallSettingsHooks(void) {
         BOOL isCore = [gProcName isEqualToString:@"SpringBoard"] ||
                       [gProcName isEqualToString:@"Preferences"] ||
                       [gProcName isEqualToString:@"Spotlight"];
+        // v1.7.32 崩溃熔断：上次本进程崩溃过就跳过全部 hook 安全启动，
+        // 8 秒稳定后自动移除标记，用户再点一次“重启桌面”即可重试，不会再黑屏/安全模式。
+        if (isCore) {
+            NSString *panicPath = @"/var/jb/Library/LowKeyTheme/panic.flag";
+            if ([[NSFileManager defaultManager] fileExistsAtPath:panicPath]) {
+                gEnabled = NO;
+                NSString *diagDir = LKT_DIAG_DIR;
+                [[NSFileManager defaultManager] createDirectoryAtPath:diagDir
+                    withIntermediateDirectories:YES attributes:nil error:NULL];
+                NSString *msg = [NSString stringWithFormat:@"proc=%@\npid=%d\nskip=safe_boot\nver=%s\n",
+                                 gProcName, (int)getpid(), LKT_VERSION];
+                [msg writeToFile:[diagDir stringByAppendingPathComponent:@"safe_boot.txt"]
+                      atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8.0 * NSEC_PER_SEC)),
+                               dispatch_get_main_queue(), ^{
+                    [[NSFileManager defaultManager] removeItemAtPath:panicPath error:NULL];
+                });
+                return;
+            }
+        }
         NSString *mainBid = nil;
         @try { mainBid = [NSBundle mainBundle].bundleIdentifier; } @catch (NSException *e) { (void)e; }
         // 所有 UIKit 进程都启用（包括 Sileo/Filza 等第三方 App：只有主题 Folders/Bundles
@@ -3216,7 +3377,7 @@ static void LKTInstallSettingsHooks(void) {
         if (gDiagEnabled && !gDiagTimer) {
             // 诊断开启时每 2 秒在主队列刷新一次诊断文件，避免统计长期停留在启动早期
             dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
-                                                             dispatch_get_main_queue());
+                                                             dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_BACKGROUND, 0));
             if (timer) {
                 dispatch_source_set_timer(timer,
                     dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
@@ -3232,8 +3393,11 @@ static void LKTInstallSettingsHooks(void) {
         // 已用 #if 0 关闭全部图标/遮罩/UI 图片 hook（详见文件上方说明），
         // 只保留 %hook UIColor 系统配色。彻底避免打开文件夹/设置时图标 hook 崩溃。
         if (gDiagEnabled) {
-            LKTPrepareDiagDumps();
-            LKTWriteDiag();
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                LKTPrepareDiagDumps();
+                LKTWriteDiag();
+            });
         }
         CFNotificationCenterRef nc = CFNotificationCenterGetDarwinNotifyCenter();
         CFNotificationCenterAddObserver(nc, NULL, LKTReloadNotification,

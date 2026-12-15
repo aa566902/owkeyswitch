@@ -916,6 +916,8 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
 
 - (void)respring {
     NSMutableString *log = [NSMutableString string];
+    // v1.7.32：清掉崩溃熔断标记，允许这次重启桌面正常加载主题 hook
+    [[NSFileManager defaultManager] removeItemAtPath:@"/var/jb/Library/LowKeyTheme/panic.flag" error:NULL];
     // Spotlight 的图标由独立守护进程缓存；只重启 SpringBoard 会留下旧图标。
     // 先重启 splashboardd，launchd 会自动拉起新进程并读取多主题配置。
     NSString *searchKill = @"/var/jb/usr/bin/killall";
