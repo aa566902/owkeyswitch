@@ -54,6 +54,7 @@ static void LKTWriteDiag(void);
 static id LKTIconForView(id view);
 static BOOL LKTThemeHasIconForBundle(NSString *bundleID);
 static NSString *LKTClockDiag(void);
+static NSUInteger LKTUICount(void);
 
 // ---------- 颜色解析（带缓存） ----------
 static UIColor *LKTHexColor(NSString *hex) {
