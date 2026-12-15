@@ -199,6 +199,11 @@ static NSString *LKTBuildDiagnosticsReport(void) {
     NSDateFormatter *df = [[NSDateFormatter alloc] init];
     df.dateFormat = @"yyyy-MM-dd HH:mm:ss";
     [r appendFormat:@"LowKeyTheme 诊断报告 %@\n", [df stringFromDate:[NSDate date]]];
+    Class rcCls = NSClassFromString(@"LKTRootController");
+    NSBundle *pkgBundle = rcCls ? [NSBundle bundleForClass:rcCls] : nil;
+    NSString *pkgVersion = pkgBundle
+        ? [pkgBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] : nil;
+    [r appendFormat:@"版本=%@\n", pkgVersion ?: @"(未知)"];
     BOOL enabled = LKTReadPrefBool(@"Enabled");
     BOOL diag = LKTReadPrefBool(@"Diagnostics");
     NSString *theme = LKTReadPrefString(@"LKTTheme");
