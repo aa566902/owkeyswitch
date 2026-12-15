@@ -17,7 +17,7 @@
 #define LKT_THEMES_DIR_LEGACY @"/var/mobile/Library/Application Support/LowKeyTheme/Themes"
 #define LKT_DIAG_DIR          @"/var/jb/Library/LowKeyTheme/diag"
 
-#define LKT_VERSION           "1.7.15"
+#define LKT_VERSION           "1.7.16"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -57,6 +57,7 @@ static NSString     *gDiagMaskFiles = nil;
 static NSMutableDictionary<NSString *, NSMutableArray<NSNumber *> *> *gStats = nil;
 static NSMutableArray<NSString *> *gUIMissNames = nil;
 static NSMutableArray<NSString *> *gUIReqNames = nil;  // 记录系统实际请求过的图片名（含命中/未命中）
+static NSMutableArray<NSString *> *gIconReqNames = nil; // 记录请求过的图标 bundleID（含命中/未命中）
 static NSString     *gDiagCuiInfo = nil;
 static dispatch_source_t gDiagTimer = NULL;
 static BOOL          gCoreProc = NO;      // SpringBoard / Preferences / Spotlight（写诊断）
@@ -85,6 +86,22 @@ static void LKTNoteUIMiss(NSString *name, NSString *bid) {
         if (gUIMissNames.count >= 80) return;
         NSString *s = (bid.length > 0) ? [NSString stringWithFormat:@"%@|%@", name, bid] : name;
         if (![gUIMissNames containsObject:s]) [gUIMissNames addObject:s];
+    }
+}
+
+// 记录请求过的图标 bundleID（诊断用）
+static void LKTNoteIconReq(NSString *bid, BOOL hit) {
+    if (!gDiagEnabled) return;
+    if (![bid isKindOfClass:[NSString class]] || bid.length == 0) bid = @"(nil)";
+    if (bid.length > 60) bid = [bid substringToIndex:60];
+    @synchronized(gStats) {
+        if (!gIconReqNames) gIconReqNames = [NSMutableArray array];
+        if (gIconReqNames.count >= 120) return;
+        NSString *suffix = [NSString stringWithFormat:@"=%@", bid];
+        for (NSString *e in gIconReqNames) {
+            if ([e hasSuffix:suffix]) return;
+        }
+        [gIconReqNames addObject:[NSString stringWithFormat:@"%@%@", hit ? @"H" : @"M", suffix]];
     }
 }
 
@@ -403,6 +420,12 @@ static void LKTWriteDiag(void) {
         if (reqSnapshot.count > 0) {
             [text appendFormat:@"uireq(%lu)=%@\n", (unsigned long)reqSnapshot.count,
              [reqSnapshot componentsJoinedByString:@", "]];
+        }
+        NSArray<NSString *> *iconReqSnapshot = nil;
+        @synchronized(gStats) { iconReqSnapshot = [gIconReqNames copy]; }
+        if (iconReqSnapshot.count > 0) {
+            [text appendFormat:@"iconreq(%lu)=%@\n", (unsigned long)iconReqSnapshot.count,
+             [iconReqSnapshot componentsJoinedByString:@", "]];
         }
         // 主题 UI 资源名样本（方便和 uireq 对照，确认命名差异）
         if (gUIGlobalIndex.count > 0) {
@@ -814,6 +837,7 @@ static void LKTLoadConfig(void) {
         [gStats removeAllObjects];
         [gUIMissNames removeAllObjects];
         [gUIReqNames removeAllObjects];
+        [gIconReqNames removeAllObjects];
     }
     [gColorCache removeAllObjects];
     [gImageCache removeAllObjects];
@@ -896,6 +920,19 @@ static NSString *LKTUILookupKey(NSString *key, NSString *bid, NSString *mainBid)
     return nil;
 }
 
+// 通用占位名（每个插件 Prefs bundle 的图标都叫 icon.png；主题里的通用 icon.png 也常被存成 icon），
+// 这类名字绝不能走全局/任意 bundle 兜底，否则设置里所有行都会被同一张图顶掉。
+static BOOL LKTIsGenericImageKey(NSString *key) {
+    if (![key isKindOfClass:[NSString class]] || key.length == 0) return NO;
+    static NSSet<NSString *> *generic = nil;
+    if (!generic) {
+        generic = [NSSet setWithArray:@[@"icon", @"appicon", @"icon-large", @"icon-small",
+                                        @"icon60", @"icon76", @"settings", @"placeholder",
+                                        @"default", @"appicon60x60", @"iconimage"]];
+    }
+    return [generic containsObject:key.lowercaseString];
+}
+
 static NSString *LKTUIPathForNameInBundleOpt(NSString *name, NSString *bundleID, BOOL allowMask) {
     if (gThemeRoots.count == 0 || ![name isKindOfClass:[NSString class]] || name.length == 0) return nil;
     // 图标遮罩资源（AppIconMask / IconMask）：直接重定向到主题遮罩，
@@ -908,6 +945,17 @@ static NSString *LKTUIPathForNameInBundleOpt(NSString *name, NSString *bundleID,
 
     NSString *bid = [bundleID isKindOfClass:[NSString class]] ? bundleID.lowercaseString : @"";
     NSString *mainBid = [NSBundle mainBundle].bundleIdentifier.lowercaseString ?: @"";
+
+    // 通用占位名（icon / appicon 等）：只允许「明确请求的系统 bundle + 该 bundle 目录里确有同名图」，
+    // 不做全局或任意 bundle 兜底，避免把设置里各插件行的 icon 全换成主题里的同一张图。
+    NSString *genericKey = LKTNormalizeIconName(last);
+    if (genericKey.length > 0 && LKTIsGenericImageKey(genericKey)) {
+        if (bid.length == 0 || ![bid hasPrefix:@"com.apple."]) return nil;
+        NSString *p = gUIBundleIndex[bid][genericKey];
+        if (p) return p;
+        NSString *altKey = LKTStripSep(genericKey);
+        return gUIBundleIndex[bid][[@"~" stringByAppendingString:altKey]];
+    }
 
     // 候选名（SnowBoard formattedImageName 同款：资源目录里的层级名 "Group/Name" 在
     // 主题中被存成 "Group_Name@3x.png"，所以先把 "/" 换成 "_" 再查；同时保留原名和
@@ -993,6 +1041,7 @@ static UIImage *LKTIconMaskForBundle(NSString *bundleID) {
 // 仅检查主题里是否存在该 bundle 的图标，不加载图片、不写缓存（供诊断用）
 static BOOL LKTThemeHasIconForBundle(NSString *bundleID) {
     if (gThemeRoots.count == 0 || ![bundleID isKindOfClass:[NSString class]] || bundleID.length == 0) return NO;
+    if ([bundleID rangeOfString:@"."].location == NSNotFound || LKTIsGenericImageKey(bundleID)) return NO;
     if (gIconIndex[bundleID.lowercaseString]) return YES;
     NSFileManager *fm = [NSFileManager defaultManager];
     NSArray<NSString *> *suffixes = @[@"@3x.png", @"-large.png", @"@2x.png", @".png"];
@@ -1011,6 +1060,11 @@ static BOOL LKTThemeHasIconForBundle(NSString *bundleID) {
 static UIImage *LKTIconForBundle(NSString *bundleID) {
     if (gThemeRoots.count == 0 || ![bundleID isKindOfClass:[NSString class]] || bundleID.length == 0) return nil;
     NSString *key = bundleID.lowercaseString;
+    // 只接受反向域名形态的 bundleID；像 "icon" 这种通用名绝不能命中主题的通用占位图
+    if ([key rangeOfString:@"."].location == NSNotFound || LKTIsGenericImageKey(key)) {
+        LKTNoteIconReq(key, NO);
+        return nil;
+    }
     NSString *cacheKey = [@"icon:" stringByAppendingString:key];
     id cached = [gImageCache objectForKey:cacheKey];
     if (cached) return [cached isKindOfClass:[UIImage class]] ? cached : nil;
@@ -1034,6 +1088,7 @@ static UIImage *LKTIconForBundle(NSString *bundleID) {
     }
     UIImage *img = path ? LKTLoadImageAtPath(path, YES) : nil;
     [gImageCache setObject:(img ?: (id)[NSNull null]) forKey:cacheKey];
+    LKTNoteIconReq(key, img != nil);
     if (img) {
         gIconHits++;
         if (!gDiagHitWritten) {
@@ -1048,6 +1103,10 @@ static UIImage *LKTIconForBundle(NSString *bundleID) {
 static UIImage *LKTImageNamedWithBundle(NSString *name, NSString *bundleID) {
     if (gThemeRoots.count == 0 || ![name isKindOfClass:[NSString class]] || name.length == 0) return nil;
     if (gUIGlobalIndex.count == 0 && gUIBundleIndex.count == 0) return nil;
+    // 第三方 App / 越狱插件 PreferenceBundle 的图片一律不替换（设置里各插件行图标等都来自这里），
+    // 只处理系统 bundle（com.apple.*）与未指定 bundle 的系统图片查找。
+    if ([bundleID isKindOfClass:[NSString class]] && bundleID.length > 0 &&
+        ![bundleID.lowercaseString hasPrefix:@"com.apple."]) return nil;
     NSString *bid = [bundleID isKindOfClass:[NSString class]] ? bundleID.lowercaseString : @"";
     NSCache *cache = gImageCache;
     NSString *cacheKey = [NSString stringWithFormat:@"ui:%@|%@", bid ?: @"", name];
@@ -1163,7 +1222,7 @@ static CGImageRef LKTHoldCGImage(NSString *key, CGImageRef cg) {
 static UIImage *LKTSystemImageForPath(NSString *path) {
     if (!gEnabled || ![path isKindOfClass:[NSString class]] || path.length == 0) return nil;
     if ([path rangeOfString:@"/LowKeyTheme/"].location != NSNotFound) return nil;
-    if ([path hasPrefix:@"/var/jb/Library/Themes"]) return nil;
+    if ([path hasPrefix:@"/var/jb/"]) return nil;   // 越狱插件的 PreferenceBundles/应用目录：不是系统图
     if ([path rangeOfString:@"/var/containers/Bundle/Application/"].location != NSNotFound) return nil;
     if ([path rangeOfString:@"/var/mobile/Containers/"].location != NSNotFound) return nil;
     NSString *ext = path.pathExtension.lowercaseString;
