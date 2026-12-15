@@ -708,6 +708,124 @@ static void LKTInstallIconViewHooks(void) {
     free(classes);
 }
 
+// ---------- 应用图标模型层 hook（仅精确 hook SBLeafIcon / SBApplicationIcon，与 SnowBoard 一致，严格校验签名） ----------
+typedef struct {
+    CGSize size;
+    CGFloat scale;
+    CGFloat continuousCornerRadius;
+} LKTIconImageInfo;
+
+static BOOL LKTIsIconInfoMethod(Method m) {
+    const char *types = method_getTypeEncoding(m);
+    if (!types) return NO;
+    @try {
+        NSMethodSignature *sig = [NSMethodSignature signatureWithObjCTypes:types];
+        if (!sig || sig.numberOfArguments != 3) return NO;
+        const char *ret = sig.methodReturnType;
+        if (!ret || ret[0] != '@') return NO;
+        const char *arg = [sig getArgumentTypeAtIndex:2];
+        if (!arg || arg[0] != '{' || !strstr(arg, "SBIconImageInfo")) return NO;
+        return YES;
+    } @catch (NSException *e) {
+        (void)e;
+        return NO;
+    }
+}
+
+static id LKTIconModelInfoHook(id self, SEL _cmd, LKTIconImageInfo info) {
+    @try {
+        NSString *bid = LKTBundleIDForIcon(self);
+        UIImage *themed = LKTIconForBundle(bid);
+        NSString *statName = [NSString stringWithFormat:@"%@.%@", NSStringFromClass([self class]), NSStringFromSelector(_cmd)];
+        LKTStat(statName, themed != nil);
+        if (gDiagEnabled && gTraceEnabled) {
+            LKTTrace(@"model %@.%@ bid=%@ match=%d req=%.0fx%.0f@%.0f img=%.0fx%.0f@%.0f",
+                     NSStringFromClass([self class]), NSStringFromSelector(_cmd), bid ?: @"?", themed ? 1 : 0,
+                     (double)info.size.width, (double)info.size.height, (double)info.scale,
+                     (double)themed.size.width, (double)themed.size.height, (double)themed.scale);
+        }
+        if (themed) return themed;
+    } @catch (NSException *e) {
+        (void)e;
+    }
+    IMP orig = LKTOrigFor(self, _cmd);
+    return orig ? ((id (*)(id, SEL, LKTIconImageInfo))(void *)orig)(self, _cmd, info) : nil;
+}
+
+static id LKTIconModelNoArgHook(id self, SEL _cmd) {
+    @try {
+        NSString *bid = LKTBundleIDForIcon(self);
+        UIImage *themed = LKTIconForBundle(bid);
+        NSString *statName = [NSString stringWithFormat:@"%@.%@", NSStringFromClass([self class]), NSStringFromSelector(_cmd)];
+        LKTStat(statName, themed != nil);
+        if (gDiagEnabled && gTraceEnabled) {
+            LKTTrace(@"model %@.%@ bid=%@ match=%d", NSStringFromClass([self class]), NSStringFromSelector(_cmd),
+                     bid ?: @"?", themed ? 1 : 0);
+        }
+        if (themed) return themed;
+    } @catch (NSException *e) {
+        (void)e;
+    }
+    IMP orig = LKTOrigFor(self, _cmd);
+    return orig ? ((id (*)(id, SEL))(void *)orig)(self, _cmd) : nil;
+}
+
+static void LKTInstallSafeModelHooks(void) {
+    NSDictionary<NSString *, NSArray<NSString *> *> *infoTargets = @{
+        @"SBLeafIcon": @[@"generateIconImageWithInfo:"],
+        @"SBApplicationIcon": @[@"generateIconImageWithInfo:", @"iconImageWithInfo:",
+                                @"unmaskedIconImageWithInfo:", @"genericIconImageWithInfo:"],
+    };
+    for (NSString *clsName in infoTargets) {
+        Class cls = NSClassFromString(clsName);
+        if (!cls) continue;
+        unsigned int mcount = 0;
+        Method *methods = class_copyMethodList(cls, &mcount);
+        if (!methods) continue;
+        for (unsigned int j = 0; j < mcount; j++) {
+            SEL sel = method_getName(methods[j]);
+            NSString *name = NSStringFromSelector(sel);
+            if (![infoTargets[clsName] containsObject:name]) continue;
+            if (!LKTIsIconInfoMethod(methods[j])) continue;
+            if (gSlotCount >= 128) break;
+            IMP orig = method_setImplementation(methods[j], (IMP)(void *)LKTIconModelInfoHook);
+            gSlots[gSlotCount].cls = cls;
+            gSlots[gSlotCount].sel = sel;
+            gSlots[gSlotCount].orig = orig;
+            gSlots[gSlotCount].argc = 1;
+            gSlotCount++;
+            [gHookedNames addObject:[NSString stringWithFormat:@"%s.%@/1", class_getName(cls), name]];
+            gExtraHooksInstalled = YES;
+        }
+        free(methods);
+    }
+    Class appCls = NSClassFromString(@"SBApplicationIcon");
+    if (appCls) {
+        NSArray<NSString *> *noArgSels = @[@"generateIconImage", @"getUnmaskedIconImage"];
+        unsigned int mcount = 0;
+        Method *methods = class_copyMethodList(appCls, &mcount);
+        if (methods) {
+            for (unsigned int j = 0; j < mcount; j++) {
+                SEL sel = method_getName(methods[j]);
+                NSString *name = NSStringFromSelector(sel);
+                if (![noArgSels containsObject:name]) continue;
+                int argc = 99;
+                if (!LKTIsObjectIconSignature(methods[j], &argc) || argc != 0) continue;
+                if (gSlotCount >= 128) break;
+                IMP orig = method_setImplementation(methods[j], (IMP)(void *)LKTIconModelNoArgHook);
+                gSlots[gSlotCount].cls = appCls;
+                gSlots[gSlotCount].sel = sel;
+                gSlots[gSlotCount].orig = orig;
+                gSlots[gSlotCount].argc = 0;
+                gSlotCount++;
+                [gHookedNames addObject:[NSString stringWithFormat:@"%s.%@/0", class_getName(appCls), name]];
+                gExtraHooksInstalled = YES;
+            }
+            free(methods);
+        }
+    }
+}
+
 static void LKTReloadNotification(CFNotificationCenterRef center, void *observer, CFStringRef name, const void *object, CFDictionaryRef userInfo) {
     @autoreleasepool { LKTLoadConfig(); }
 }
@@ -896,6 +1014,7 @@ static id LKTIconViewOwner(id view) {
         LKTLoadConfig();
         LKTInstallIconCacheHooks();
         LKTInstallIconViewHooks();
+        if (gEnabled) LKTInstallSafeModelHooks();
         if (gDiagEnabled) {
             LKTPrepareDiagDumps();
             LKTWriteDiag();
