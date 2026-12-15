@@ -221,7 +221,12 @@ static NSString *LKTBuildDiagnosticsReport(void) {
 
     // 各注入进程的诊断文件
     NSString *dir = @"/var/jb/Library/LowKeyTheme/diag";
-    NSArray<NSString *> *files = [[fm contentsOfDirectoryAtPath:dir error:NULL] sortedArrayUsingSelector:@selector(compare:)];
+    NSArray<NSString *> *files = [[fm contentsOfDirectoryAtPath:dir error:NULL] sortedArrayUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
+        BOOL sa = [a rangeOfString:@"SpringBoard"].location != NSNotFound;
+        BOOL sb = [b rangeOfString:@"SpringBoard"].location != NSNotFound;
+        if (sa != sb) return sa ? NSOrderedAscending : NSOrderedDescending;
+        return [a compare:b];
+    }];
     [r appendString:@"\n--- 注入进程状态 ---\n"];
     if (files.count == 0) [r appendString:@"(暂无，需开启诊断并重启桌面后生成)\n"];
     for (NSString *f in files) {
