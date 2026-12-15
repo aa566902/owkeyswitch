@@ -42,6 +42,7 @@ static BOOL          gTraceEnabled = NO;
 static NSString     *gProcName = nil;
 static NSString     *gDiagSbhDump = nil;
 static NSString     *gDiagIVDump = nil;
+static NSMutableDictionary<NSString *, NSMutableArray<NSNumber *> *> *gStats = nil;
 
 static void LKTWriteDiag(void);
 
@@ -130,6 +131,20 @@ static NSArray<NSString *> *LKTThemeNamesSorted(void) {
 }
 
 // ---------- 诊断文件（设置页可查看） ----------
+static void LKTStat(NSString *name, BOOL hit) {
+    if (!gDiagEnabled || name.length == 0) return;
+    @synchronized(gStats) {
+        if (!gStats) gStats = [NSMutableDictionary dictionary];
+        NSMutableArray<NSNumber *> *a = gStats[name];
+        if (!a) {
+            a = [NSMutableArray arrayWithObjects:@0, @0, nil];
+            gStats[name] = a;
+        }
+        a[0] = @(a[0].unsignedIntegerValue + 1);
+        if (hit) a[1] = @(a[1].unsignedIntegerValue + 1);
+    }
+}
+
 static void LKTTrace(NSString *fmt, ...) {
     if (!gDiagEnabled || !gTraceEnabled || gTraceFull) return;
     @autoreleasepool {
@@ -139,7 +154,7 @@ static void LKTTrace(NSString *fmt, ...) {
         va_end(ap);
         if (!gTrace) gTrace = [NSMutableArray array];
         [gTrace addObject:line];
-        if (gTrace.count >= 60) gTraceFull = YES;
+        if (gTrace.count >= 80) gTraceFull = YES;
         LKTWriteDiag();
     }
 }
@@ -229,6 +244,17 @@ static void LKTWriteDiag(void) {
             (unsigned long)gIconHits, (unsigned long)gReloadCount];
         if (gDiagSbhDump.length) [text appendFormat:@"sbhDump=%@\n", gDiagSbhDump];
         if (gDiagIVDump.length) [text appendFormat:@"ivDump=%@\n", gDiagIVDump];
+        if (gStats.count > 0) {
+            NSMutableArray<NSString *> *lines = [NSMutableArray array];
+            NSArray<NSString *> *keys = [[gStats allKeys] sortedArrayUsingSelector:@selector(compare:)];
+            for (NSString *k in keys) {
+                NSArray<NSNumber *> *a = gStats[k];
+                [lines addObject:[NSString stringWithFormat:@"%@ 总调用=%lu 命中=%lu", k,
+                                  (unsigned long)a[0].unsignedIntegerValue,
+                                  (unsigned long)a[1].unsignedIntegerValue]];
+            }
+            [text appendFormat:@"stats=%@\n", [lines componentsJoinedByString:@"; "]];
+        }
         if (gTrace.count > 0) {
             [text appendFormat:@"trace(%lu):\n", (unsigned long)gTrace.count];
             for (NSString *l in gTrace) [text appendFormat:@"  %@\n", l];
@@ -382,6 +408,8 @@ static void LKTLoadConfig(void) {
     if (!gTrace) gTrace = [NSMutableArray array];
     [gTrace removeAllObjects];
     gTraceFull = NO;
+    if (!gStats) gStats = [NSMutableDictionary dictionary];
+    @synchronized(gStats) { [gStats removeAllObjects]; }
     [gColorCache removeAllObjects];
     [gImageCache removeAllObjects];
     LKTWriteDiag();
@@ -533,6 +561,7 @@ static IMP LKTOrigFor(id self, SEL sel) {
 static id LKTIconCacheHook1(id self, SEL _cmd, id arg1) {
     NSString *bid = LKTBundleIDForIcon(arg1);
     UIImage *themed = LKTIconForBundle(bid);
+    LKTStat([NSString stringWithFormat:@"%@.%@", NSStringFromClass([self class]), NSStringFromSelector(_cmd)], themed != nil);
     if (gDiagEnabled && gTraceEnabled) {
         LKTTrace(@"cache %@.%@ arg=%@ bid=%@ match=%d",
                  NSStringFromClass([self class]), NSStringFromSelector(_cmd),
@@ -547,6 +576,7 @@ static id LKTIconCacheHook1(id self, SEL _cmd, id arg1) {
 static id LKTIconCacheHook2(id self, SEL _cmd, id arg1, id arg2) {
     NSString *bid = LKTBundleIDForIcon(arg1);
     UIImage *themed = LKTIconForBundle(bid);
+    LKTStat([NSString stringWithFormat:@"%@.%@", NSStringFromClass([self class]), NSStringFromSelector(_cmd)], themed != nil);
     if (gDiagEnabled && gTraceEnabled) {
         LKTTrace(@"cache %@.%@ arg=%@ arg2=%@ bid=%@ match=%d",
                  NSStringFromClass([self class]), NSStringFromSelector(_cmd),
@@ -583,7 +613,7 @@ static BOOL LKTIsObjectIconSignature(Method m, int *outArgc) {
 
 static BOOL LKTSelectorLooksLikeIconImage(NSString *sel) {
     NSString *lower = sel.lowercaseString;
-    if ([lower hasPrefix:@"set"] || [lower hasPrefix:@"cache"]) return NO;
+    if ([lower hasPrefix:@"set"] || [lower hasPrefix:@"purge"] || [lower hasPrefix:@"begin"] || [lower hasPrefix:@"end"]) return NO;
     if ([lower rangeOfString:@"imageforicon"].location != NSNotFound) return YES;
     if ([lower rangeOfString:@"iconimagefor"].location != NSNotFound) return YES;
     if ([lower rangeOfString:@"imageforapplication"].location != NSNotFound) return YES;
@@ -632,6 +662,7 @@ static void LKTReloadNotification(CFNotificationCenterRef center, void *observer
 + (id)_applicationIconImageForBundleIdentifier:(id)bundleIdentifier format:(int)format scale:(CGFloat)scale {
     NSString *bid = [bundleIdentifier isKindOfClass:[NSString class]] ? bundleIdentifier : nil;
     UIImage *themed = LKTIconForBundle(bid);
+    LKTStat(@"UIImage.appIconScale", themed != nil);
     if (gDiagEnabled && gTraceEnabled) {
         LKTTrace(@"UIImage.appIconScale bid=%@ match=%d", bid ?: @"?", themed ? 1 : 0);
     }
@@ -642,6 +673,7 @@ static void LKTReloadNotification(CFNotificationCenterRef center, void *observer
 + (id)_applicationIconImageForBundleIdentifier:(id)bundleIdentifier format:(int)format {
     NSString *bid = [bundleIdentifier isKindOfClass:[NSString class]] ? bundleIdentifier : nil;
     UIImage *themed = LKTIconForBundle(bid);
+    LKTStat(@"UIImage.appIcon", themed != nil);
     if (gDiagEnabled && gTraceEnabled) {
         LKTTrace(@"UIImage.appIcon bid=%@ match=%d", bid ?: @"?", themed ? 1 : 0);
     }
@@ -699,17 +731,38 @@ static id LKTIconForView(id view) {
     return nil;
 }
 
+// 判断 view 是否属于主屏图标视图（SBIconImageView 本身或其内部 _iconImageView）
+static id LKTIconViewOwner(id view) {
+    Class ivCls = NSClassFromString(@"SBIconImageView");
+    if (!ivCls) return nil;
+    if ([view isKindOfClass:ivCls]) return view;
+    id sup = nil;
+    @try { sup = [view superview]; } @catch (NSException *e) { (void)e; }
+    if (sup && [sup isKindOfClass:ivCls]) {
+        id inner = nil;
+        for (NSString *key in @[@"_iconImageView", @"iconImageView"]) {
+            @try {
+                id v = [sup valueForKey:key];
+                if (v) { inner = v; break; }
+            } @catch (NSException *e) { (void)e; }
+        }
+        if (!inner || inner == view) return sup;
+    }
+    return nil;
+}
+
 %hook UIImageView
 - (void)setImage:(UIImage *)image {
     if (gEnabled && gThemeRoot) {
-        Class ivCls = NSClassFromString(@"SBIconImageView");
-        if (ivCls && [self isKindOfClass:ivCls]) {
-            id icon = LKTIconForView(self);
+        id owner = LKTIconViewOwner(self);
+        if (owner) {
+            id icon = LKTIconForView(owner);
             NSString *bid = icon ? LKTBundleIDForIcon(icon) : nil;
             UIImage *themed = LKTIconForBundle(bid);
+            LKTStat(@"IV.setImage", themed != nil);
             if (gDiagEnabled && gTraceEnabled) {
-                LKTTrace(@"IV.setImage cls=%@ iconCls=%@ bid=%@ match=%d",
-                         NSStringFromClass([self class]),
+                LKTTrace(@"IV.setImage view=%@ owner=%@ iconCls=%@ bid=%@ match=%d",
+                         NSStringFromClass([self class]), NSStringFromClass([owner class]),
                          icon ? NSStringFromClass([icon class]) : @"(nil)",
                          bid ?: @"?", themed ? 1 : 0);
             }
@@ -784,6 +837,7 @@ static id LKTIconForView(id view) {
         gImageCache = [[NSCache alloc] init];
         gTrace = [NSMutableArray array];
         gHookedNames = [NSMutableArray array];
+        gStats = [NSMutableDictionary dictionary];
         LKTLoadConfig();
         LKTInstallIconCacheHooks();
         if (gDiagEnabled) {
