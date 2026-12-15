@@ -20,6 +20,9 @@ typedef NS_ENUM(NSInteger, LKTSection) {
     LKTSectionCount
 };
 
+static NSInteger LKTCountImagesRecursive(NSString *dir);
+static BOOL LKTThemeHasMask(NSString *root);
+
 #pragma mark - 主题目录与偏好
 
 static NSFileManager *LKTFileManager(void) {
