@@ -37,10 +37,9 @@ LowKeyTheme_FILES := Tweak.xm
 # 安全版：图标 hook 已用 #if 0 关闭，相关专属函数保留但不调用，允许 unused 以免 -Werror 报错
 LowKeyTheme_CFLAGS := -fobjc-arc -Wno-unused-function
 LowKeyTheme_FRAMEWORKS := UIKit Foundation
-# Logos 用 internal 生成器：直接走 objc runtime（method_setImplementation），
-# 不链接 CydiaSubstrate，产物无越狱运行时依赖。
-LowKeyTheme_LOGOS_DEFAULT_GENERATOR := internal
-LowKeyTheme_LIBRARIES :=
+# 标准 Logos 生成器（默认）：%orig 由 CydiaSubstrate/ElleKit 管理，
+# 正确处理 arm64e PAC 签名——internal 生成器在 A12+/arm64e 上因自管函数指针导致崩溃。
+LowKeyTheme_LIBRARIES := substrate
 
 # ================= 偏好面板：设置版面 + ZIP 导入 =================
 BUNDLE_NAME := LowKeyThemePrefs

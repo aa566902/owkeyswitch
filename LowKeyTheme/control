@@ -6,5 +6,5 @@ Description: 低调系统主题：多巴胺（Dopamine）rootless 越狱插件�
 Maintainer: YG
 Author: YG
 Section: Tweaks
-Depends: firmware (>= 16.0), preferenceloader
+Depends: firmware (>= 16.0), preferenceloader, mobilesubstrate (>= 0.9.7113)
 Recommends: ellekit

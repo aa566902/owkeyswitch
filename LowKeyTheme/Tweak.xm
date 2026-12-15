@@ -869,572 +869,96 @@ static NSString *LKTBundleIDForIcon(id icon) {
 // 这些全局 hook 在打开文件夹、进入设置等场景高频触发，抛异常即导致 SpringBoard 崩溃。
 // 只保留 %hook UIColor 系统配色（稳定、生效）。用 -Wno-unused-function 允许保留的函数不被调用。
 // ============================================================================
-#if 0
-// ---------- 运行时通用图标缓存 hook（适配不同 iOS 版本 SBHIconImageCache 方法名） ----------
-typedef struct {
-    __unsafe_unretained Class cls;
-    SEL sel;
-    IMP orig;
-    int argc;
-} LKTHookSlot;
+// ============================================================================
+// v1.7.9 重写主题引擎 —— 参考 SnowBoard 1.5.50 已验证方案
+//
+// 关键改动（针对 A12+/arm64e 点文件夹、进设置即崩）：
+//  1) 改用标准 Logos 生成器（CydiaSubstrate/ElleKit 管理 %orig，正确处理 arm64e PAC），
+//     不再用 internal 生成器自己保存原始函数指针。
+//  2) hook 点全部取自 SnowBoard：UIKit 图片层 + 图标模型层精确方法，
+//     不使用“遍历所有类 + method_setImplementation 强行替换”（无限递归根源）。
+//  3) 移除危险的全局视图 hook：UIImageView setImage: / SBIconImageView drawRect:layoutSubviews，
+//     它们在打开文件夹时对所有图标视图高频触发，是崩溃直接来源。
+//  4) 遮罩改为 CoreGraphics 图片合成（返回带遮罩的新图），不再操作 CALayer.mask。
+// ============================================================================
 
-static LKTHookSlot gSlots[256];
-static int gSlotCount = 0;
+// ---- 私有类/方法接口声明（标准 Logos 需要编译期可见）----
+@interface UIImage (LKTPrivateAdditions)
++ (UIImage *)_applicationIconImageForBundleIdentifier:(NSString *)identifier format:(int)format scale:(CGFloat)scale;
++ (UIImage *)_applicationIconImageForBundleIdentifier:(NSString *)identifier format:(int)format;
+@end
 
-static int LKTClassDepth(Class c) {
-    int d = 0;
-    while (c && c != [NSObject class]) {
-        d++;
-        c = class_getSuperclass(c);
-    }
-    return d;
-}
-
-static IMP LKTOrigFor(id self, SEL sel) {
-    IMP best = NULL;
-    int bestDepth = -1;
-    for (int i = 0; i < gSlotCount; i++) {
-        if (!sel_isEqual(gSlots[i].sel, sel)) continue;
-        if (![self isKindOfClass:gSlots[i].cls]) continue;
-        int d = LKTClassDepth(gSlots[i].cls);
-        if (d > bestDepth) { bestDepth = d; best = gSlots[i].orig; }
-    }
-    return best;
-}
-
-static id LKTIconCacheHook1(id self, SEL _cmd, id arg1) {
-    NSString *bid = LKTBundleIDForIcon(arg1);
-    UIImage *themed = LKTIconForBundle(bid);
-    LKTStat([NSString stringWithFormat:@"%@.%@", NSStringFromClass([self class]), NSStringFromSelector(_cmd)], themed != nil);
-    if (gDiagEnabled && gTraceEnabled) {
-        LKTTrace(@"cache %@.%@ arg=%@ bid=%@ match=%d",
-                 NSStringFromClass([self class]), NSStringFromSelector(_cmd),
-                 [arg1 isKindOfClass:[NSString class]] ? arg1 : NSStringFromClass([arg1 class]),
-                 bid ?: @"?", themed ? 1 : 0);
-    }
-    if (themed) return themed;
-    IMP orig = LKTOrigFor(self, _cmd);
-    return orig ? ((id (*)(id, SEL, id))(void *)orig)(self, _cmd, arg1) : nil;
-}
-
-static id LKTIconCacheHook2(id self, SEL _cmd, id arg1, id arg2) {
-    NSString *bid = LKTBundleIDForIcon(arg1);
-    UIImage *themed = LKTIconForBundle(bid);
-    LKTStat([NSString stringWithFormat:@"%@.%@", NSStringFromClass([self class]), NSStringFromSelector(_cmd)], themed != nil);
-    if (gDiagEnabled && gTraceEnabled) {
-        LKTTrace(@"cache %@.%@ arg=%@ arg2=%@ bid=%@ match=%d",
-                 NSStringFromClass([self class]), NSStringFromSelector(_cmd),
-                 [arg1 isKindOfClass:[NSString class]] ? arg1 : NSStringFromClass([arg1 class]),
-                 [arg2 isKindOfClass:[NSString class]] ? arg2 : NSStringFromClass([arg2 class]),
-                 bid ?: @"?", themed ? 1 : 0);
-    }
-    if (themed) return themed;
-    IMP orig = LKTOrigFor(self, _cmd);
-    return orig ? ((id (*)(id, SEL, id, id))(void *)orig)(self, _cmd, arg1, arg2) : nil;
-}
-
-static BOOL LKTIsObjectIconSignature(Method m, int *outArgc) {
-    const char *types = method_getTypeEncoding(m);
-    if (!types) return NO;
-    @try {
-        NSMethodSignature *sig = [NSMethodSignature signatureWithObjCTypes:types];
-        if (!sig) return NO;
-        const char *ret = sig.methodReturnType;
-        if (!ret || ret[0] != '@') return NO;
-        NSUInteger n = sig.numberOfArguments;
-        if (n < 2 || n > 4) return NO;
-        for (NSUInteger i = 2; i < n; i++) {
-            const char *t = [sig getArgumentTypeAtIndex:i];
-            if (!t || t[0] != '@') return NO;
-        }
-        *outArgc = (int)(n - 2);
-        return YES;
-    } @catch (NSException *e) {
-        (void)e;
-        return NO;
-    }
-}
-
-static BOOL LKTSelectorLooksLikeIconImage(NSString *sel) {
-    NSString *lower = sel.lowercaseString;
-    if ([lower hasPrefix:@"set"] || [lower hasPrefix:@"purge"] || [lower hasPrefix:@"begin"] || [lower hasPrefix:@"end"]) return NO;
-    if ([lower rangeOfString:@"imageforicon"].location != NSNotFound) return YES;
-    if ([lower rangeOfString:@"iconimagefor"].location != NSNotFound) return YES;
-    if ([lower rangeOfString:@"imageforapplication"].location != NSNotFound) return YES;
-    return NO;
-}
-
-static void __attribute__((unused)) LKTInstallIconCacheHooks(void) {
-    unsigned int num = 0;
-    Class *classes = objc_copyClassList(&num);
-    if (!classes) return;
-    if (!gHookedNames) gHookedNames = [NSMutableArray array];
-    for (unsigned int i = 0; i < num; i++) {
-        Class cls = classes[i];
-        const char *cn = class_getName(cls);
-        if (!cn || !strstr(cn, "IconImageCache")) continue;
-        unsigned int mcount = 0;
-        Method *methods = class_copyMethodList(cls, &mcount);
-        for (unsigned int j = 0; j < mcount; j++) {
-            SEL sel = method_getName(methods[j]);
-            NSString *name = NSStringFromSelector(sel);
-            if (!LKTSelectorLooksLikeIconImage(name)) continue;
-            int argc = 0;
-            if (!LKTIsObjectIconSignature(methods[j], &argc)) continue;
-            if (gSlotCount >= 256) break;
-            IMP repl = (argc == 1) ? (IMP)(void *)LKTIconCacheHook1 : (IMP)(void *)LKTIconCacheHook2;
-            IMP orig = method_setImplementation(methods[j], repl);
-            gSlots[gSlotCount].cls = cls;
-            gSlots[gSlotCount].sel = sel;
-            gSlots[gSlotCount].orig = orig;
-            gSlots[gSlotCount].argc = argc;
-            gSlotCount++;
-            [gHookedNames addObject:[NSString stringWithFormat:@"%s.%@/%d", cn, name, argc]];
-            gExtraHooksInstalled = YES;
-        }
-        free(methods);
-    }
-    free(classes);
-}
-
-// ---------- SBIconImageView 取图方法 hook（generateImage 等直接返回主题图） ----------
-static char LKTMaskLayerKey;
-
-static void LKTClearThemeMask(id view) {
-    if (!view) return;
-    if (!objc_getAssociatedObject(view, &LKTMaskLayerKey)) return;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        @try {
-            if (![view isKindOfClass:[UIView class]]) return;
-            UIView *v = (UIView *)view;
-            CALayer *old = objc_getAssociatedObject(v, &LKTMaskLayerKey);
-            if (old) {
-                if (v.layer.mask == old) v.layer.mask = nil;
-                objc_setAssociatedObject(v, &LKTMaskLayerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            }
-        } @catch (NSException *e) { (void)e; }
-    });
-}
-
-static void LKTApplyThemeMask(id view, NSString *bid) {
-    if (!view) return;
-    if (!gMaskIndex.count) {
-        LKTClearThemeMask(view);
-        return;
-    }
+// ---- 遮罩合成：把主题遮罩应用到图标图，返回新图（纯图片处理，不碰视图/layer）----
+static UIImage *LKTMaskedIcon(UIImage *img, NSString *bid) {
+    if (!img) return img;
     UIImage *mask = LKTIconMaskForBundle(bid);
-    if (!mask) {
-        LKTClearThemeMask(view);
-        return;
+    if (!mask) mask = LKTIconMaskForBundle(@"*");
+    if (!mask) return img;
+    @try {
+        CGSize size = img.size;
+        if (size.width <= 0 || size.height <= 0) return img;
+        CGFloat scale = img.scale > 0 ? img.scale : 1.0;
+        UIGraphicsBeginImageContextWithOptions(size, NO, scale);
+        CGRect r = CGRectMake(0, 0, size.width, size.height);
+        [img drawInRect:r];
+        [mask drawInRect:r];
+        UIImage *out = UIGraphicsGetImageFromCurrentImageContext();
+        UIGraphicsEndImageContext();
+        return out ?: img;
+    } @catch (NSException *e) {
+        (void)e;
+        return img;
     }
-    dispatch_async(dispatch_get_main_queue(), ^{
-        @try {
-            if (![view isKindOfClass:[UIView class]]) return;
-            UIView *v = (UIView *)view;
-            CALayer *old = objc_getAssociatedObject(v, &LKTMaskLayerKey);
-            if (old && v.layer.mask == old) {
-                old.frame = v.bounds;
-                return;
-            }
-            CALayer *maskLayer = [CALayer layer];
-            maskLayer.contents = (__bridge id)mask.CGImage;
-            maskLayer.contentsGravity = kCAGravityResize;
-            maskLayer.frame = v.bounds;
-            v.layer.mask = maskLayer;
-            objc_setAssociatedObject(v, &LKTMaskLayerKey, maskLayer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        } @catch (NSException *e) { (void)e; }
-    });
 }
 
-static id LKTIconViewImageGetterHook(id self, SEL _cmd) {
-    id icon = LKTIconForView(self);
-    NSString *bid = icon ? LKTBundleIDForIcon(icon) : nil;
+// ---- 按 bundleID 取主题图标（带遮罩），未命中返回 nil ----
+static UIImage *LKTThemedIconForBid(NSString *bid) {
+    if (!gEnabled) return nil;
     UIImage *themed = LKTIconForBundle(bid);
-    NSString *statName = [NSString stringWithFormat:@"%@.%@", NSStringFromClass([self class]), NSStringFromSelector(_cmd)];
-    LKTStat(statName, themed != nil);
-    if (gDiagEnabled && gTraceEnabled) {
-        LKTTrace(@"IV.%@ iconCls=%@ bid=%@ match=%d",
-                 NSStringFromSelector(_cmd),
-                 icon ? NSStringFromClass([icon class]) : @"(nil)",
-                 bid ?: @"?", themed ? 1 : 0);
-    }
-    if (themed) {
-        LKTApplyThemeMask(self, bid);
-        return themed;
-    }
-    if (gMaskIndex.count) LKTClearThemeMask(self);
-    IMP orig = LKTOrigFor(self, _cmd);
-    return orig ? ((id (*)(id, SEL))(void *)orig)(self, _cmd) : nil;
+    if (!themed) return nil;
+    LKTStat(@"icon.themed", YES);
+    return LKTMaskedIcon(themed, bid);
 }
 
-static void __attribute__((unused)) LKTInstallIconViewHooks(void) {
-    Class ivCls = NSClassFromString(@"SBIconImageView");
-    if (!ivCls) return;
-    NSArray<NSString *> *sels = @[@"generateImage", @"displayedImage", @"contentsImage",
-                                  @"squareContentsImage", @"_generateSquareContentsImage"];
-    unsigned int num = 0;
-    Class *classes = objc_copyClassList(&num);
-    if (!classes) return;
-    for (unsigned int i = 0; i < num; i++) {
-        Class cls = classes[i];
-        // 安全模式修复：只 hook 基类和直接子类。
-        // 若同时 hook 所有后代，子类原方法调用 [super ...] 时会再次进入父类 hook，
-        // LKTOrigFor 又取到子类原方法，形成无限递归并导致 SpringBoard 崩溃。
-        Class sup = class_getSuperclass(cls);
-        if (!(cls == ivCls || sup == ivCls)) continue;
-        unsigned int mcount = 0;
-        Method *methods = class_copyMethodList(cls, &mcount);
-        for (unsigned int j = 0; j < mcount; j++) {
-            SEL sel = method_getName(methods[j]);
-            NSString *name = NSStringFromSelector(sel);
-            if (![sels containsObject:name]) continue;
-            int argc = 99;
-            if (!LKTIsObjectIconSignature(methods[j], &argc) || argc != 0) continue;
-            if (gSlotCount >= 256) break;
-            IMP orig = method_setImplementation(methods[j], (IMP)(void *)LKTIconViewImageGetterHook);
-            gSlots[gSlotCount].cls = cls;
-            gSlots[gSlotCount].sel = sel;
-            gSlots[gSlotCount].orig = orig;
-            gSlots[gSlotCount].argc = 0;
-            gSlotCount++;
-            [gHookedNames addObject:[NSString stringWithFormat:@"%s.%@/0", class_getName(cls), name]];
-            gExtraHooksInstalled = YES;
-        }
-        free(methods);
-    }
-    free(classes);
-}
-
-// ---------- 应用图标模型层 hook（仅精确 hook SBLeafIcon / SBApplicationIcon，与 SnowBoard 一致，严格校验签名） ----------
-typedef struct {
-    CGSize size;
-    CGFloat scale;
-    CGFloat continuousCornerRadius;
-} LKTIconImageInfo;
-
-static BOOL LKTIsIconInfoMethod(Method m) {
-    const char *types = method_getTypeEncoding(m);
-    if (!types) return NO;
-    @try {
-        NSMethodSignature *sig = [NSMethodSignature signatureWithObjCTypes:types];
-        if (!sig || sig.numberOfArguments != 3) return NO;
-        const char *ret = sig.methodReturnType;
-        if (!ret || ret[0] != '@') return NO;
-        const char *arg = [sig getArgumentTypeAtIndex:2];
-        if (!arg || arg[0] != '{' || !strstr(arg, "SBIconImageInfo")) return NO;
-        return YES;
-    } @catch (NSException *e) {
-        (void)e;
-        return NO;
-    }
-}
-
-static id LKTIconModelInfoHook(id self, SEL _cmd, LKTIconImageInfo info) {
-    @try {
-        NSString *bid = LKTBundleIDForIcon(self);
-        UIImage *themed = LKTIconForBundle(bid);
-        NSString *statName = [NSString stringWithFormat:@"%@.%@", NSStringFromClass([self class]), NSStringFromSelector(_cmd)];
-        LKTStat(statName, themed != nil);
-        if (gDiagEnabled && gTraceEnabled) {
-            LKTTrace(@"model %@.%@ bid=%@ match=%d req=%.0fx%.0f@%.0f img=%.0fx%.0f@%.0f",
-                     NSStringFromClass([self class]), NSStringFromSelector(_cmd), bid ?: @"?", themed ? 1 : 0,
-                     (double)info.size.width, (double)info.size.height, (double)info.scale,
-                     (double)themed.size.width, (double)themed.size.height, (double)themed.scale);
-        }
-        if (themed) return themed;
-    } @catch (NSException *e) {
-        (void)e;
-    }
-    IMP orig = LKTOrigFor(self, _cmd);
-    return orig ? ((id (*)(id, SEL, LKTIconImageInfo))(void *)orig)(self, _cmd, info) : nil;
-}
-
-static id LKTIconModelNoArgHook(id self, SEL _cmd) {
-    @try {
-        NSString *bid = LKTBundleIDForIcon(self);
-        UIImage *themed = LKTIconForBundle(bid);
-        NSString *statName = [NSString stringWithFormat:@"%@.%@", NSStringFromClass([self class]), NSStringFromSelector(_cmd)];
-        LKTStat(statName, themed != nil);
-        if (gDiagEnabled && gTraceEnabled) {
-            LKTTrace(@"model %@.%@ bid=%@ match=%d", NSStringFromClass([self class]), NSStringFromSelector(_cmd),
-                     bid ?: @"?", themed ? 1 : 0);
-        }
-        if (themed) return themed;
-    } @catch (NSException *e) {
-        (void)e;
-    }
-    IMP orig = LKTOrigFor(self, _cmd);
-    return orig ? ((id (*)(id, SEL))(void *)orig)(self, _cmd) : nil;
-}
-
-static void __attribute__((unused)) LKTInstallSafeModelHooks(void) {
-    // 安全模式修复：恢复 v1.7.2 的精确 hook 范围。
-    // 不再遍历 SBApplicationIcon / SBIconImageView 的所有后代类，避免父子类同时 hook
-    // 后，子类原实现调用 [super ...] 造成无限递归并崩溃 SpringBoard。
-    NSDictionary<NSString *, NSArray<NSString *> *> *infoTargets = @{
-        @"SBLeafIcon": @[@"generateIconImageWithInfo:"],
-        @"SBApplicationIcon": @[@"generateIconImageWithInfo:", @"iconImageWithInfo:",
-                                @"unmaskedIconImageWithInfo:", @"genericIconImageWithInfo:"],
-    };
-    for (NSString *clsName in infoTargets) {
-        Class cls = NSClassFromString(clsName);
-        if (!cls) continue;
-        unsigned int mcount = 0;
-        Method *methods = class_copyMethodList(cls, &mcount);
-        if (!methods) continue;
-        for (unsigned int j = 0; j < mcount; j++) {
-            SEL sel = method_getName(methods[j]);
-            NSString *name = NSStringFromSelector(sel);
-            if (![infoTargets[clsName] containsObject:name]) continue;
-            if (!LKTIsIconInfoMethod(methods[j])) continue;
-            if (gSlotCount >= 256) break;
-            IMP orig = method_setImplementation(methods[j], (IMP)(void *)LKTIconModelInfoHook);
-            gSlots[gSlotCount].cls = cls;
-            gSlots[gSlotCount].sel = sel;
-            gSlots[gSlotCount].orig = orig;
-            gSlots[gSlotCount].argc = 1;
-            gSlotCount++;
-            [gHookedNames addObject:[NSString stringWithFormat:@"%s.%@/1", class_getName(cls), name]];
-            gExtraHooksInstalled = YES;
-        }
-        free(methods);
-    }
-    Class appCls = NSClassFromString(@"SBApplicationIcon");
-    if (appCls) {
-        NSArray<NSString *> *noArgSels = @[@"generateIconImage", @"getUnmaskedIconImage"];
-        unsigned int mcount = 0;
-        Method *methods = class_copyMethodList(appCls, &mcount);
-        if (methods) {
-            for (unsigned int j = 0; j < mcount; j++) {
-                SEL sel = method_getName(methods[j]);
-                NSString *name = NSStringFromSelector(sel);
-                if (![noArgSels containsObject:name]) continue;
-                int argc = 99;
-                if (!LKTIsObjectIconSignature(methods[j], &argc) || argc != 0) continue;
-                if (gSlotCount >= 256) break;
-                IMP orig = method_setImplementation(methods[j], (IMP)(void *)LKTIconModelNoArgHook);
-                gSlots[gSlotCount].cls = appCls;
-                gSlots[gSlotCount].sel = sel;
-                gSlots[gSlotCount].orig = orig;
-                gSlots[gSlotCount].argc = 0;
-                gSlotCount++;
-                [gHookedNames addObject:[NSString stringWithFormat:@"%s.%@/0", class_getName(appCls), name]];
-                gExtraHooksInstalled = YES;
-            }
-            free(methods);
-        }
-    }
-}
-
-static void LKTReloadNotification(CFNotificationCenterRef center, void *observer, CFStringRef name, const void *object, CFDictionaryRef userInfo) {
-    @autoreleasepool { LKTLoadConfig(); }
-}
-
-// ================= 应用图标替换（主屏 / 通知 / Spotlight） =================
+// ================= 图标：UIKit 图片层（SnowBoard Snowboard.dylib 同款） =================
 %hook UIImage
-+ (id)_applicationIconImageForBundleIdentifier:(id)bundleIdentifier format:(int)format scale:(CGFloat)scale {
-    NSString *bid = [bundleIdentifier isKindOfClass:[NSString class]] ? bundleIdentifier : nil;
-    UIImage *themed = LKTIconForBundle(bid);
-    LKTStat(@"UIImage.appIconScale", themed != nil);
-    if (gDiagEnabled && gTraceEnabled) {
-        LKTTrace(@"UIImage.appIconScale bid=%@ match=%d", bid ?: @"?", themed ? 1 : 0);
-    }
-    if (themed) return themed;
++ (UIImage *)_applicationIconImageForBundleIdentifier:(NSString *)bid format:(int)format scale:(CGFloat)scale {
+    UIImage *t = LKTThemedIconForBid(bid);
+    if (t) return t;
     return %orig;
 }
-
-+ (id)_applicationIconImageForBundleIdentifier:(id)bundleIdentifier format:(int)format {
-    NSString *bid = [bundleIdentifier isKindOfClass:[NSString class]] ? bundleIdentifier : nil;
-    UIImage *themed = LKTIconForBundle(bid);
-    LKTStat(@"UIImage.appIcon", themed != nil);
-    if (gDiagEnabled && gTraceEnabled) {
-        LKTTrace(@"UIImage.appIcon bid=%@ match=%d", bid ?: @"?", themed ? 1 : 0);
-    }
-    if (themed) return themed;
++ (UIImage *)_applicationIconImageForBundleIdentifier:(NSString *)bid format:(int)format {
+    UIImage *t = LKTThemedIconForBid(bid);
+    if (t) return t;
     return %orig;
 }
-
 + (UIImage *)imageNamed:(NSString *)name {
-    UIImage *themed = LKTImageNamed(name);
-    if (themed) return themed;
+    UIImage *t = LKTImageNamed(name);
+    if (t) return t;
     return %orig;
 }
-
 + (UIImage *)imageNamed:(NSString *)name inBundle:(NSBundle *)bundle {
     NSString *bid = nil;
     @try { bid = bundle.bundleIdentifier; } @catch (NSException *e) { (void)e; }
-    UIImage *themed = LKTImageNamedWithBundle(name, bid);
-    if (themed) return themed;
+    UIImage *t = LKTImageNamedWithBundle(name, bid);
+    if (t) return t;
     return %orig;
 }
-
-+ (UIImage *)imageNamed:(NSString *)name inBundle:(NSBundle *)bundle compatibleWithTraitCollection:(id)traitCollection {
++ (UIImage *)imageNamed:(NSString *)name inBundle:(NSBundle *)bundle compatibleWithTraitCollection:(id)trait {
     NSString *bid = nil;
     @try { bid = bundle.bundleIdentifier; } @catch (NSException *e) { (void)e; }
-    UIImage *themed = LKTImageNamedWithBundle(name, bid);
-    if (themed) return themed;
+    UIImage *t = LKTImageNamedWithBundle(name, bid);
+    if (t) return t;
     return %orig;
 }
-
-+ (UIImage *)_imageNamed:(NSString *)name withTrait:(id)traitCollection {
-    UIImage *themed = LKTImageNamed(name);
-    if (themed) return themed;
++ (UIImage *)_imageNamed:(NSString *)name withTrait:(id)trait {
+    UIImage *t = LKTImageNamed(name);
+    if (t) return t;
     return %orig;
 }
 %end
 
-// ================= 主屏图标视图兜底层（不依赖具体取图 API） =================
-static id LKTIconForView(id view) {
-    id v = view;
-    for (int depth = 0; depth < 4 && v; depth++) {
-        @try {
-            if ([v respondsToSelector:@selector(icon)]) {
-                id ic = [v icon];
-                if (ic) return ic;
-            }
-        } @catch (NSException *e) { (void)e; }
-        @try {
-            id ic = [v valueForKey:@"icon"];
-            if (ic) return ic;
-        } @catch (NSException *e) { (void)e; }
-        @try {
-            id ic = [v valueForKey:@"currentIcon"];
-            if (ic) return ic;
-        } @catch (NSException *e) { (void)e; }
-        @try {
-            v = [v superview];
-        } @catch (NSException *e) { (void)e; v = nil; }
-    }
-    return nil;
-}
-
-// 判断 view 是否属于主屏图标视图（SBIconImageView 本身或其内部 _iconImageView）
-static id LKTIconViewOwner(id view) {
-    Class ivCls = NSClassFromString(@"SBIconImageView");
-    if (!ivCls) return nil;
-    if ([view isKindOfClass:ivCls]) return view;
-    id sup = nil;
-    @try { sup = [view superview]; } @catch (NSException *e) { (void)e; }
-    if (sup && [sup isKindOfClass:ivCls]) {
-        id inner = nil;
-        for (NSString *key in @[@"_iconImageView", @"iconImageView"]) {
-            @try {
-                id v = [sup valueForKey:key];
-                if (v) { inner = v; break; }
-            } @catch (NSException *e) { (void)e; }
-        }
-        if (!inner || inner == view) return sup;
-    }
-    return nil;
-}
-
-// 在布局完成后直接刷新内部 UIImageView，解决“缓存 hook 命中但屏幕仍显示原图”的问题。
-static char LKTLastRefreshImageKey;
-
-static void LKTRefreshIconImageView(id view) {
-    if (!gEnabled || gThemeRoots.count == 0 || !view) return;
-    @autoreleasepool {
-        id icon = LKTIconForView(view);
-        NSString *bid = icon ? LKTBundleIDForIcon(icon) : nil;
-        UIImage *themed = LKTIconForBundle(bid);
-        if (!themed) {
-            if (objc_getAssociatedObject(view, &LKTLastRefreshImageKey)) {
-                objc_setAssociatedObject(view, &LKTLastRefreshImageKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            }
-            return;
-        }
-        UIImage *last = objc_getAssociatedObject(view, &LKTLastRefreshImageKey);
-        if (last == themed) return;
-        objc_setAssociatedObject(view, &LKTLastRefreshImageKey, themed, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        LKTStat(@"SBIconImageView.layoutRefresh", YES);
-        __weak id weakView = view;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            @try {
-                id v = weakView;
-                if (![v isKindOfClass:[UIView class]]) return;
-                id imageView = nil;
-                for (NSString *key in @[@"_iconImageView", @"iconImageView", @"_imageView", @"imageView"]) {
-                    @try {
-                        id candidate = [v valueForKey:key];
-                        if (candidate && candidate != v && [candidate isKindOfClass:[UIImageView class]]) {
-                            imageView = candidate;
-                            break;
-                        }
-                    } @catch (NSException *e) { (void)e; }
-                }
-                if (imageView) {
-                    [(UIImageView *)imageView setImage:themed];
-                    [(UIView *)imageView setNeedsLayout];
-                    [(UIView *)imageView setNeedsDisplay];
-                }
-                [(UIView *)v setNeedsLayout];
-                [(UIView *)v setNeedsDisplay];
-            } @catch (NSException *e) { (void)e; }
-        });
-    }
-}
-
-@interface SBIconImageView : UIView
-@end
-
-%hook SBIconImageView
-- (void)layoutSubviews {
-    %orig;
-    LKTRefreshIconImageView(self);
-}
-
-- (void)didMoveToWindow {
-    %orig;
-    LKTRefreshIconImageView(self);
-}
-
-// 最终绘制兜底：部分 iOS 版本不会重新读取 contentsImage，而是沿用已有图层。
-// 在真正的绘制入口直接画主题图，避免“缓存命中但屏幕不变”。
-- (void)drawRect:(CGRect)rect {
-    if (gEnabled && gThemeRoots.count > 0) {
-        id icon = LKTIconForView(self);
-        NSString *bid = icon ? LKTBundleIDForIcon(icon) : nil;
-        UIImage *themed = LKTIconForBundle(bid);
-        LKTStat(@"SBIconImageView.drawRect", themed != nil);
-        if (themed) {
-            LKTApplyThemeMask(self, bid);
-            [themed drawInRect:self.bounds];
-            return;
-        }
-        if (gMaskIndex.count) LKTClearThemeMask(self);
-    }
-    %orig;
-}
-%end
-
-%hook UIImageView
-- (void)setImage:(UIImage *)image {
-    if (gEnabled && gThemeRoots.count > 0) {
-        id owner = LKTIconViewOwner(self);
-        if (owner) {
-            id icon = LKTIconForView(owner);
-            NSString *bid = icon ? LKTBundleIDForIcon(icon) : nil;
-            UIImage *themed = LKTIconForBundle(bid);
-            LKTStat(@"IV.setImage", themed != nil);
-            if (gDiagEnabled && gTraceEnabled) {
-                LKTTrace(@"IV.setImage view=%@ owner=%@ iconCls=%@ bid=%@ match=%d",
-                         NSStringFromClass([self class]), NSStringFromClass([owner class]),
-                         icon ? NSStringFromClass([icon class]) : @"(nil)",
-                         bid ?: @"?", themed ? 1 : 0);
-            }
-            if (themed) {
-                %orig(themed);
-                return;
-            }
-        }
-    }
-    %orig;
-}
-%end
-
-// ================= 资源路径重定向（SnowBoard 同款思路） =================
-// 有些系统图片不走 imageNamed:，而是直接通过 NSBundle 取 png 路径；
-// 命中主题 UI/<name>.png 时把路径指到主题文件，图片加载即自动替换。
+// ================= UI 图片资源路径重定向（SnowBoard aaaSnowBoardUISB 同款） =================
 %hook NSBundle
 - (NSString *)pathForResource:(NSString *)name ofType:(NSString *)ext {
     if (ext.length == 0 || [ext caseInsensitiveCompare:@"png"] == NSOrderedSame) {
@@ -1445,7 +969,6 @@ static void LKTRefreshIconImageView(id view) {
     }
     return %orig;
 }
-
 - (NSString *)pathForResource:(NSString *)name ofType:(NSString *)ext inDirectory:(NSString *)subpath {
     if (ext.length == 0 || [ext caseInsensitiveCompare:@"png"] == NSOrderedSame) {
         NSString *bid = nil;
@@ -1457,16 +980,34 @@ static void LKTRefreshIconImageView(id view) {
 }
 %end
 
-// ================= 资源目录（_UIAssetManager）图片替换 =================
 %hook _UIAssetManager
-- (UIImage *)imageNamed:(NSString *)name configuration:(id)configuration cachingOptions:(unsigned long long)cachingOptions attachCatalogImage:(BOOL)attachCatalogImage {
-    UIImage *themed = LKTImageNamed(name);
-    if (themed) return themed;
+- (UIImage *)imageNamed:(NSString *)name configuration:(id)configuration cachingOptions:(unsigned long long)options attachCatalogImage:(BOOL)attach {
+    UIImage *t = LKTImageNamed(name);
+    if (t) return t;
     return %orig;
 }
 %end
 
-#endif // ===== 关闭图标/遮罩/UI 图片 hook 结束；仅保留下方配色 hook =====
+// ================= 图标模型层：SBLeafIcon / SBApplicationIcon（SnowBoard SnowBoardBase 同款） =================
+// generateIconImage: 签名简单（1 个 int 参数），SnowBoard 1.5.50 已验证，arm64e 安全。
+// %orig 由 Substrate 沿继承链分派，不会自我递归。
+%hook SBLeafIcon
+- (UIImage *)generateIconImage:(int)format {
+    NSString *bid = LKTBundleIDForIcon(self);
+    UIImage *t = LKTThemedIconForBid(bid);
+    if (t) return t;
+    return %orig;
+}
+%end
+
+%hook SBApplicationIcon
+- (UIImage *)generateIconImage:(int)format {
+    NSString *bid = LKTBundleIDForIcon(self);
+    UIImage *t = LKTThemedIconForBid(bid);
+    if (t) return t;
+    return %orig;
+}
+%end
 
 // 热重载通知回调（不依赖图标 hook，安全版仍需保留，供设置面板即时生效配色）
 static void LKTReloadNotification(CFNotificationCenterRef center, void *observer, CFStringRef name, const void *object, CFDictionaryRef userInfo) {
