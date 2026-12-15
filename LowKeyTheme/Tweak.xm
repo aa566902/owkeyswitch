@@ -17,7 +17,7 @@
 #define LKT_THEMES_DIR_LEGACY @"/var/mobile/Library/Application Support/LowKeyTheme/Themes"
 #define LKT_DIAG_DIR          @"/var/jb/Library/LowKeyTheme/diag"
 
-#define LKT_VERSION           "1.7.14"
+#define LKT_VERSION           "1.7.15"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -1465,9 +1465,16 @@ static UIImage *LKTThemedIconForBid(NSString *bid) {
 }
 - (UIImage *)initWithContentsOfFile:(NSString *)path {
     if (!tLKTLoading) {
+        // init 方法必须返回 +1 的所有权对象：不能直接返回缓存里的 +0 图片，
+        // 否则调用方按 init 约定释放时会 over-release，UIImageView dealloc 时崩。
         UIImage *t = LKTSystemImageForPath(path);
         LKTStat(@"ui.initWithContentsOfFile:", t != nil);
-        if (t) return t;
+        if (t) {
+            UIImage *owned = t.CGImage
+                ? [[UIImage alloc] initWithCGImage:t.CGImage scale:t.scale orientation:t.imageOrientation]
+                : nil;
+            if (owned) return owned;
+        }
     }
     return %orig;
 }
