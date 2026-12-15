@@ -959,7 +959,7 @@ static BOOL LKTSelectorLooksLikeIconImage(NSString *sel) {
     return NO;
 }
 
-static void LKTInstallIconCacheHooks(void) {
+static void __attribute__((unused)) LKTInstallIconCacheHooks(void) {
     unsigned int num = 0;
     Class *classes = objc_copyClassList(&num);
     if (!classes) return;
@@ -1062,7 +1062,7 @@ static id LKTIconViewImageGetterHook(id self, SEL _cmd) {
     return orig ? ((id (*)(id, SEL))(void *)orig)(self, _cmd) : nil;
 }
 
-static void LKTInstallIconViewHooks(void) {
+static void __attribute__((unused)) LKTInstallIconViewHooks(void) {
     Class ivCls = NSClassFromString(@"SBIconImageView");
     if (!ivCls) return;
     NSArray<NSString *> *sels = @[@"generateImage", @"displayedImage", @"contentsImage",
@@ -1162,7 +1162,7 @@ static id LKTIconModelNoArgHook(id self, SEL _cmd) {
     return orig ? ((id (*)(id, SEL))(void *)orig)(self, _cmd) : nil;
 }
 
-static void LKTInstallSafeModelHooks(void) {
+static void __attribute__((unused)) LKTInstallSafeModelHooks(void) {
     // 安全模式修复：恢复 v1.7.2 的精确 hook 范围。
     // 不再遍历 SBApplicationIcon / SBIconImageView 的所有后代类，避免父子类同时 hook
     // 后，子类原实现调用 [super ...] 造成无限递归并崩溃 SpringBoard。
@@ -1501,9 +1501,15 @@ static void LKTRefreshIconImageView(id view) {
         gHookedNames = [NSMutableArray array];
         gStats = [NSMutableDictionary dictionary];
         LKTLoadConfig();
-        LKTInstallIconCacheHooks();
-        LKTInstallIconViewHooks();
-        if (gEnabled) LKTInstallSafeModelHooks();
+        // ===== v1.7.9 安全模式根治 =====
+        // 移除 3 个“运行时遍历所有类 + 强制替换方法实现”的动态 hook：
+        //   LKTInstallIconCacheHooks / LKTInstallIconViewHooks / LKTInstallSafeModelHooks
+        // 它们靠 LKTOrigFor 按 self 的类深度“跨类”找原实现。父类与子类命中同一个
+        // selector 时，子类原实现内部的 [super ...] 会再次进入 hook，LKTOrigFor
+        // 又取回子类 orig，形成无限递归 → 栈溢出 → SpringBoard 崩溃。
+        // “点开文件夹”会创建 SBFolderIconImageView 等子类视图，精准踩中该递归。
+        // 图标 / 遮罩 / 系统UI 全部改由下方标准 Logos %hook 完成
+        // （与 SnowBoard 同款：%orig 由注入运行时安全管理，不递归）。
         if (gDiagEnabled) {
             LKTPrepareDiagDumps();
             LKTWriteDiag();
