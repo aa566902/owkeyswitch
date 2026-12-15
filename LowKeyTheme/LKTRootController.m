@@ -4,6 +4,8 @@
 #import <CoreFoundation/CoreFoundation.h>
 #import <notify.h>
 #import <spawn.h>
+#import <dispatch/dispatch.h>
+#import <objc/runtime.h>
 #include <stdlib.h>
 
 #import "LKTPrefs.h"
@@ -157,6 +159,97 @@ static void LKTPublishState(BOOL enabled, NSString *themeName) {
                                          NULL, NULL, true);
 }
 
+#pragma mark - 诊断信息
+
+static NSString *LKTBuildDiagnosticsReport(void) {
+    NSMutableString *r = [NSMutableString string];
+    NSDateFormatter *df = [[NSDateFormatter alloc] init];
+    df.dateFormat = @"yyyy-MM-dd HH:mm:ss";
+    [r appendFormat:@"LowKeyTheme 诊断报告 %@\n", [df stringFromDate:[NSDate date]]];
+    BOOL enabled = LKTReadPrefBool(@"Enabled");
+    BOOL diag = LKTReadPrefBool(@"Diagnostics");
+    NSString *theme = LKTReadPrefString(@"LKTTheme");
+    [r appendFormat:@"设置：Enabled=%d Diagnostics=%d 主题=%@\n", enabled ? 1 : 0, diag ? 1 : 0, theme ?: @"(无)"];
+
+    NSFileManager *fm = LKTFileManager();
+    NSString *jbDir = @"/var/jb/Library/LowKeyTheme/Themes";
+    NSString *lgDir = @"/var/mobile/Library/Application Support/LowKeyTheme/Themes";
+    [r appendFormat:@"目录：JB存在=%d JB可写=%d Legacy存在=%d Legacy可写=%d\n",
+        [fm fileExistsAtPath:jbDir] ? 1 : 0, [fm isWritableFileAtPath:jbDir] ? 1 : 0,
+        [fm fileExistsAtPath:lgDir] ? 1 : 0, [fm isWritableFileAtPath:lgDir] ? 1 : 0];
+
+    Class sbhCls = NSClassFromString(@"SBHIconImageCache");
+    BOOL hasIcon = sbhCls && class_getInstanceMethod(sbhCls, NSSelectorFromString(@"iconImageForIcon:")) != NULL;
+    BOOL hasImage = sbhCls && class_getInstanceMethod(sbhCls, NSSelectorFromString(@"imageForIcon:")) != NULL;
+    BOOL hasWithOpts = sbhCls && class_getInstanceMethod(sbhCls, NSSelectorFromString(@"iconImageForIcon:withOptions:")) != NULL;
+    [r appendFormat:@"Preferences进程：SBHIconImageCache=%d iconImageForIcon=%d imageForIcon=%d withOptions=%d\n",
+        sbhCls != NULL ? 1 : 0, hasIcon ? 1 : 0, hasImage ? 1 : 0, hasWithOpts ? 1 : 0];
+
+    NSString *root = theme ? LKTThemeDirectoryForName(theme) : nil;
+    if (root) {
+        NSDictionary *plist = LKTThemePlistForName(theme) ?: @{};
+        id display = plist[@"DisplayName"];
+        id colors = plist[@"Colors"];
+        NSUInteger colorCount = [colors isKindOfClass:[NSDictionary class]] ? [(NSDictionary *)colors count] : 0;
+        [r appendFormat:@"主题根目录：%@\nDisplayName=%@ plist键=%@ Colors=%lu\n",
+            root, [display isKindOfClass:[NSString class]] ? display : @"(无)",
+            [[[plist allKeys] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@","],
+            (unsigned long)colorCount];
+        NSArray *top = [[fm contentsOfDirectoryAtPath:root error:NULL] sortedArrayUsingSelector:@selector(compare:)];
+        [r appendFormat:@"顶层内容：%@\n", [top componentsJoinedByString:@", "]];
+        for (NSString *sub in @[@"Icons", @"IconBundles", @"UI"]) {
+            NSString *dir = [root stringByAppendingPathComponent:sub];
+            NSArray *files = [[fm contentsOfDirectoryAtPath:dir error:NULL] sortedArrayUsingSelector:@selector(compare:)];
+            NSMutableArray *images = [NSMutableArray array];
+            for (NSString *f in files) {
+                NSString *ext = f.pathExtension.lowercaseString;
+                if ([ext isEqualToString:@"png"] || [ext isEqualToString:@"jpg"] || [ext isEqualToString:@"jpeg"]) {
+                    [images addObject:f];
+                }
+            }
+            [r appendFormat:@"%@/：%lu 张", sub, (unsigned long)images.count];
+            if (images.count > 0) {
+                NSUInteger n = MIN(images.count, (NSUInteger)10);
+                NSArray *sample = [images subarrayWithRange:NSMakeRange(0, n)];
+                [r appendFormat:@"，示例：%@", [sample componentsJoinedByString:@", "]];
+            }
+            [r appendString:@"\n"];
+        }
+    } else {
+        [r appendString:@"主题根目录：未找到\n"];
+    }
+
+    // 各注入进程的诊断文件
+    NSString *dir = @"/var/jb/Library/LowKeyTheme/diag";
+    NSArray<NSString *> *files = [[fm contentsOfDirectoryAtPath:dir error:NULL] sortedArrayUsingSelector:@selector(compare:)];
+    [r appendString:@"\n--- 注入进程状态 ---\n"];
+    if (files.count == 0) [r appendString:@"(暂无，需开启诊断并重启桌面后生成)\n"];
+    for (NSString *f in files) {
+        if (![f.pathExtension.lowercaseString isEqualToString:@"txt"]) continue;
+        if ([f isEqualToString:@"report.txt"]) continue;
+        NSString *c = [NSString stringWithContentsOfFile:[dir stringByAppendingPathComponent:f]
+                                                encoding:NSUTF8StringEncoding error:NULL];
+        if (c.length == 0) continue;
+        [r appendFormat:@"[%@]\n%@\n", f.stringByDeletingPathExtension, c];
+    }
+    return r;
+}
+
+static void LKTGenerateAndWriteDiagnosticsReport(void) {
+    NSString *dir = @"/var/jb/Library/LowKeyTheme/diag";
+    [LKTFileManager() createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:NULL];
+    NSString *text = LKTBuildDiagnosticsReport();
+    [text writeToFile:[dir stringByAppendingPathComponent:@"report.txt"]
+           atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+}
+
+static void LKTDiagWrite(NSString *name, NSString *text) {
+    NSString *dir = @"/var/jb/Library/LowKeyTheme/diag";
+    [LKTFileManager() createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:NULL];
+    NSString *p = [dir stringByAppendingPathComponent:name];
+    [text writeToFile:p atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+}
+
 #pragma mark - 颜色与预览图
 
 static UIColor *LKTColorFromHex(NSString *hex) {
@@ -265,6 +358,7 @@ static UIImage *LKTPreviewImageForTheme(NSString *name) {
 @implementation LKTRootController {
     UITableView *_table;
     BOOL         _enabled;
+    BOOL         _diagnostics;
     NSString    *_themeName;
     NSArray<NSString *> *_themes;
     NSMutableDictionary<NSString *, UIImage *> *_previewCache;
@@ -297,6 +391,7 @@ static UIImage *LKTPreviewImageForTheme(NSString *name) {
 
 - (void)loadState {
     _enabled = LKTReadPrefBool(@"Enabled");
+    _diagnostics = LKTReadPrefBool(@"Diagnostics");
     _themeName = LKTReadPrefString(@"LKTTheme");
     _themes = LKTThemeNames();
     if (_themeName && ![_themes containsObject:_themeName]) {
@@ -315,9 +410,9 @@ static UIImage *LKTPreviewImageForTheme(NSString *name) {
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    if (section == LKTSectionMaster) return 1;
+    if (section == LKTSectionMaster) return 2;
     if (section == LKTSectionThemes) return MAX((NSInteger)_themes.count, 1);
-    if (section == LKTSectionActions) return 2;
+    if (section == LKTSectionActions) return 2 + (_diagnostics ? 1 : 0);
     return 0;
 }
 
@@ -333,7 +428,7 @@ static UIImage *LKTPreviewImageForTheme(NSString *name) {
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     switch (section) {
         case LKTSectionMaster:
-            return @"从 ZIP 导入主题会自动开启并选中该主题；关闭开关则恢复系统原生外观。";
+            return @"从 ZIP 导入主题会自动开启并选中该主题；关闭开关则恢复系统原生外观。“运行诊断报告”默认关闭，开启后收集引擎状态，关闭时自动删除诊断数据。";
         case LKTSectionThemes:
             if (_themes.count == 0) return @"还没有导入主题。点下方“从 ZIP 导入主题”即可添加并立即生效。";
             return @"点击任意主题立即应用，无需注销；桌面图标若因缓存未刷新，可点下方“重启桌面”。";
@@ -351,11 +446,19 @@ static UIImage *LKTPreviewImageForTheme(NSString *name) {
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
     if (indexPath.section == LKTSectionMaster) {
-        LKTSwitchCell *cell = (LKTSwitchCell *)[self reusableCellOfClass:[LKTSwitchCell class] identifier:@"master"];
-        [cell configureTitle:@"启用主题" subtitle:_themeName ? [NSString stringWithFormat:@"当前：%@", _themeName] : @"尚未选择主题"];
-        [cell setOn:_enabled animated:NO];
         __weak typeof(self) weakSelf = self;
-        cell.onToggle = ^(BOOL on) { [weakSelf handleEnabledChanged:on]; };
+        if (indexPath.row == 0) {
+            LKTSwitchCell *cell = (LKTSwitchCell *)[self reusableCellOfClass:[LKTSwitchCell class] identifier:@"master"];
+            [cell configureTitle:@"启用主题" subtitle:_themeName ? [NSString stringWithFormat:@"当前：%@", _themeName] : @"尚未选择主题"];
+            [cell setOn:_enabled animated:NO];
+            cell.onToggle = ^(BOOL on) { [weakSelf handleEnabledChanged:on]; };
+            return cell;
+        }
+        LKTSwitchCell *cell = (LKTSwitchCell *)[self reusableCellOfClass:[LKTSwitchCell class] identifier:@"diagSwitch"];
+        [cell configureTitle:@"运行诊断报告"
+                    subtitle:_diagnostics ? @"诊断进行中，关闭后自动删除报告" : @"默认关闭；开启后收集引擎与主题诊断信息"];
+        [cell setOn:_diagnostics animated:NO];
+        cell.onToggle = ^(BOOL on) { [weakSelf handleDiagnosticsChanged:on]; };
         return cell;
     }
     if (indexPath.section == LKTSectionThemes) {
@@ -390,8 +493,10 @@ static UIImage *LKTPreviewImageForTheme(NSString *name) {
     LKTActionCell *cell = (LKTActionCell *)[self reusableCellOfClass:[LKTActionCell class] identifier:@"action"];
     if (indexPath.row == 0) {
         [cell configureTitle:@"从 ZIP 导入主题" accent:[UIColor systemBlueColor]];
-    } else {
+    } else if (indexPath.row == 1) {
         [cell configureTitle:@"重启桌面（刷新图标缓存）" accent:[UIColor systemRedColor]];
+    } else {
+        [cell configureTitle:@"查看诊断报告" accent:[UIColor systemBlueColor]];
     }
     return cell;
 }
@@ -410,8 +515,13 @@ static UIImage *LKTPreviewImageForTheme(NSString *name) {
         if (_themes.count == 0) return;
         [self applyTheme:_themes[(NSUInteger)indexPath.row]];
     } else if (indexPath.section == LKTSectionActions) {
-        if (indexPath.row == 0) [self presentImportPicker];
-        else [self respring];
+        if (indexPath.row == 0) {
+            [self presentImportPicker];
+        } else if (indexPath.row == 1) {
+            [self respring];
+        } else {
+            [self showDiagnosticsReport];
+        }
     }
 }
 
@@ -425,6 +535,41 @@ static UIImage *LKTPreviewImageForTheme(NSString *name) {
     LKTPublishState(_enabled, _themeName);
     [self loadState];
     [_table reloadData];
+}
+
+- (void)handleDiagnosticsChanged:(BOOL)on {
+    _diagnostics = on;
+    LKTWritePref(@"Diagnostics", @(on));
+    if (on) {
+        LKTGenerateAndWriteDiagnosticsReport();
+        LKTPublishState(_enabled, _themeName);
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            if (!weakSelf) return;
+            [weakSelf reloadSpecifiers];
+            if (LKTReadPrefBool(@"Diagnostics")) LKTGenerateAndWriteDiagnosticsReport();
+        });
+    } else {
+        LKTPublishState(_enabled, _themeName);
+        [LKTFileManager() removeItemAtPath:@"/var/jb/Library/LowKeyTheme/diag" error:NULL];
+    }
+    [self loadState];
+    [_table reloadData];
+}
+
+- (void)showDiagnosticsReport {
+    LKTGenerateAndWriteDiagnosticsReport();
+    NSString *report = LKTBuildDiagnosticsReport();
+    NSString *shown = report.length > 3500 ? [[report substringToIndex:3500] stringByAppendingString:@"\n...(已截断，复制可获取全文)"] : report;
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"诊断报告"
+                                                                   message:shown
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"复制全文" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        [UIPasteboard generalPasteboard].string = report;
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)applyTheme:(NSString *)name {
@@ -536,19 +681,28 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
         @[@"/var/jb/usr/bin/killall",  @[@"killall", @"-9", @"SpringBoard"]],
         @[@"/usr/bin/killall",         @[@"killall", @"-9", @"SpringBoard"]]
     ];
+    NSMutableString *log = [NSMutableString string];
     for (NSArray *attempt in attempts) {
         NSString *path = (NSString *)attempt[0];
         NSArray *args = (NSArray *)attempt[1];
-        if (![LKTFileManager() fileExistsAtPath:path]) continue;
+        if (![LKTFileManager() fileExistsAtPath:path]) {
+            [log appendFormat:@"%@ : 不存在\n", path];
+            continue;
+        }
         char **argv = calloc(args.count + 1, sizeof(char *));
-        if (!argv) return;
+        if (!argv) {
+            [log appendFormat:@"%@ : 内存分配失败\n", path];
+            break;
+        }
         for (NSUInteger i = 0; i < args.count; i++) argv[i] = (char *)[args[i] UTF8String];
         argv[args.count] = NULL;
         pid_t pid = 0;
         int rc = posix_spawn(&pid, [path UTF8String], NULL, NULL, argv, environ);
         free(argv);
-        if (rc == 0) return;
+        [log appendFormat:@"%@ : rc=%d\n", path, rc];
+        if (rc == 0) break;
     }
+    LKTDiagWrite(@"zz_respring.txt", log);
 }
 
 @end
