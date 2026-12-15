@@ -17,7 +17,7 @@
 #define LKT_THEMES_DIR_LEGACY @"/var/mobile/Library/Application Support/LowKeyTheme/Themes"
 #define LKT_DIAG_DIR          @"/var/jb/Library/LowKeyTheme/diag"
 
-#define LKT_VERSION           "1.7.20"
+#define LKT_VERSION           "1.7.21"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -70,6 +70,7 @@ static dispatch_queue_t gDiagQueue = NULL;
 static NSString *gPendingDiagText = nil;
 static NSString *gPendingDiagPath = nil;
 static BOOL gDiagScheduled = NO;
+static BOOL gDiagForceSync = NO; // 报告/诊断被读取前强制同步写盘，避免读到启动时的旧快照
 static NSString     *gDiagCuiInfo = nil;
 static dispatch_source_t gDiagTimer = NULL;
 static BOOL          gCoreProc = NO;      // SpringBoard / Preferences / Spotlight（写诊断）
@@ -521,6 +522,11 @@ static void LKTWriteDiag(void) {
             [text appendString:@"trace=(空)\n"];
         }
         NSString *path = [LKT_DIAG_DIR stringByAppendingPathComponent:[safe stringByAppendingString:@".txt"]];
+        // 报告读取前强制同步写盘，确保读到的是当前最新统计而不是启动时的空快照。
+        if (gDiagForceSync) {
+            [text writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+            return;
+        }
         // 异步写盘，避免在设置/SpringBoard 主线程同步写大文件造成卡顿；
         // 多次写入合并为一次（只保留最新快照）。
         @synchronized(gStats) {
@@ -549,6 +555,14 @@ static void LKTWriteDiag(void) {
             }
         });
     }
+}
+
+// 供设置页生成诊断报告前调用：把本进程当前统计同步刷到 diag 文件
+void LKTFlushDiagnosticSnapshot(void) {
+    if (!gDiagEnabled) return;
+    gDiagForceSync = YES;
+    LKTWriteDiag();
+    gDiagForceSync = NO;
 }
 
 // ---------- 图标索引 ----------
@@ -926,17 +940,8 @@ static void LKTLoadConfig(void) {
     [gTrace removeAllObjects];
     gTraceFull = NO;
     if (!gStats) gStats = [NSMutableDictionary dictionary];
-    @synchronized(gStats) {
-        [gStats removeAllObjects];
-        [gUIMissNames removeAllObjects];
-        [gUIReqNames removeAllObjects];
-        [gIconReqNames removeAllObjects];
-        [gUIPathNames removeAllObjects];
-        [gUIReqIndex removeAllObjects];
-        [gUIPathSeen removeAllObjects];
-        [gUIMissSeen removeAllObjects];
-        [gIconReqSeen removeAllObjects];
-    }
+    // 说明：v1.7.21 起配置重载不再清空诊断统计/请求记录，
+    // 保证诊断报告随时能看到该进程启动以来的完整命中情况（否则刚切换主题/重载后报告为空）。
     [gColorCache removeAllObjects];
     [gImageCache removeAllObjects];
     LKTWriteDiag();
@@ -1337,10 +1342,28 @@ static NSArray<NSString *> *LKTCandidateBundleIDsForPath(NSString *path) {
             if (![base.lowercaseString hasPrefix:@"com.apple."]) {
                 add([@"com.apple." stringByAppendingString:base]);
             }
+            // 系统框架名与主题 Bundles 目录常见命名不一致：补别名
+            NSString *bl = base.lowercaseString;
+            if ([bl containsString:@"preferencesui"] || [bl containsString:@"preferences-ui"]) {
+                add(@"com.apple.preferences-ui-framework");
+                add(@"preferencesui");
+            }
+            if ([bl isEqualToString:@"preferences"] || [bl containsString:@"preferences-framework"]) {
+                add(@"com.apple.preferences");
+                add(@"com.apple.preferences-framework");
+                add(@"com.apple.preferences-ui-framework");
+                add(@"preferences");
+            }
+            if ([bl isEqualToString:@"uikitcore"] || [bl isEqualToString:@"uikit"]) {
+                add(@"com.apple.uikit");
+                add(@"uikit");
+            }
         }
     }
-    if ([path rangeOfString:@"/PreferenceBundles/"].location != NSNotFound ||
-        [path rangeOfString:@"/Preferences.app/"].location != NSNotFound) {
+    NSString *lowerPath = path.lowercaseString;
+    if ([lowerPath containsString:@"/preferences.app/"] ||
+        [lowerPath containsString:@"/preferencebundles/"] ||
+        [lowerPath containsString:@"/preferencesui"]) {
         add(@"com.apple.preferences");
         add(@"com.apple.preferences-ui-framework");
         add(@"com.apple.preferences-framework");

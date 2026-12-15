@@ -7,6 +7,7 @@
 #import <dispatch/dispatch.h>
 #import <objc/runtime.h>
 #include <stdlib.h>
+#include <dlfcn.h>
 
 #import "LKTPrefs.h"
 #import "LKTCells.h"
@@ -312,8 +313,15 @@ static NSString *LKTBuildDiagnosticsReport(void) {
     return r;
 }
 
+static void LKTFlushInjectedDiagnostics(void) {
+    // 注入端（LowKeyTheme.dylib）当前进程统计可能还在异步队列里，读取前先同步刷新一次
+    void (*flush)(void) = (void (*)(void))dlsym(RTLD_DEFAULT, "LKTFlushDiagnosticSnapshot");
+    if (flush) flush();
+}
+
 static void LKTGenerateAndWriteDiagnosticsReport(void) {
     NSString *dir = @"/var/jb/Library/LowKeyTheme/diag";
+    LKTFlushInjectedDiagnostics();
     [LKTFileManager() createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:NULL];
     NSString *text = LKTBuildDiagnosticsReport();
     [text writeToFile:[dir stringByAppendingPathComponent:@"report.txt"]
@@ -733,6 +741,7 @@ static UIImage *LKTPreviewImageForTheme(NSString *name) {
 }
 
 - (void)showDiagnosticsReport {
+    LKTFlushInjectedDiagnostics();
     LKTGenerateAndWriteDiagnosticsReport();
     NSString *report = LKTBuildDiagnosticsReport();
     NSString *shown = report.length > 3500 ? [[report substringToIndex:3500] stringByAppendingString:@"\n...(已截断，复制可获取全文)"] : report;
