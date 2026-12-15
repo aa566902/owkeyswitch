@@ -30,7 +30,7 @@
 #define LKT_THEMES_DIR_SB_ROOT   @"/var/mobile/Library/Themes"
 #define LKT_DIAG_DIR          @"/var/jb/Library/LowKeyTheme/diag"
 
-#define LKT_VERSION           "1.7.36"
+#define LKT_VERSION           "1.7.37"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -2955,14 +2955,15 @@ static UIImage *LKTThemedIconForBid(NSString *bid) {
     }
     return %orig;
 }
-- (UIImage *)initWithContentsOfFile:(NSString *)path {
+// v1.7.37 重要：Logos 生成的 hook 是普通 C 函数，ARC 不知道它是 init 家族方法。
+// 若返回类型写成 UIImage*，ARC 会把 +1 对象按 +0 处理并额外 autorelease 一次；
+// 调用方又按 init 约定 release 一次，导致对象被多释放（refcount 归零），
+// gImageKeep 里留下悬挂指针，下次替换同名 key 时在 setObject 内部 objc_release 崩溃
+// （Preferences 设置图标加载、Filza 选中等界面的 EXC_BAD_ACCESS/SIGABRT）。
+// 这里把返回类型声明成 void*，用 __bridge_retained 精确转移 +1 所有权，绕过 ARC 的返回约定。
+- (void *)initWithContentsOfFile:(NSString *)path {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
-    // init 家族方法必须返回 +1 的所有权对象：
-    //  - 不能调用 %orig 后再替换（ARC + Logos hook 下会把系统原图多释放一次 -> UIImageView dealloc 闪退）；
-    //  - 不能返回缓存里的 +0 对象（调用方按 init 约定释放会 over-release）。
-    // 因此这里直接构造一个新的 +1 UIImage 返回，并由 gImageKeep/gPathCache 永久强持有，
-    // 与 1.7.15-1.7.17 写法一致（已验证不崩），既覆盖设置里的路径图片加载，也不会 UAF。
     if (!tLKTLoading) {
         UIImage *t = LKTSystemImageForPath(path);
         LKTStat(@"ui.initWithContentsOfFile:", t != nil);
@@ -2973,7 +2974,7 @@ static UIImage *LKTThemedIconForBid(NSString *bid) {
                 : nil;
             if (owned) {
                 LKTKeepImage([NSString stringWithFormat:@"init|%@", path ?: @""], owned);
-                return owned;
+                return (__bridge_retained void *)owned;
             }
         }
     }
@@ -3618,8 +3619,9 @@ static UIImage *LKTThemedActivityImage(id activity) {
 
 %group PrefsVCHooks
 %hook PSUIPrefsListController
-- (id)init {
-    id r = %orig;
+// 同 initWithContentsOfFile:，init 家族 hook 必须绕过 ARC 的 +0 返回约定，避免多释放
+- (void *)init {
+    void *r = %orig;
     LKTInstallSettingsHooks();
     return r;
 }
