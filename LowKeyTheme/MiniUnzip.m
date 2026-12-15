@@ -123,7 +123,6 @@ static BOOL ZFindThemeRootInDir(NSString *dir, NSInteger depth, NSString **outRo
 }
 
 BOOL LKTUnzipDataNamed(NSData *data, NSString *destDir, NSString *themeName, NSError **error) {
-#define ZFAILMSG(msg) do { if (error) *error = ZErrorMsg(msg); goto fail; } while (0)
     if (error) *error = nil;
     NSString *tmp = nil;
     if (!data || data.length == 0) {
@@ -166,7 +165,7 @@ BOOL LKTUnzipDataNamed(NSData *data, NSString *destDir, NSString *themeName, NSE
             cdOff  = zu64(z64 + 48);
         }
     }
-    if (cdOff >= len) {
+    if (cdOff >= len || cdSize > len) {
         if (error) *error = ZErrorMsg(@"ZIP 结构损坏：中央目录偏移越界");
         return NO;
     }
@@ -191,7 +190,7 @@ BOOL LKTUnzipDataNamed(NSData *data, NSString *destDir, NSString *themeName, NSE
     for (uint64_t i = 0; i < count; i++) {
         if (c + 46 > end || zu32(c) != ZSIG_CENTRAL) {
             if (error) *error = ZErrorMsg([NSString stringWithFormat:@"ZIP 中央目录损坏（第 %llu 项）", (unsigned long long)i]);
-            goto fail;
+            { ZCleanTmp(tmp); return NO; }
         }
         uint16_t flag    = zu16(c + 8);
         uint16_t method  = zu16(c + 10);
@@ -203,7 +202,7 @@ BOOL LKTUnzipDataNamed(NSData *data, NSString *destDir, NSString *themeName, NSE
         uint64_t localOff = zu32(c + 42);
         if (c + 46 + nameLen + extraLen + commentLen > end) {
             if (error) *error = ZErrorMsg(@"ZIP 中央目录条目越界");
-            goto fail;
+            { ZCleanTmp(tmp); return NO; }
         }
         NSString *name = ZName(c + 46, nameLen, (flag & 0x800) != 0);
 
@@ -232,7 +231,7 @@ BOOL LKTUnzipDataNamed(NSData *data, NSString *destDir, NSString *themeName, NSE
         if (ZIsJunkPath(name)) continue;
         if (!ZPathSafe(tmp, name)) {
             if (error) *error = ZErrorMsg(@"ZIP 内含不安全路径，已中止导入");
-            goto fail;
+            { ZCleanTmp(tmp); return NO; }
         }
 
         NSString *full = [tmp stringByAppendingPathComponent:name];
@@ -243,27 +242,27 @@ BOOL LKTUnzipDataNamed(NSData *data, NSString *destDir, NSString *themeName, NSE
 
         if ((flag & 0x8) && csize == 0 && usize != 0) {
             if (error) *error = ZErrorMsg(@"ZIP 使用了不支持的流式压缩（缺少条目大小），请用文件 App 重新压缩");
-            goto fail;
+            { ZCleanTmp(tmp); return NO; }
         }
         if (localOff + 30 > len) {
             if (error) *error = ZErrorMsg(@"ZIP 本地文件头越界");
-            goto fail;
+            { ZCleanTmp(tmp); return NO; }
         }
         const uint8_t *l = p + localOff;
         if (zu32(l) != ZSIG_LOCAL) {
             if (error) *error = ZErrorMsg(@"ZIP 本地文件头损坏");
-            goto fail;
+            { ZCleanTmp(tmp); return NO; }
         }
         uint16_t lnameLen = zu16(l + 26);
         uint16_t lextraLen = zu16(l + 28);
         const uint8_t *raw = l + 30 + lnameLen + lextraLen;
         if (raw + csize > end) {
             if (error) *error = ZErrorMsg(@"ZIP 数据区越界（文件可能被截断）");
-            goto fail;
+            { ZCleanTmp(tmp); return NO; }
         }
         if (totalOut + usize > ZMAX_TOTAL_BYTES) {
             if (error) *error = ZErrorMsg(@"ZIP 解压后体积过大，已中止");
-            goto fail;
+            { ZCleanTmp(tmp); return NO; }
         }
 
         [fm createDirectoryAtPath:[full stringByDeletingLastPathComponent]
@@ -280,7 +279,7 @@ BOOL LKTUnzipDataNamed(NSData *data, NSString *destDir, NSString *themeName, NSE
             memset(&zs, 0, sizeof(zs));
             if (inflateInit2(&zs, -MAX_WBITS) != Z_OK) {
                 if (error) *error = ZErrorMsg(@"zlib 初始化失败");
-                goto fail;
+                { ZCleanTmp(tmp); return NO; }
             }
             zs.next_in = (Bytef *)raw;
             zs.avail_in = (uInt)csize;
@@ -309,18 +308,18 @@ BOOL LKTUnzipDataNamed(NSData *data, NSString *destDir, NSString *themeName, NSE
             inflateEnd(&zs);
             if (streamErr && out.length == 0) {
                 if (error) *error = ZErrorMsg([NSString stringWithFormat:@"ZIP 解压失败（%@）", name]);
-                goto fail;
+                { ZCleanTmp(tmp); return NO; }
             }
             outData = out;
         } else {
             if (error) *error = ZErrorMsg([NSString stringWithFormat:@"不支持的 ZIP 压缩方式（method=%u，条目 %@）", method, name]);
-            goto fail;
+            { ZCleanTmp(tmp); return NO; }
         }
 
         totalOut += outData.length;
         if (![outData writeToFile:full atomically:YES]) {
             if (error) *error = ZErrorMsg([NSString stringWithFormat:@"无法写入文件：%@", name]);
-            goto fail;
+            { ZCleanTmp(tmp); return NO; }
         }
     }
 
@@ -341,7 +340,7 @@ BOOL LKTUnzipDataNamed(NSData *data, NSString *destDir, NSString *themeName, NSE
                 @"ZIP 中未找到 theme.plist，也没有 Icons/IconBundles/UI 图标目录。包内顶层内容：%@",
                 shown.count ? [shown componentsJoinedByString:@", "] : @"（空）"]);
         }
-        goto fail;
+        { ZCleanTmp(tmp); return NO; }
     }
 
     // 4. 缺少 theme.plist 时自动生成（兼容 SnowBoard 风格纯图标主题）
@@ -351,7 +350,7 @@ BOOL LKTUnzipDataNamed(NSData *data, NSString *destDir, NSString *themeName, NSE
         NSString *plistPath = [root stringByAppendingPathComponent:@"theme.plist"];
         if (![minimal writeToFile:plistPath atomically:YES]) {
             if (error) *error = ZErrorMsg(@"无法生成 theme.plist");
-            goto fail;
+            { ZCleanTmp(tmp); return NO; }
         }
     }
 
@@ -375,7 +374,7 @@ BOOL LKTUnzipDataNamed(NSData *data, NSString *destDir, NSString *themeName, NSE
     }
     if (![plist isKindOfClass:[NSDictionary class]]) {
         if (error) *error = ZErrorMsg(@"theme.plist 格式无效（需要是字典类型的 plist）");
-        goto fail;
+        { ZCleanTmp(tmp); return NO; }
     }
 
     // 5. 把主题根目录移动到最终目录
@@ -386,16 +385,12 @@ BOOL LKTUnzipDataNamed(NSData *data, NSString *destDir, NSString *themeName, NSE
         if (![fm copyItemAtPath:root toPath:destDir error:&mvErr]) {
             if (error) *error = ZErrorMsg([NSString stringWithFormat:@"无法保存主题：%@",
                                            mvErr.localizedDescription ?: @"未知错误"]);
-            goto fail;
+            { ZCleanTmp(tmp); return NO; }
         }
     }
     [fm removeItemAtPath:tmp error:NULL];
     return YES;
 
-fail:
-    ZCleanTmp(tmp);
-    return NO;
-#undef ZFAILMSG
 }
 
 BOOL LKTUnzipData(NSData *data, NSString *destDir, NSError **error) {
