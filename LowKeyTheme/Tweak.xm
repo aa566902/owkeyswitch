@@ -38,7 +38,7 @@ extern char **environ;
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.112"
+#define LKT_VERSION           "1.7.113"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -119,6 +119,7 @@ static UIImage *(*gOrigNCIconFn)(NSString *bid, long long format, long long styl
 static BOOL          gExtraUIKitHooksInited = NO;
 static BOOL          gEditControlHooksInited = NO;
 static BOOL          gShareUIHooksInited = NO;
+static BOOL          gShareHelperHooksInited = NO;  // v1.7.113：_UIActivityBundleHelper 分享面板 App 图标（SnowBoard 同款）
 static BOOL          gShareActivityHooksInited = NO; // v1.7.97：UIActivity 分享面板图标 hook（独立组，所有进程安装）
 static BOOL          gShareCfgHooksInited = NO;      // v1.7.97：_UIActivityBundleImageConfiguration hook
 static BOOL          gAppProxyHooksInited = NO;      // v1.7.97：LSApplicationProxy 图标 hook
@@ -776,10 +777,10 @@ static void LKTWriteDiag(void) {
          objc_getClass("PKIconImageCache") != NULL, objc_getClass("PSTableCell") != NULL,
          objc_getClass("CUINamedImage") != NULL, objc_getClass("PSUIPrefsListController") != NULL,
          gPKEnterCount, gTCEnterCount, gTCNilCount, gTCNoTextCount];
-        [text appendFormat:@"uk=%d shareui=%d | shareAct=%d shareCfg=%d appProxy=%d apwUtil=%d | clsSwitch=%d clsSlider=%d clsActivity=%d\n",
+        [text appendFormat:@"uk=%d shareui=%d | shareAct=%d shareCfg=%d appProxy=%d apwUtil=%d bHelper=%d | clsSwitch=%d clsSlider=%d clsActivity=%d\n",
          gExtraUIKitHooksInited ? 1 : 0, gShareUIHooksInited ? 1 : 0,
          gShareActivityHooksInited ? 1 : 0, gShareCfgHooksInited ? 1 : 0, gAppProxyHooksInited ? 1 : 0,
-         gAPWUtilHooksInited ? 1 : 0,
+         gAPWUtilHooksInited ? 1 : 0, gShareHelperHooksInited ? 1 : 0,
          objc_getClass("UISwitchModernVisualElement") != NULL,
          objc_getClass("UISlider") != NULL, objc_getClass("UIActivity") != NULL];
         [text appendFormat:@"bbSec=%d ncHook=%d isIc=%d | clsBBSec=%d clsISBI=%d clsISB=%d\n",
@@ -4135,6 +4136,70 @@ static BOOL LKTAppToolsHasCustomIconForBid(NSString *bid) {
     return [gAppToolsCustomBids containsObject:bid.lowercaseString];
 }
 
+// v1.7.113：从文件路径解析 bundleID（分享面板 _UIActivityBundleImageConfiguration 的
+// _bundlePath / NSBundle 路径 / 扩展插件路径都可能是路径而非 bundleID）。
+// 对 .appex / PlugIns 路径优先返回宿主 .app 的 bundleID（主题 App 图标通常按宿主 App 命名）。
+static NSString *LKTBundleIDForFilesystemPath(NSString *s) {
+    if (![s isKindOfClass:[NSString class]] || s.length == 0) return nil;
+    BOOL looksPath = ([s rangeOfString:@"/"].location != NSNotFound ||
+                      [s hasSuffix:@".app"] || [s hasSuffix:@".appex"] || [s hasSuffix:@".bundle"]);
+    if (!looksPath) return nil;
+    @try {
+        NSBundle *b = [NSBundle bundleWithPath:s];
+        if (b.bundleIdentifier.length > 0) return b.bundleIdentifier;
+    } @catch (NSException *e) { (void)e; }
+    // 路径可能指向包内某个文件：取最外层 .app 目录读 Info.plist
+    NSString *appPath = nil;
+    NSMutableString *cur = [NSMutableString string];
+    for (NSString *comp in s.pathComponents) {
+        if (comp.length == 0 || [comp isEqualToString:@"/"]) continue;
+        [cur appendString:@"/"];
+        [cur appendString:comp];
+        if ([comp hasSuffix:@".app"]) appPath = [cur copy];
+    }
+    if (appPath.length) {
+        @try {
+            NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:
+                                  [appPath stringByAppendingPathComponent:@"Info.plist"]];
+            id bid = info[@"CFBundleIdentifier"];
+            if ([bid isKindOfClass:[NSString class]] && [(NSString *)bid length] > 0) return (NSString *)bid;
+        } @catch (NSException *e) { (void)e; }
+    }
+    return nil;
+}
+
+// v1.7.113：从任意标识（bundleID / 扩展 bundleID / 路径 / 系统 activityType）生成主题图标候选。
+// 分享面板里的分享扩展常是 com.xxx.App.ShareExtension / com.tencent.workbuddy.app.share，
+// 逐级去掉末段即可回退到宿主 App 的 IconBundles 图标。
+static NSArray<NSString *> *LKTAppIdentifierCandidates(NSString *ident) {
+    if (![ident isKindOfClass:[NSString class]] || ident.length == 0) return @[];
+    NSMutableArray<NSString *> *cands = [NSMutableArray array];
+    void (^add)(NSString *) = ^(NSString *v) {
+        if ([v isKindOfClass:[NSString class]] && v.length > 0 && ![cands containsObject:v]) [cands addObject:v];
+    };
+    if ([ident rangeOfString:@"/"].location != NSNotFound || [ident hasSuffix:@".app"] || [ident hasSuffix:@".appex"]) {
+        NSString *pbid = LKTBundleIDForFilesystemPath(ident);
+        if (pbid.length) ident = pbid;
+    }
+    NSString *low = ident.lowercaseString ?: @"";
+    if ([low hasPrefix:@"com.apple.uiactivity"] || [low rangeOfString:@".activity."].location != NSNotFound) {
+        if ([low rangeOfString:@"activity.message"].location != NSNotFound) ident = @"com.apple.MobileSMS";
+        else if ([low rangeOfString:@"activity.mail"].location != NSNotFound) ident = @"com.apple.mobilemail";
+        else return @[];
+        low = ident.lowercaseString ?: @"";
+    }
+    NSString *cur = ident;
+    for (int i = 0; i < 5 && cur.length > 0; i++) {
+        add(cur);
+        NSRange r = [cur rangeOfString:@"." options:NSBackwardsSearch];
+        if (r.location == NSNotFound) break;
+        cur = [cur substringToIndex:r.location];
+        if ([cur rangeOfString:@"."].location == NSNotFound) break;
+    }
+    (void)low;
+    return [cands copy];
+}
+
 // ---- 按 bundleID 取主题图标（带遮罩），未命中返回 nil ----
 static UIImage *LKTThemedIconForBid(NSString *bid) {
     if (gWeTypeExtProcess) return nil; // v1.7.101：微信输入法键盘扩展禁用
@@ -4169,29 +4234,7 @@ static UIImage *LKTThemedIconForBid(NSString *bid) {
 static UIImage *LKTThemedAppIconForIdentifier(NSString *ident) {
     if (gPanelBypass || !gEnabled) return nil;
     if (![ident isKindOfClass:[NSString class]] || ident.length == 0) return nil;
-    NSString *low = ident.lowercaseString;
-    // 系统分享动作的 activityType（com.apple.UIKit.activity.*）不是 App bundle：
-    // v1.7.103：信息/邮件等系统分享动作映射回宿主 App 图标（与参考插件一致），其余跳过
-    if ([low hasPrefix:@"com.apple.uiactivity"] || [low rangeOfString:@".activity."].location != NSNotFound) {
-        if ([low rangeOfString:@"activity.message"].location != NSNotFound) {
-            ident = @"com.apple.MobileSMS";
-        } else if ([low rangeOfString:@"activity.mail"].location != NSNotFound) {
-            ident = @"com.apple.mobilemail";
-        } else {
-            return nil;
-        }
-        low = ident.lowercaseString;
-    }
-    NSMutableArray<NSString *> *cands = [NSMutableArray array];
-    NSString *cur = ident;
-    for (int i = 0; i < 4 && cur.length > 0; i++) {
-        if (![cands containsObject:cur]) [cands addObject:cur];
-        NSRange r = [cur rangeOfString:@"." options:NSBackwardsSearch];
-        if (r.location == NSNotFound) break;
-        cur = [cur substringToIndex:r.location];
-        // 至少保留反向域名两段（com.xxx）才继续尝试
-        if ([cur rangeOfString:@"."].location == NSNotFound) break;
-    }
+    NSArray<NSString *> *cands = LKTAppIdentifierCandidates(ident);
     for (NSString *c in cands) {
         UIImage *img = LKTThemedIconForBid(c);
         if (img) return img;
@@ -4206,52 +4249,98 @@ static UIImage *LKTThemedAppIconForIdentifier(NSString *ident) {
 static void LKTAddActivityIdentValue(id v, NSMutableArray<NSString *> *out, int depth);
 
 static void LKTAddActivityIdentString(NSString *s, NSMutableArray<NSString *> *out) {
-    if ([s isKindOfClass:[NSString class]] && s.length > 0 && ![out containsObject:s]) [out addObject:s];
+    if (![s isKindOfClass:[NSString class]] || s.length == 0) return;
+    if (![out containsObject:s]) [out addObject:s];
+    // v1.7.113：路径字段（_bundlePath / NSBundle 路径 / 扩展 .appex 路径）解析出 bundleID
+    if ([s rangeOfString:@"/"].location != NSNotFound || [s hasSuffix:@".app"] ||
+        [s hasSuffix:@".appex"] || [s hasSuffix:@".bundle"]) {
+        NSString *pbid = LKTBundleIDForFilesystemPath(s);
+        if (pbid.length && ![out containsObject:pbid]) [out addObject:pbid];
+    }
 }
 
 static void LKTAddActivityIdentValue(id v, NSMutableArray<NSString *> *out, int depth) {
-    if (!v || depth > 2) return;
+    if (!v || depth > 4) return;
     if ([v isKindOfClass:[NSString class]]) { LKTAddActivityIdentString((NSString *)v, out); return; }
-    if ([v isKindOfClass:[NSBundle class]]) {
-        LKTAddActivityIdentString([(NSBundle *)v bundleIdentifier], out);
+    if ([v isKindOfClass:[NSURL class]]) {
+        @try { LKTAddActivityIdentString(((NSURL *)v).path, out); } @catch (NSException *e) { (void)e; }
         return;
     }
-    if ([v isKindOfClass:[NSNumber class]]) return;
+    if ([v isKindOfClass:[NSBundle class]]) {
+        NSBundle *b = (NSBundle *)v;
+        LKTAddActivityIdentString(b.bundleIdentifier, out);
+        @try { LKTAddActivityIdentString(b.bundlePath, out); } @catch (NSException *e) { (void)e; }
+        return;
+    }
+    if ([v isKindOfClass:[NSNumber class]] || [v isKindOfClass:[UIImage class]] ||
+        [v isKindOfClass:[UIColor class]]) return;
     if ([v isKindOfClass:[NSDictionary class]]) {
         for (id k in (NSDictionary *)v) {
             id val = ((NSDictionary *)v)[k];
-            if ([val isKindOfClass:[NSString class]]) LKTAddActivityIdentString((NSString *)val, out);
-            else if ([val isKindOfClass:[NSBundle class]] || [val isKindOfClass:[NSDictionary class]])
+            if ([val isKindOfClass:[NSString class]] || [val isKindOfClass:[NSBundle class]] ||
+                [val isKindOfClass:[NSURL class]] || [val isKindOfClass:[NSDictionary class]] ||
+                [val isKindOfClass:[NSArray class]]) {
                 LKTAddActivityIdentValue(val, out, depth + 1);
+            }
         }
         return;
     }
-    @try {
-        for (NSString *k in @[@"bundleIdentifier", @"bundleID", @"bundle", @"applicationBundleIdentifier",
-                              @"extensionBundleIdentifier", @"activityType", @"activityIdentifier",
-                              @"identifier", @"type"]) {
-            id b = [v valueForKey:k];
-            if ([b isKindOfClass:[NSString class]] && ((NSString *)b).length > 0) LKTAddActivityIdentString((NSString *)b, out);
-            else if ([b isKindOfClass:[NSBundle class]]) LKTAddActivityIdentString([(NSBundle *)b bundleIdentifier], out);
+    if ([v isKindOfClass:[NSArray class]]) {
+        for (id it in (NSArray *)v) {
+            if ([it isKindOfClass:[NSString class]] || [it isKindOfClass:[NSBundle class]] ||
+                [it isKindOfClass:[NSURL class]]) LKTAddActivityIdentValue(it, out, depth + 1);
         }
-    } @catch (NSException *e) { (void)e; }
+        return;
+    }
+    // 许多私有对象单独实现 _bundleIdentifierForActivityImageCreation（SnowBoard 同款）
+    SEL bs = NSSelectorFromString(@"_bundleIdentifierForActivityImageCreation");
+    if ([v respondsToSelector:bs]) {
+        @try {
+            id bid = ((id (*)(id, SEL))objc_msgSend)(v, bs);
+            if ([bid isKindOfClass:[NSString class]]) LKTAddActivityIdentString((NSString *)bid, out);
+        } @catch (NSException *e) { (void)e; }
+    }
+    static NSArray<NSString *> *keys = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        keys = @[@"bundleIdentifier", @"bundleID", @"bundle", @"applicationBundleIdentifier",
+                 @"extensionBundleIdentifier", @"activityType", @"activityIdentifier",
+                 @"identifier", @"type", @"bundleProxy", @"_bundleProxy", @"bundlePath",
+                 @"_bundlePath", @"containingBundle", @"activityBundleHelper", @"_activityBundleHelper",
+                 @"configuration", @"_configuration", @"activityConfiguration", @"_activityConfiguration",
+                 @"activity", @"_activity", @"activityProxy", @"_activityProxy",
+                 @"applicationExtensionRecord", @"extensionRecord"];
+    });
+    for (NSString *k in keys) {
+        @try {
+            id b = [v valueForKey:k];
+            if (!b || b == v) continue;
+            if ([b isKindOfClass:[NSString class]]) LKTAddActivityIdentString((NSString *)b, out);
+            else if ([b isKindOfClass:[NSBundle class]]) LKTAddActivityIdentValue(b, out, depth + 1);
+            else if (![b isKindOfClass:[NSNumber class]] && ![b isKindOfClass:[UIImage class]])
+                LKTAddActivityIdentValue(b, out, depth + 1);
+        } @catch (NSException *e) { (void)e; }
+    }
 }
 
 static NSArray<NSString *> *LKTActivityIdentifierCandidates(id obj) {
     NSMutableArray<NSString *> *out = [NSMutableArray array];
     if (!obj) return out;
     for (NSString *k in @[@"bundleIdentifier", @"activityType", @"activityIdentifier",
-                          @"activityClassName", @"activityConfiguration",
-                          @"identifier", @"type", @"bundleID", @"bundle"]) {
+                          @"activityClassName", @"activityConfiguration", @"_activityConfiguration",
+                          @"identifier", @"type", @"bundleID", @"bundle",
+                          @"bundleProxy", @"_bundleProxy", @"bundlePath", @"_bundlePath",
+                          @"activityBundleHelper", @"_activityBundleHelper",
+                          @"configuration", @"_configuration"]) {
         @try { LKTAddActivityIdentValue([obj valueForKey:k], out, 0); } @catch (NSException *e) { (void)e; }
     }
     // 代理活动对象里的真实 activity
-    for (NSString *k in @[@"activity", @"_activity", @"_activityProxy", @"configuration", @"_configuration"]) {
+    for (NSString *k in @[@"activity", @"_activity", @"_activityProxy", @"configuration", @"_configuration",
+                          @"activityBundleHelper", @"_activityBundleHelper", @"helper"]) {
         @try {
             id inner = [obj valueForKey:k];
             if (inner && inner != obj) {
                 LKTAddActivityIdentValue(inner, out, 1);
-                // v1.7.97：iOS 16 ShareUI 通过该方法返回分享目标的 bundleID
                 SEL bs = NSSelectorFromString(@"_bundleIdentifierForActivityImageCreation");
                 if ([inner respondsToSelector:bs]) {
                     @try { LKTAddActivityIdentValue(((id (*)(id, SEL))objc_msgSend)(inner, bs), out, 1); } @catch (NSException *e) { (void)e; }
@@ -4259,12 +4348,12 @@ static NSArray<NSString *> *LKTActivityIdentifierCandidates(id obj) {
             }
         } @catch (NSException *e) { (void)e; }
     }
-    // v1.7.97：iOS 16 相册/分享面板 activity 自身也用该方法提供 bundleID（SnowBoard 同款）
+    // iOS 16 相册/分享面板 activity 自身也用该方法提供 bundleID（SnowBoard 同款）
     SEL selfBs = NSSelectorFromString(@"_bundleIdentifierForActivityImageCreation");
     if ([obj respondsToSelector:selfBs]) {
         @try { LKTAddActivityIdentValue(((id (*)(id, SEL))objc_msgSend)(obj, selfBs), out, 0); } @catch (NSException *e) { (void)e; }
     }
-    // v1.7.103：兜底遍历「名字带 bundle/activity/type/ident/config」的实例 ivar，
+    // v1.7.113：兜底遍历「名字带 bundle/activity/type/ident/config/helper/proxy/path」的实例 ivar，
     // 通过 KVC 安全读取（避免直接 object_getIvar 碰到 weak 槽位）。
     @try {
         unsigned int ic = 0;
@@ -4278,7 +4367,10 @@ static NSArray<NSString *> *LKTActivityIdentifierCandidates(id obj) {
                 [low rangeOfString:@"activity"].location == NSNotFound &&
                 [low rangeOfString:@"type"].location == NSNotFound &&
                 [low rangeOfString:@"ident"].location == NSNotFound &&
-                [low rangeOfString:@"config"].location == NSNotFound) continue;
+                [low rangeOfString:@"config"].location == NSNotFound &&
+                [low rangeOfString:@"helper"].location == NSNotFound &&
+                [low rangeOfString:@"proxy"].location == NSNotFound &&
+                [low rangeOfString:@"path"].location == NSNotFound) continue;
             id val = nil;
             @try { val = [obj valueForKey:ns]; } @catch (NSException *e) { val = nil; }
             if (!val || val == obj) continue;
@@ -5513,12 +5605,17 @@ static NSString *LKTBundleIDFromAppIconPath(NSString *path) {
 
 // v1.7.100：v1.7.98 的锁屏 App 图标路径兜底曾覆盖所有进程，结果第三方 App / 输入法扩展
 // （如微信输入法）里名为 icon*.png 的键盘素材被误认成 App 图标并替换成主题图标。
-// 锁屏 / 通知 / 灵动岛图标都在 SpringBoard 渲染，这里严格限定只在 SpringBoard 生效。
+// v1.7.113：分享面板 App 行在宿主 App 进程（照片/文件等）通过 NSBundle pathForResource 或
+// UIImage imageWithContentsOfFile 读取 App 图标（AppIcon60x60@3x.png / _UIActivityBundleHelper），
+// 仅限 SpringBoard 会让分享面板始终原生图标。这里恢复所有 UI 进程，但：
+//  - 输入法扩展 gWeTypeExtProcess 整体禁用；
+//  - 扩展/插件内部路径（/PlugIns/、.appex、/Frameworks/）在 LKTThemedIconForAppIconPath 中跳过；
+//  - NSBundle 出口只接受 AppIcon* 资源名（SpringBoard 额外允许旧式 icon*.png）。
 static BOOL LKTAllowsLockAppIconPathFallback(void) {
     if (gWeTypeExtProcess) return NO; // v1.7.101：微信输入法键盘扩展禁用
     if (!gEnabled) return NO;
-    if (gLightProcess || gCallProcess) return NO;
-    return [gProcName isEqualToString:@"SpringBoard"];
+    if (gPanelBypass || tLKTLoading) return NO;
+    return YES;
 }
 
 // 按 App bundle 内图标文件路径取主题图标（锁屏/通知/灵动岛底层出口）
@@ -5541,12 +5638,42 @@ static UIImage *LKTThemedIconForAppIconPath(NSString *path) {
 // 按资源名 + bundleID 取主题 App 图标「路径」（NSBundle pathForResource 出口，SnowBoard 主路）
 static NSString *LKTThemeIconPathForAppIconName(NSString *name, NSString *bid) {
     if (!LKTAllowsLockAppIconPathFallback() || gPanelBypass) return nil;
-    if (!LKTIsAppIconResourceName(name)) return nil;
     if (![bid isKindOfClass:[NSString class]] || bid.length == 0) return nil;
-    NSString *p = gIconIndex[bid.lowercaseString];
+    BOOL isAppIconPrefix = [[name lowercaseString] hasPrefix:@"appicon"];
+    if (!isAppIconPrefix) {
+        // 非 SpringBoard 进程只处理 AppIcon* 资源，避免把 App/键盘里通用 icon*.png UI 素材当图标
+        if (![gProcName isEqualToString:@"SpringBoard"] || !LKTIsAppIconResourceName(name)) return nil;
+    }
+    NSString *p = nil;
+    for (NSString *c in LKTAppIdentifierCandidates(bid)) {
+        NSString *hit = gIconIndex[c.lowercaseString];
+        if (hit) { p = hit; break; }
+    }
     if (!p) return nil;
     LKTStat(@"ui.lockIconPath:", YES);
     return p;
+}
+
+// v1.7.113：系统通过我们返回的主题图标路径再调用 UIImage imageWithContentsOfFile: 时，
+// 路径已不在 App 包内，补一条主题根目录图标路径的识别与遮罩处理。
+static UIImage *LKTThemeAppIconForThemePath(NSString *path) {
+    if (!LKTAllowsLockAppIconPathFallback()) return nil;
+    if (![path isKindOfClass:[NSString class]] || path.length == 0) return nil;
+    NSString *lower = path.lowercaseString;
+    if ([lower rangeOfString:@"/themes/"].location == NSNotFound) return nil;
+    if ([lower rangeOfString:@"/iconbundles/"].location == NSNotFound &&
+        [lower rangeOfString:@"/icons/"].location == NSNotFound) return nil;
+    NSString *stem = path.lastPathComponent.stringByDeletingPathExtension;
+    for (NSString *suf in @[@"-large", @"@3x", @"@2x", @"@1x"]) {
+        if ([stem hasSuffix:suf] && stem.length > suf.length) {
+            stem = [stem substringToIndex:stem.length - suf.length];
+        }
+    }
+    UIImage *raw = LKTLoadImageAtPath(path, YES);
+    if (!raw) return nil;
+    UIImage *out = LKTMaskedIcon(raw, stem.length ? stem : @"*");
+    LKTStat(@"ui.themeIconPath:", out != nil);
+    return out ?: raw;
 }
 
 + (UIImage *)imageWithContentsOfFile:(NSString *)path {
@@ -5558,6 +5685,7 @@ static NSString *LKTThemeIconPathForAppIconName(NSString *name, NSString *bid) {
         // v1.7.98：锁屏/通知/灵动岛 App 图标走 App bundle 内文件路径，系统路径索引查不到，
         // 这里按 bundleID 从主题图标索引兜底（返回普通 UIImage，系统自己构造图标，不注销）
         if (!t) t = LKTThemedIconForAppIconPath(path);
+        if (!t) t = LKTThemeAppIconForThemePath(path);
         LKTStat(@"ui.imageWithContentsOfFile:", t != nil);
         LKTNoteUIReq(@"file", path.lastPathComponent, t != nil);
         LKTNoteUIPath(path, t != nil, @"file");
@@ -5582,6 +5710,7 @@ static NSString *LKTThemeIconPathForAppIconName(NSString *name, NSString *bid) {
     if (!tLKTLoading) {
         UIImage *t = LKTSystemImageForPath(path);
         if (!t) t = LKTThemedIconForAppIconPath(path);
+        if (!t) t = LKTThemeAppIconForThemePath(path);
         LKTStat(@"ui.imageAtPath:", t != nil);
         LKTNoteUIReq(@"atPath", path.lastPathComponent, t != nil);
         LKTNoteUIPath(path, t != nil, @"atPath");
@@ -5609,6 +5738,7 @@ static NSString *LKTThemeIconPathForAppIconName(NSString *name, NSString *bid) {
     if (!tLKTLoading) {
         UIImage *t = LKTSystemImageForPath(path);
         if (!t) t = LKTThemedIconForAppIconPath(path);
+        if (!t) t = LKTThemeAppIconForThemePath(path);
         LKTStat(@"ui.initWithContentsOfFile:", t != nil);
         LKTNoteUIPath(path, t != nil, @"init");
         if (t) {
@@ -6441,6 +6571,12 @@ static void LKTReloadNotification(CFNotificationCenterRef center, void *observer
 - (UIImage *)fetchedImage;
 @end
 
+// v1.7.113：iOS 16 分享面板 App 行（照片/文件分享面板顶部微信、WorkBuddy 等图标）
+// 实际由 ShareSheet 的 _UIActivityBundleHelper 生成，SnowBoard 也 hook 了此方法。
+@interface _UIActivityBundleHelper : NSObject
+- (UIImage *)imageForApplicationIconFormat:(NSInteger)format activityCategory:(NSInteger)category;
+@end
+
 @interface SUIHostActivityProxy : NSObject
 - (UIImage *)_activityImage;
 - (UIImage *)_activitySettingsImage;
@@ -6614,6 +6750,8 @@ static UIImage *LKTThemedActivityImage(id activity) {
 // 之前它和 UISwitchModernVisualElement/UISlider 同组，安装条件是 UISwitchModernVisualElement
 // 类存在；iOS 16 分享场景里该类不存在，导致整组（含 UIActivity 分享图标 hook）从未安装，
 // 分享面板顶部应用行全部显示原生图标。拆组后只依赖 UIActivity（UIKit 常驻类），ctor 即可安装。
+static void LKTInstallShareHooksAllProcess(void);
+
 %group ShareActivityHooks
 %hook UIActivity
 // v1.7.49：iOS 分享面板顶部“应用行”通过 +[UIActivity _activityImageForApplication:bundleID]
@@ -6622,6 +6760,7 @@ static UIImage *LKTThemedActivityImage(id activity) {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
     LKTNoProbeGuard _lktNoProbe;
+    if (!gShareHelperHooksInited || !gShareCfgHooksInited || !gShareUIHooksInited) LKTInstallShareHooksAllProcess();
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         UIImage *t = LKTThemedAppIconForIdentifier(bundleIdentifier);
         LKTStat(@"ui.activityAppIcon:", t != nil);
@@ -6646,6 +6785,7 @@ static UIImage *LKTThemedActivityImage(id activity) {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
     LKTNoProbeGuard _lktNoProbe;
+    if (!gShareHelperHooksInited || !gShareCfgHooksInited || !gShareUIHooksInited) LKTInstallShareHooksAllProcess();
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         UIImage *t = LKTThemedActivityImage(self);
         LKTStat(@"ui.activityIcon:", t != nil);
@@ -6781,6 +6921,43 @@ static UIImage *LKTThemedActivityImage(id activity) {
 %end
 %end
 
+// v1.7.113：照搬 SnowBoard 1.5.50 的 `_UIActivityBundleHelper -imageForApplicationIconFormat:activityCategory:`。
+// iOS 16 分享面板顶部 App 行（照片/文件分享面板：微信、WorkBuddy、小红书等）由 ShareSheet 的
+// `_UIActivityBundleHelper` 取目标 App 图标；之前的 UIActivity/_UIActivityBundleImageConfiguration
+// 在 iOS 16 上已不是该行的主路径，导致分享面板始终显示原生彩色图标。
+// 这里从 helper 的 `_bundleProxy`/`_bundlePath` 挖出 bundleID（含扩展回退到宿主 App），
+// 返回主题 App 图标（已带遮罩），尺寸对齐系统原图。
+%group ShareBundleHelperHooks
+%hook _UIActivityBundleHelper
+- (UIImage *)imageForApplicationIconFormat:(NSInteger)format activityCategory:(NSInteger)category {
+    if (tLKTInHook) return %orig(format, category);
+    LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
+    if (gEnabled && !tLKTLoading && !gPanelBypass) {
+        UIImage *t = nil;
+        @try {
+            for (NSString *ident in LKTActivityIdentifierCandidates(self)) {
+                t = LKTThemedAppIconForIdentifier(ident);
+                if (t) break;
+            }
+        } @catch (NSException *e) { t = nil; }
+        LKTStat(@"ui.bundleHelperIcon:", t != nil);
+        if (t) {
+            UIImage *orig = nil;
+            @try { orig = %orig(format, category); } @catch (NSException *e) { orig = nil; }
+            if (orig && orig.size.width > 0.5 && orig.size.height > 0.5 &&
+                (fabs(t.size.width - orig.size.width) > 0.5 || fabs(t.size.height - orig.size.height) > 0.5)) {
+                UIImage *sc = LKTScaleToFitSize(t, orig.size);
+                if (sc) return sc;
+            }
+            return t;
+        }
+    }
+    return %orig(format, category);
+}
+%end
+%end
+
 @interface APWUtil : NSObject
 + (UIImage *)iconForBundleIdentifier:(NSString *)bid;
 + (UIImage *)iconForBundleIdentifier:(NSString *)bid withFormat:(int)format;
@@ -6852,6 +7029,24 @@ static void LKTStopShareBurstTimer(void);
     }
     return r;
 }
+- (instancetype)initWithActivityItemsConfiguration:(id)configuration {
+    if (gEnabled) LKTInstallShareHooksAllProcess();
+    id r = %orig;
+    if (gEnabled) {
+        LKTInstallShareHooksAllProcess();
+        LKTStartShareBurstTimer();
+    }
+    return r;
+}
+- (instancetype)initWithNibName:(NSString *)nibNameOrNil bundle:(NSBundle *)nibBundleOrNil {
+    if (gEnabled) LKTInstallShareHooksAllProcess();
+    id r = %orig;
+    if (gEnabled) {
+        LKTInstallShareHooksAllProcess();
+        LKTStartShareBurstTimer();
+    }
+    return r;
+}
 - (void)viewDidLoad {
     if (gEnabled) LKTInstallShareHooksAllProcess();
     %orig;
@@ -6866,6 +7061,34 @@ static void LKTStopShareBurstTimer(void);
 - (void)viewDidDisappear:(BOOL)animated {
     %orig;
     LKTStopShareBurstTimer();
+}
+%end
+
+%end
+
+// v1.7.113：App 常驻后首次打开分享面板时，ShareSheet 私有类可能刚加载；
+// 在 UIViewController present 阶段强制补装 hook（必要时 dlopen ShareSheet.framework 让类立即注册）。
+// 该组在 ctor 无条件安装（UIViewController 始终存在），不依赖懒加载的 UIActivityViewController。
+%group ShareTriggerHooks
+%hook UIViewController
+- (void)presentViewController:(UIViewController *)viewControllerToPresent animated:(BOOL)flag completion:(void (^)(void))completion {
+    if (gEnabled && viewControllerToPresent) {
+        @try {
+            Class avc = objc_getClass("UIActivityViewController");
+            NSString *cn = NSStringFromClass([viewControllerToPresent class]) ?: @"";
+            if ((avc && [viewControllerToPresent isKindOfClass:avc]) ||
+                [cn rangeOfString:@"ActivityViewController"].location != NSNotFound ||
+                [cn rangeOfString:@"ShareSheet"].location != NSNotFound) {
+                static dispatch_once_t sOnce;
+                dispatch_once(&sOnce, ^{
+                    dlopen("/System/Library/PrivateFrameworks/ShareSheet.framework/ShareSheet", RTLD_LAZY);
+                });
+                LKTInstallShareHooksAllProcess();
+                LKTStartShareBurstTimer();
+            }
+        } @catch (NSException *e) { (void)e; }
+    }
+    %orig;
 }
 %end
 %end
@@ -6990,6 +7213,11 @@ static void LKTInstallShareHooksAllProcess(void) {
         %init(APWUtilHooks);
         gAPWUtilHooksInited = YES;
     }
+    // v1.7.113：ShareSheet 的 _UIActivityBundleHelper（iOS 16 分享面板 App 行主路径，SnowBoard 同款）
+    if (!gShareHelperHooksInited && objc_getClass("_UIActivityBundleHelper") != NULL) {
+        %init(ShareBundleHelperHooks);
+        gShareHelperHooksInited = YES;
+    }
     // v1.7.103：UIActivityViewController hook（分享面板出现时触发补装懒加载 hook）
     if (!gShareVCHooksInited && objc_getClass("UIActivityViewController") != NULL) {
         %init(ShareVCHooks);
@@ -7019,7 +7247,8 @@ static void LKTStartShareBurstTimer(void) {
         burstTries++;
         if ((gShareActivityHooksInited && gShareCfgHooksInited &&
              gShareUIHooksInited && gAppProxyHooksInited &&
-             gAPWUtilHooksInited && gShareVCHooksInited) || burstTries > 200) {
+             gAPWUtilHooksInited && gShareVCHooksInited &&
+             gShareHelperHooksInited) || burstTries > 200) {
             LKTStopShareBurstTimer();
         }
     });
@@ -7339,6 +7568,7 @@ static void LKTRestartInCallService(const char *tag) {
         gSetIconTitleCache = [NSMutableDictionary dictionary];
         gPathCache = [NSMutableDictionary dictionary];
         %init(_ungrouped);
+        if (objc_getClass("UIViewController") != NULL) %init(ShareTriggerHooks);
         // v1.7.97：分享面板图标 hook 在所有进程安装（UIActivity 立即装，ShareUI 懒加载类延迟重试）。
         // 之前仅在此处无条件 %init ShareUIActivityConfigHooks/AppProxyHooks（类未加载时静默失败），
         // 且 UIActivity hook 被绑在 ExtraUIKitHooks 里从不安装 → 分享面板全是原生图标。
@@ -7357,7 +7587,8 @@ static void LKTRestartInCallService(const char *tag) {
                     // 四个组全部装齐或超过 60 秒即停止，避免常驻轮询
                     if ((gShareActivityHooksInited && gShareCfgHooksInited &&
                          gShareUIHooksInited && gAppProxyHooksInited &&
-                         gAPWUtilHooksInited && gShareVCHooksInited) || shareTries > 600) {
+                         gAPWUtilHooksInited && gShareVCHooksInited &&
+                         gShareHelperHooksInited) || shareTries > 600) {
                         dispatch_source_cancel(st);
                         gShareHookTimer = NULL;
                     }
