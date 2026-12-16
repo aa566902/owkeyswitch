@@ -1,0 +1,52 @@
+name: dump prefs
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  dump:
+    runs-on: macos-15-intel
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+
+      - name: download and mount iOS 16.2 rootfs
+        run: |
+          set -x
+          curl -fL --retry 3 --retry-delay 5 -o /tmp/fw.ipsw "https://updates.cdn-apple.com/2022FallFCS/fullrestores/032-13992/B2DDFE90-E40A-43AF-BFD1-0458E13D8C0F/iPhone15,3_16.2_20C65_Restore.ipsw"
+          ls -lh /tmp/fw.ipsw
+          unzip -o /tmp/fw.ipsw 078-98449-078.dmg -d /tmp
+          ls -lh /tmp/078-98449-078.dmg
+          hdiutil attach -nobrowse -readonly /tmp/078-98449-078.dmg || true
+          df -h | head -20
+          ls -la /Volumes
+          find /Volumes -maxdepth 5 \( -name "Preferences" -o -name "ShareSheet" \) -type f 2>/dev/null | head -20
+
+      - name: collect binaries
+        run: |
+          set -e
+          mkdir -p /tmp/out/Applications/Preferences.app
+          cp "/Applications/Preferences.app/Preferences" /tmp/out/ 2>/dev/null || true
+          APP=$(find /Volumes -path "*Preferences.app/Preferences" -type f 2>/dev/null | head -1)
+          if [ -n "$APP" ]; then cp "$APP" /tmp/out/Preferences.app; fi
+          PREF=$(find /Volumes -path "*Preferences.framework/Preferences" -type f 2>/dev/null | head -1)
+          if [ -n "$PREF" ]; then cp "$PREF" /tmp/out/Preferences.framework; fi
+          SHARE=$(find /Volumes -path "*ShareSheet.framework/ShareSheet" -type f 2>/dev/null | head -1)
+          if [ -n "$SHARE" ]; then cp "$SHARE" /tmp/out/ShareSheet; fi
+          ls -lh /tmp/out
+          tar czf /tmp/out/prefs-dump.tgz -C /tmp/out .
+
+      - name: push to dump branch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan dump
+          git rm -rf --cached . >/dev/null 2>&1 || true
+          find . -mindepth 1 -maxdepth 1 ! -name prefs-dump.tgz -exec rm -rf {} +
+          cp /tmp/out/prefs-dump.tgz ./prefs-dump.tgz
+          git add prefs-dump.tgz
+          git commit -m "dump ios 16.2 preferences binaries"
+          git push --force origin HEAD:refs/heads/dump
