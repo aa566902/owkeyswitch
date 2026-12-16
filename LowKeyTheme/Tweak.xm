@@ -37,7 +37,7 @@ extern char **environ;
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.64"
+#define LKT_VERSION           "1.7.65"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -3673,14 +3673,19 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
 
 // ================= 图标：UIKit 图片层（SnowBoard Snowboard.dylib 同款） =================
 %hook UIImageView
-// v1.7.64：图片视图设置图片或 symbol 配置时，把打了符号标记的主题位图缩放到配置后的尺寸。
+// v1.7.64/1.7.65：图片视图设置图片或 symbol 配置时，把打了符号标记的主题位图缩放到配置后的尺寸；
+// 同时记录 InCallService 里所有图片视图的类名/是否有配置/是否命中标记，便于定位真实渲染路径。
 - (void)setImage:(UIImage *)image {
-    if (!tLKTInHook && image && objc_getAssociatedObject(image, &kLKTSymOrigKey)) {
+    if (!tLKTInHook && image && LKTIsPureInCallProcess()) {
         LKTReentryGuard _lktGuard;
         LKTNoProbeGuard _lktNoProbe;
         @try {
+            BOOL tagged = objc_getAssociatedObject(image, &kLKTSymOrigKey) != nil;
             id cfg = self.preferredSymbolConfiguration;
-            if (cfg) image = LKTScaledForSymbolConfig(image, cfg);
+            NSString *nm = objc_getAssociatedObject(image, &kLKTSymNameKey) ?: @"?";
+            LKTLogCallIconSizes(@"imgViewSet", [NSString stringWithFormat:@"%@|tag=%d|cfg=%d|%@", NSStringFromClass([self class]), tagged ? 1 : 0, cfg ? 1 : 0, nm],
+                image.size, CGSizeZero, CGSizeZero);
+            if (tagged && cfg) image = LKTScaledForSymbolConfig(image, cfg);
         } @catch (NSException *e) { (void)e; }
         %orig(image);
         return;
@@ -3688,6 +3693,10 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
     %orig;
 }
 - (void)setPreferredSymbolConfiguration:(id)configuration {
+    if (!tLKTInHook && LKTIsPureInCallProcess()) {
+        LKTLogCallIconSizes(@"imgViewCfg", [NSString stringWithFormat:@"%@|cfg=%d", NSStringFromClass([self class]), configuration ? 1 : 0],
+            CGSizeZero, CGSizeZero, CGSizeZero);
+    }
     %orig;
     if (!tLKTInHook) {
         @try {
@@ -3696,7 +3705,6 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
                 LKTReentryGuard _lktGuard;
                 LKTNoProbeGuard _lktNoProbe;
                 UIImage *sc = LKTScaledForSymbolConfig(img, configuration);
-                // 当前持有重入保护（tLKTInHook=YES），嵌套调用 setImage: 会直接走原始实现
                 if (sc && sc != img) [self setImage:sc];
             }
         } @catch (NSException *e) { (void)e; }
@@ -3706,19 +3714,53 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
 
 %hook UIButton
 - (void)setImage:(UIImage *)image forState:(unsigned long long)state {
-    if (!tLKTInHook && image && objc_getAssociatedObject(image, &kLKTSymOrigKey)) {
+    if (!tLKTInHook && image && LKTIsPureInCallProcess()) {
         LKTReentryGuard _lktGuard;
         LKTNoProbeGuard _lktNoProbe;
         @try {
+            BOOL tagged = objc_getAssociatedObject(image, &kLKTSymOrigKey) != nil;
             id cfg = nil;
             SEL sel = NSSelectorFromString(@"preferredSymbolConfigurationForState:");
             if ([self respondsToSelector:sel]) {
                 cfg = ((id (*)(id, SEL, unsigned long long))[self methodForSelector:sel])(self, sel, state);
             }
-            if (cfg) image = LKTScaledForSymbolConfig(image, cfg);
+            NSString *nm = objc_getAssociatedObject(image, &kLKTSymNameKey) ?: @"?";
+            LKTLogCallIconSizes(@"btnSetImg", [NSString stringWithFormat:@"%@|tag=%d|stateCfg=%d|%@", NSStringFromClass([self class]), tagged ? 1 : 0, cfg ? 1 : 0, nm],
+                image.size, CGSizeZero, CGSizeZero);
+            if (tagged && cfg) image = LKTScaledForSymbolConfig(image, cfg);
         } @catch (NSException *e) { (void)e; }
         %orig(image, state);
         return;
+    }
+    %orig;
+}
+// v1.7.65：iOS 15+ 的 UIButtonConfiguration（image + preferredSymbolConfigurationForImage）
+- (void)setConfiguration:(id)configuration {
+    if (!tLKTInHook && configuration && LKTIsPureInCallProcess()) {
+        @try {
+            UIImage *img = nil;
+            id cfg = nil;
+            if ([configuration respondsToSelector:@selector(image)]) {
+                img = ((UIImage *(*)(id, SEL))[configuration methodForSelector:@selector(image)])(configuration, @selector(image));
+            }
+            if ([configuration respondsToSelector:@selector(preferredSymbolConfigurationForImage)]) {
+                cfg = ((id (*)(id, SEL))[configuration methodForSelector:@selector(preferredSymbolConfigurationForImage)])(configuration, @selector(preferredSymbolConfigurationForImage));
+            }
+            BOOL tagged = img && objc_getAssociatedObject(img, &kLKTSymOrigKey) != nil;
+            NSString *nm = img ? (objc_getAssociatedObject(img, &kLKTSymNameKey) ?: @"?") : @"(noimg)";
+            LKTLogCallIconSizes(@"btn_SetCfg", [NSString stringWithFormat:@"%@|tag=%d|cfg=%d|%@", NSStringFromClass([self class]), tagged ? 1 : 0, cfg ? 1 : 0, nm],
+                img ? img.size : CGSizeZero, CGSizeZero, CGSizeZero);
+            if (tagged && cfg) {
+                LKTReentryGuard _lktGuard;
+                LKTNoProbeGuard _lktNoProbe;
+                UIImage *sc = LKTScaledForSymbolConfig(img, cfg);
+                if (sc && sc != img && [configuration respondsToSelector:@selector(setImage:)]) {
+                    ((void (*)(id, SEL, UIImage *))[configuration methodForSelector:@selector(setImage:)])(configuration, @selector(setImage:), sc);
+                    %orig(configuration);
+                    return;
+                }
+            }
+        } @catch (NSException *e) { (void)e; }
     }
     %orig;
 }
