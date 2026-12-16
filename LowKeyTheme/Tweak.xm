@@ -38,7 +38,7 @@ extern char **environ;
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.114"
+#define LKT_VERSION           "1.7.115"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -120,6 +120,8 @@ static BOOL          gExtraUIKitHooksInited = NO;
 static BOOL          gEditControlHooksInited = NO;
 static BOOL          gShareUIHooksInited = NO;
 static BOOL          gShareHelperHooksInited = NO;  // v1.7.113：_UIActivityBundleHelper 分享面板 App 图标（SnowBoard 同款）
+static BOOL          gSearchPillHooksInited = NO;  // v1.7.115：搜索胶囊居中（仅 SpringBoard 安装）
+static BOOL          gPrefsCrashGuardHooksInited = NO; // v1.7.115：Preferences controllerForSpecifier 闪退兜底
 static BOOL          gShareActivityHooksInited = NO; // v1.7.97：UIActivity 分享面板图标 hook（独立组，所有进程安装）
 static BOOL          gShareCfgHooksInited = NO;      // v1.7.97：_UIActivityBundleImageConfiguration hook
 static BOOL          gAppProxyHooksInited = NO;      // v1.7.97：LSApplicationProxy 图标 hook
@@ -5137,13 +5139,6 @@ static void LKTFixSearchPillIcon(UIImageView *iv) {
 
 // ================= 图标：UIKit 图片层（SnowBoard Snowboard.dylib 同款） =================
 %hook UIImageView
-// v1.7.112：布局完成后校正主屏搜索胶囊图标垂直居中（修复主题位图按文字基线贴齐导致偏上）
-- (void)layoutSubviews {
-    %orig;
-    if (!gEnabled || tLKTInHook || gPanelBypass || gLightProcess) return;
-    if (![gProcName isEqualToString:@"SpringBoard"]) return;
-    @try { LKTFixSearchPillIcon(self); } @catch (NSException *e) { (void)e; }
-}
 // v1.7.64/1.7.65：图片视图设置图片或 symbol 配置时，把打了符号标记的主题位图缩放到配置后的尺寸；
 // 同时记录 InCallService 里所有图片视图的类名/是否有配置/是否命中标记，便于定位真实渲染路径。
 - (void)setImage:(UIImage *)image {
@@ -5194,17 +5189,6 @@ static void LKTFixSearchPillIconsInView(UIView *v, int depth) {
 }
 
 %hook UIButton
-// v1.7.112：UIButton 内部图片视图可能是 _UIButtonImageView（不一定回调 UIImageView 的 layout），
-// 在按钮自身布局完成后再校正一次搜索胶囊图标位置。
-- (void)layoutSubviews {
-    %orig;
-    if (!gEnabled || tLKTInHook || gPanelBypass || gLightProcess) return;
-    if (![gProcName isEqualToString:@"SpringBoard"]) return;
-    @try {
-        if (self.imageView) LKTFixSearchPillIcon(self.imageView);
-        LKTFixSearchPillIconsInView(self, 0);
-    } @catch (NSException *e) { (void)e; }
-}
 - (void)setImage:(UIImage *)image forState:(unsigned long long)state {
     if (!tLKTInHook && image && LKTIsPureInCallProcess()) {
         LKTReentryGuard _lktGuard;
@@ -5258,6 +5242,28 @@ static void LKTFixSearchPillIconsInView(UIView *v, int depth) {
     }
     %orig;
 }
+%end
+
+// v1.7.115：搜索胶囊居中只在 SpringBoard 需要；拆成独立组仅 SpringBoard 安装，
+// 避免 Preferences 等进程也被 hook UIImageView/UIButton 的 layoutSubviews 高频方法。
+%group SearchPillHooks
+%hook UIImageView
+- (void)layoutSubviews {
+    %orig;
+    if (!gEnabled || tLKTInHook || gPanelBypass || gLightProcess) return;
+    @try { LKTFixSearchPillIcon(self); } @catch (NSException *e) { (void)e; }
+}
+%end
+%hook UIButton
+- (void)layoutSubviews {
+    %orig;
+    if (!gEnabled || tLKTInHook || gPanelBypass || gLightProcess) return;
+    @try {
+        if (self.imageView) LKTFixSearchPillIcon(self.imageView);
+        LKTFixSearchPillIconsInView(self, 0);
+    } @catch (NSException *e) { (void)e; }
+}
+%end
 %end
 
 %hook UIImage
@@ -7111,10 +7117,104 @@ static void LKTStopShareBurstTimer(void);
 %end
 %end
 
+// v1.7.115：Preferences 点击“低调系统主题”闪退兜底。
+// 崩溃栈：-[PSListController controllerForSpecifier:] 内抛出 NSInvalidArgumentException
+// （对象不识别 selector，栈中还夹着 AppProtect.dylib），导致 Preferences 以 SIGABRT 退出。
+// 仅在设置进程安装：捕获构造异常并记录原因；若正是本插件设置入口则直接创建 LKTRootController
+// 返回，绕开异常让设置页正常打开；其它 specifier 的异常仍原样抛出。
+static NSString *LKTSpecifierStringValue(id spec, NSString *key) {
+    if (!spec || key.length == 0) return nil;
+    @try {
+        SEL pk = NSSelectorFromString(@"propertyForKey:");
+        if ([spec respondsToSelector:pk]) {
+            id v = ((id (*)(id, SEL, id))objc_msgSend)(spec, pk, key);
+            if ([v isKindOfClass:[NSString class]]) return (NSString *)v;
+        }
+    } @catch (NSException *e) { (void)e; }
+    @try {
+        id v = [spec valueForKey:key];
+        if ([v isKindOfClass:[NSString class]]) return (NSString *)v;
+    } @catch (NSException *e) { (void)e; }
+    @try {
+        id props = [spec valueForKey:@"properties"];
+        if ([props isKindOfClass:[NSDictionary class]]) {
+            id v = ((NSDictionary *)props)[key];
+            if ([v isKindOfClass:[NSString class]]) return (NSString *)v;
+        }
+    } @catch (NSException *e) { (void)e; }
+    return nil;
+}
+
+static void LKTPrefsGuardLog(NSString *msg) {
+    if (msg.length == 0) return;
+    @try {
+        NSString *dir = @"/var/jb/Library/LowKeyTheme/diag";
+        [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:NULL];
+        NSString *p = [dir stringByAppendingPathComponent:@"crash_exception.txt"];
+        NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:p];
+        if (!fh) {
+            [[NSFileManager defaultManager] createFileAtPath:p contents:nil attributes:nil];
+            fh = [NSFileHandle fileHandleForWritingAtPath:p];
+        }
+        if (fh) {
+            [fh seekToEndOfFile];
+            [fh writeData:[msg dataUsingEncoding:NSUTF8StringEncoding]];
+            [fh closeFile];
+        }
+    } @catch (NSException *e) { (void)e; }
+}
+
+%group PrefsCrashGuardHooks
+%hook PSListController
+- (id)controllerForSpecifier:(id)specifier {
+    @try {
+        return %orig;
+    } @catch (NSException *e) {
+        NSString *detail = LKTSpecifierStringValue(specifier, @"detail") ?: @"";
+        NSString *bundle = LKTSpecifierStringValue(specifier, @"bundle") ?: @"";
+        if ([gProcName isEqualToString:@"Preferences"]) {
+            LKTPrefsGuardLog([NSString stringWithFormat:
+                @"\n=== controllerForSpecifier caught detail=%@ bundle=%@ ===\nname=%@\nreason=%@\nstack=%@\n",
+                detail, bundle, e.name, e.reason, e.callStackSymbols]);
+            if ([detail rangeOfString:@"LKTRootController"].location != NSNotFound ||
+                [bundle rangeOfString:@"LowKeyThemePrefs" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+                @try {
+                    Class cls = NSClassFromString(@"LKTRootController");
+                    if (!cls) {
+                        // 入口 bundle 还没被 PreferenceLoader 加载时兜底尝试 dlopen
+                        NSString *bp = @"/var/jb/Library/PreferenceBundles/LowKeyThemePrefs.bundle";
+                        NSBundle *b = [NSBundle bundleWithPath:bp];
+                        [b load];
+                        cls = NSClassFromString(@"LKTRootController");
+                    }
+                    if (cls) {
+                        id c = [[cls alloc] init];
+                        if (c) {
+                            @try { [c setValue:self forKey:@"parentController"]; } @catch (NSException *e2) { (void)e2; }
+                            @try { [c setValue:self forKey:@"rootController"]; } @catch (NSException *e2) { (void)e2; }
+                            @try { [c setValue:specifier forKey:@"specifier"]; } @catch (NSException *e2) { (void)e2; }
+                            return c;
+                        }
+                    }
+                } @catch (NSException *e2) { (void)e2; }
+            }
+        }
+        @throw e;
+    }
+}
+%end
+%end
+
 // 延迟安装设置/系统 UI hook：iOS 16 的 Preferences 进程里 PSTableCell/PKIconImageCache
 // 可能在 dylib 构造时尚未注册；改用主队列定时器反复尝试（类出现即挂钩），
 // 不再强行动 dlopen 私有框架（避免和其它注入设置的插件抢初始化）。
 static void LKTInstallSettingsHooks(void) {
+    // v1.7.115：设置进程 controllerForSpecifier 闪退兜底（仅 Preferences 安装）
+    if (!gPrefsCrashGuardHooksInited && [gProcName isEqualToString:@"Preferences"] &&
+        objc_getClass("PSListController") != NULL) {
+        %init(PrefsCrashGuardHooks);
+        gPrefsCrashGuardHooksInited = YES;
+    }
     if (!gCoreUIHooksInited && (objc_getClass("CUINamedImage") != NULL || objc_getClass("CUIThemeRendition") != NULL)) {
         %init(CoreUIHooks);
         gCoreUIHooksInited = YES;
@@ -7595,6 +7695,10 @@ static void LKTRestartInCallService(const char *tag) {
                 }
             } @catch (NSException *e) { (void)e; }
             LKTInstallMirrorServer();
+            if (!gSearchPillHooksInited && objc_getClass("UIImageView") != NULL && objc_getClass("UIButton") != NULL) {
+                %init(SearchPillHooks);
+                gSearchPillHooksInited = YES;
+            }
             LKTInstallIconEditHooks();
             if (!gIconEditHooksInited) LKTScheduleIconEditHookRetry(40);
             LKTInstallSpringBoardIconHooks();
