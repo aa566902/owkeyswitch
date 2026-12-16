@@ -33,7 +33,7 @@
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.52"
+#define LKT_VERSION           "1.7.53"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -3419,6 +3419,7 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
 - (UIImage *)unmaskedImageForIcon:(id)icon {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
     NSString *bid = LKTBundleIDForIcon(icon);
     UIImage *t = LKTThemedIconForBid(bid);
     LKTStat(@"SBHIconImageCache.unmaskedImageForIcon:", t != nil);
@@ -3428,6 +3429,7 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
 - (UIImage *)cachedUnmaskedImageForIcon:(id)icon {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
     NSString *bid = LKTBundleIDForIcon(icon);
     UIImage *t = LKTThemedIconForBid(bid);
     LKTStat(@"SBHIconImageCache.cachedUnmaskedImageForIcon:", t != nil);
@@ -3437,6 +3439,7 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
 - (UIImage *)imageForIcon:(id)icon {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
     NSString *bid = LKTBundleIDForIcon(icon);
     UIImage *t = LKTThemedIconForBid(bid);
     LKTStat(@"SBHIconImageCache.imageForIcon:", t != nil);
@@ -3446,6 +3449,7 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
 - (UIImage *)cachedImageForIcon:(id)icon {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
     NSString *bid = LKTBundleIDForIcon(icon);
     UIImage *t = LKTThemedIconForBid(bid);
     LKTStat(@"SBHIconImageCache.cachedImageForIcon:", t != nil);
@@ -3455,6 +3459,7 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
 - (UIImage *)realImageForIcon:(id)icon {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
     NSString *bid = LKTBundleIDForIcon(icon);
     UIImage *t = LKTThemedIconForBid(bid);
     LKTStat(@"SBHIconImageCache.realImageForIcon:", t != nil);
@@ -3467,6 +3472,7 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
 - (UIImage *)gridCellImageForIcon:(id)icon {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
     NSString *bid = LKTBundleIDForIcon(icon);
     UIImage *t = LKTThemedIconForBid(bid);
     LKTStat(@"SBFolderIconImageCache.gridCellImageForIcon:", t != nil);
@@ -3487,21 +3493,25 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
 - (id)_initWithFilledSystemImageNamed:(id)name fillColor:(id)fillColor symbolColor:(id)symbolColor withName:(id)imgName {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
     return %orig;
 }
 + (UIImage *)checkmarkImage {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
     return %orig;
 }
 + (UIImage *)strokedCheckmarkImage {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
     return %orig;
 }
 + (UIImage *)_applicationIconImageForBundleIdentifier:(NSString *)bid format:(int)format scale:(CGFloat)scale {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
     UIImage *t = LKTThemedIconForBid(bid);
     LKTStat(@"ui.appIconForBundle:", t != nil);
     if (t) return t;
@@ -3510,6 +3520,7 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
 + (UIImage *)_applicationIconImageForBundleIdentifier:(NSString *)bid format:(int)format {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
     UIImage *t = LKTThemedIconForBid(bid);
     LKTStat(@"ui.appIconForBundle:", t != nil);
     if (t) return t;
@@ -3519,6 +3530,7 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
 + (UIImage *)_iconForResourceProxy:(id)proxy format:(int)format {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         NSString *bid = nil;
         @try { bid = [proxy valueForKey:@"bundleIdentifier"]; } @catch (NSException *e) { (void)e; }
@@ -3544,6 +3556,7 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
 + (UIImage *)imageNamed:(NSString *)name {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
     UIImage *t = LKTImageNamed(name);
     LKTStat(@"ui.imageNamed:", t != nil);
     LKTNoteUIReq(@"named", name, t != nil);
@@ -3561,6 +3574,7 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
 + (UIImage *)imageNamed:(NSString *)name inBundle:(NSBundle *)bundle {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
     NSString *bid = nil;
     @try { bid = bundle.bundleIdentifier; } @catch (NSException *e) { (void)e; }
     UIImage *t = LKTImageNamedWithBundle(name, bid);
@@ -3580,6 +3594,7 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
 + (UIImage *)imageNamed:(NSString *)name inBundle:(NSBundle *)bundle compatibleWithTraitCollection:(id)trait {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
     NSString *bid = nil;
     @try { bid = bundle.bundleIdentifier; } @catch (NSException *e) { (void)e; }
     UIImage *t = LKTImageNamedWithBundle(name, bid);
@@ -3599,6 +3614,7 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
 + (UIImage *)imageNamed:(NSString *)name inBundle:(NSBundle *)bundle withConfiguration:(id)configuration {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
     NSString *bid = nil;
     @try { bid = bundle.bundleIdentifier; } @catch (NSException *e) { (void)e; }
     UIImage *t = LKTImageNamedWithBundle(name, bid);
@@ -3618,6 +3634,7 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
 + (UIImage *)imageNamed:(NSString *)name inBundle:(NSBundle *)bundle variableValue:(double)value withConfiguration:(id)configuration {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
     NSString *bid = nil;
     @try { bid = bundle.bundleIdentifier; } @catch (NSException *e) { (void)e; }
     UIImage *t = LKTImageNamedWithBundle(name, bid);
@@ -3637,6 +3654,7 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
 + (UIImage *)imageNamed:(NSString *)name inBundleIdentifier:(NSString *)inBid {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
     UIImage *t = LKTImageNamedWithBundle(name, inBid);
     LKTStat(@"ui.imageNamedInBundleId:", t != nil);
     LKTNoteUIReq(@"bundleId", name, t != nil);
@@ -3654,6 +3672,7 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
 + (UIImage *)_imageNamed:(NSString *)name withTrait:(id)trait {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
     if (LKTSkipThemeForSymbolName(name)) return %orig;
     UIImage *t = LKTImageNamed(name);
     LKTStat(@"ui._imageNamedWithTrait:", t != nil);
@@ -3671,6 +3690,7 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
 + (UIImage *)systemImageNamed:(NSString *)name {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
     if (LKTSkipThemeForSymbolName(name)) return %orig;
     UIImage *t = LKTImageNamed(name);
     LKTStat(@"ui.systemImageNamed:", t != nil);
@@ -3688,6 +3708,7 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
 + (UIImage *)systemImageNamed:(NSString *)name withConfiguration:(id)configuration {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
     if (LKTSkipThemeForSymbolName(name)) return %orig;
     UIImage *t = LKTImageNamed(name);
     LKTStat(@"ui.systemImageNamedCfg:", t != nil);
@@ -3705,6 +3726,7 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
 + (UIImage *)systemImageNamed:(NSString *)name compatibleWithTraitCollection:(id)trait {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
     if (LKTSkipThemeForSymbolName(name)) return %orig;
     UIImage *t = LKTImageNamed(name);
     LKTStat(@"ui.systemImageNamedTrait:", t != nil);
@@ -3722,6 +3744,7 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
 + (UIImage *)systemImageNamed:(NSString *)name variableValue:(double)value withConfiguration:(id)configuration {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
     if (LKTSkipThemeForSymbolName(name)) return %orig;
     UIImage *t = LKTImageNamed(name);
     LKTStat(@"ui.systemImageNamedVar:", t != nil);
@@ -3739,6 +3762,7 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
 + (UIImage *)imageWithContentsOfFile:(NSString *)path {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
     if (!tLKTLoading) {
         UIImage *t = LKTSystemImageForPath(path);
         LKTStat(@"ui.imageWithContentsOfFile:", t != nil);
@@ -3761,6 +3785,7 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
 + (UIImage *)imageAtPath:(NSString *)path {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
     if (!tLKTLoading) {
         UIImage *t = LKTSystemImageForPath(path);
         LKTStat(@"ui.imageAtPath:", t != nil);
@@ -3786,6 +3811,7 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
 - (void *)initWithContentsOfFile:(NSString *)path {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
     if (!tLKTLoading) {
         UIImage *t = LKTSystemImageForPath(path);
         LKTStat(@"ui.initWithContentsOfFile:", t != nil);
@@ -3859,6 +3885,7 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
 - (NSString *)pathForResource:(NSString *)name ofType:(NSString *)ext {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
     if (gEnabled) {
         NSString *bid = nil;
         @try { bid = self.bundleIdentifier; } @catch (NSException *e) { (void)e; }
@@ -3877,6 +3904,7 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
 - (NSString *)pathForResource:(NSString *)name ofType:(NSString *)ext inDirectory:(NSString *)subpath {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
     if (gEnabled && LKTShouldLookupThemedResource(name, ext)) {
         NSString *bid = nil;
         @try { bid = self.bundleIdentifier; } @catch (NSException *e) { (void)e; }
@@ -3890,6 +3918,7 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
 - (NSURL *)URLForResource:(NSString *)name withExtension:(NSString *)ext {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
     if (gEnabled) {
         NSString *bid = nil;
         @try { bid = self.bundleIdentifier; } @catch (NSException *e) { (void)e; }
@@ -4052,6 +4081,7 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
 - (UIImage *)image {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
     if (gEnabled) {
         @try {
             NSString *nm = LKTNameOfNamedImage(self);
@@ -4071,6 +4101,7 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
 - (UIImage *)croppedImage {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
     if (gEnabled) {
         NSString *nm = LKTNameOfNamedImage(self);
         UIImage *t = LKTImageNamed(nm);
@@ -4092,6 +4123,7 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
 - (UIImage *)generateIconImage:(int)format {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
     NSString *bid = LKTBundleIDForIcon(self);
     UIImage *t = LKTThemedIconForBid(bid);
     LKTStat(@"SBLeafIcon.generateIconImage:", t != nil);
@@ -4104,6 +4136,7 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
 - (UIImage *)generateIconImage:(int)format {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
     NSString *bid = LKTBundleIDForIcon(self);
     UIImage *t = LKTThemedIconForBid(bid);
     LKTStat(@"SBApplicationIcon.generateIconImage:", t != nil);
@@ -4373,6 +4406,7 @@ static UIImage *LKTThemedActivityImage(id activity) {
 - (UIImage *)_effectiveThumbImage {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         UIImage *t = LKTImageNamed(@"UISwitchKnob");
         LKTStat(@"ui.switchKnob:", t != nil);
@@ -4391,6 +4425,7 @@ static UIImage *LKTThemedActivityImage(id activity) {
 + (UIImage *)_modernThumbImageWithTraitCollection:(id)trait tintColor:(id)color {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         UIImage *t = LKTImageNamed(@"UISliderKnob");
         LKTStat(@"ui.sliderKnob:", t != nil);
@@ -4411,6 +4446,7 @@ static UIImage *LKTThemedActivityImage(id activity) {
 + (UIImage *)_activityImageForApplication:(NSString *)bundleIdentifier {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         UIImage *t = LKTThemedAppIconForIdentifier(bundleIdentifier);
         LKTStat(@"ui.activityAppIcon:", t != nil);
@@ -4434,6 +4470,7 @@ static UIImage *LKTThemedActivityImage(id activity) {
 - (UIImage *)_activityImage {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         UIImage *t = LKTThemedActivityImage(self);
         LKTStat(@"ui.activityIcon:", t != nil);
@@ -4450,6 +4487,7 @@ static UIImage *LKTThemedActivityImage(id activity) {
 - (UIImage *)_activitySettingsImage {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         UIImage *t = LKTThemedActivityImage(self);
         LKTStat(@"ui.activitySettingsIcon:", t != nil);
@@ -4471,6 +4509,7 @@ static UIImage *LKTThemedActivityImage(id activity) {
 - (UIImage *)fetchedImage {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         UIImage *t = nil;
         BOOL isAppIcon = NO;
@@ -4528,6 +4567,7 @@ static UIImage *LKTThemedActivityImage(id activity) {
 - (UIImage *)_activityImage {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         UIImage *t = LKTThemedActivityImage(self);
         LKTStat(@"ui.shareActivityIcon:", t != nil);
@@ -4544,6 +4584,7 @@ static UIImage *LKTThemedActivityImage(id activity) {
 - (UIImage *)_activitySettingsImage {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         UIImage *t = LKTThemedActivityImage(self);
         LKTStat(@"ui.shareActivitySettingsIcon:", t != nil);
@@ -4566,6 +4607,7 @@ static UIImage *LKTThemedActivityImage(id activity) {
 - (UIImage *)_applicationIconImageForFormat:(NSInteger)format precomposed:(BOOL)precomposed idiom:(NSInteger)idiom scale:(CGFloat)scale {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         NSString *bid = nil;
         @try { bid = [(id)self valueForKey:@"bundleIdentifier"]; } @catch (NSException *e) { (void)e; }
