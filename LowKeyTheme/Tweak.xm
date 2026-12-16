@@ -38,7 +38,7 @@ extern char **environ;
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.83"
+#define LKT_VERSION           "1.7.84"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -110,6 +110,7 @@ static BOOL          gPrefsVCHooksInited = NO;
 static BOOL          gIconEditHooksInited = NO;
 static BOOL          gBBSectionIconHooksInited = NO; // v1.7.81：通知图标（BBSectionIcon）hook 是否已安装
 static BOOL          gNCIconHookInited = NO; // v1.7.83：通知图标 C 函数 NCIconImageForApplicationIdentifierWithFormat hook
+static BOOL          gISIconHookInited = NO; // v1.7.84：IconServices / 实时活动图标 hook
 static UIImage *(*gOrigNCIconFn)(NSString *bid, long long format, long long style) = NULL;
 static BOOL          gExtraUIKitHooksInited = NO;
 static BOOL          gEditControlHooksInited = NO;
@@ -762,8 +763,8 @@ static void LKTWriteDiag(void) {
          gExtraUIKitHooksInited ? 1 : 0, gShareUIHooksInited ? 1 : 0,
          objc_getClass("UISwitchModernVisualElement") != NULL,
          objc_getClass("UISlider") != NULL, objc_getClass("UIActivity") != NULL];
-        [text appendFormat:@"bbSec=%d ncHook=%d | clsBBSec=%d clsISBI=%d clsISB=%d\n",
-         gBBSectionIconHooksInited ? 1 : 0, gNCIconHookInited ? 1 : 0,
+        [text appendFormat:@"bbSec=%d ncHook=%d isIc=%d | clsBBSec=%d clsISBI=%d clsISB=%d\n",
+         gBBSectionIconHooksInited ? 1 : 0, gNCIconHookInited ? 1 : 0, gISIconHookInited ? 1 : 0,
          objc_getClass("BBSectionIcon") != NULL,
          objc_getClass("ISBundleIdentifierIcon") != NULL,
          objc_getClass("ISBundleIcon") != NULL];
@@ -5313,6 +5314,135 @@ static void LKTInstallNCIconHook(void) {
 %end
 %end
 
+// ================= IconServices 图标路径（v1.7.84） =================
+// 锁屏通知/灵动岛/实时活动的 App 图标最终由 ISBundleIdentifierIcon 经 IconServices 生成，
+// 返回 IFImage。1.7.81 直接 [IFImage alloc] 时 _objc_alloc 崩溃导致 SpringBoard 注销；
+// 这里改为 class_createInstance 绕开异常的 +alloc 实现，并只在可取到主题图时替换，
+// 任何异常/失败都回退 %orig，不再阻塞系统图标管线。
+
+static CGSize LKTISDescriptorSize(id desc) {
+    CGSize sz = CGSizeZero;
+    @try {
+        SEL s = NSSelectorFromString(@"size");
+        if (desc && [desc respondsToSelector:s]) {
+            sz = ((CGSize (*)(id, SEL))objc_msgSend)(desc, s);
+        }
+    } @catch (NSException *e) { (void)e; }
+    return sz;
+}
+
+static double LKTISDescriptorScale(id desc) {
+    double sc = 0;
+    @try {
+        SEL s = NSSelectorFromString(@"scale");
+        if (desc && [desc respondsToSelector:s]) {
+            sc = ((double (*)(id, SEL))objc_msgSend)(desc, s);
+        }
+    } @catch (NSException *e) { (void)e; }
+    return sc;
+}
+
+static NSString *LKTISIconBundleIdentifier(id icon) {
+    if (!icon) return nil;
+    @try {
+        if ([icon respondsToSelector:@selector(bundleIdentifier)]) {
+            id v = ((id (*)(id, SEL))objc_msgSend)(icon, @selector(bundleIdentifier));
+            if ([v isKindOfClass:[NSString class]] && [(NSString *)v length] > 0) return (NSString *)v;
+        }
+    } @catch (NSException *e) { (void)e; }
+    // 运行时扫描实例变量，找 _bundleIdentifier 之类的 NSString
+    @try {
+        unsigned int count = 0;
+        Ivar *ivars = class_copyIvarList(object_getClass(icon), &count);
+        if (ivars) {
+            for (unsigned int i = 0; i < count; i++) {
+                const char *enc = ivar_getTypeEncoding(ivars[i]);
+                if (!enc || enc[0] != '@') continue;
+                id v = object_getIvar(icon, ivars[i]);
+                if ([v isKindOfClass:[NSString class]] && [(NSString *)v length] > 0) {
+                    free(ivars);
+                    return (NSString *)v;
+                }
+            }
+            free(ivars);
+        }
+    } @catch (NSException *e) { (void)e; }
+    return nil;
+}
+
+// 用 class_createInstance 构造 IFImage（避免调用会导致 _objc_alloc 崩溃的 +alloc/+allocWithZone:）
+static id LKTISImageFromThemedSafe(UIImage *themed, CGSize size, double scale) {
+    if (!themed || !themed.CGImage) return nil;
+    UIImage *img = themed;
+    if (size.width > 0.5 && size.height > 0.5) {
+        UIImage *sc = LKTScaleToFitSize(themed, size);
+        if (sc) img = sc;
+    }
+    @try {
+        Class ifCls = NSClassFromString(@"IFImage");
+        if (!ifCls) return nil;
+        SEL initSel = NSSelectorFromString(@"initWithCGImage:scale:");
+        if (![ifCls instancesRespondToSelector:initSel]) return nil;
+        double sc = scale > 0.5 ? scale : (img.scale > 0.5 ? img.scale : 3.0);
+        id raw = class_createInstance(ifCls, 0);
+        if (!raw) return nil;
+        id obj = ((id (*)(id, SEL, CGImageRef, double))objc_msgSend)(raw, initSel, img.CGImage, sc);
+        return obj;
+    } @catch (NSException *e) { (void)e; }
+    return nil;
+}
+
+static id LKTISThemedIconImage(id iconObj, CGSize size, double scale, id descriptor) {
+    UIImage *t = nil;
+    @try {
+        NSString *bid = LKTISIconBundleIdentifier(iconObj);
+        if (bid.length > 0) t = LKTThemedIconForBid(bid);
+    } @catch (NSException *e) { (void)e; }
+    LKTStat(@"ui.isBundleIcon:", t != nil);
+    if (!t) return nil;
+    if (size.width < 0.5 && descriptor) {
+        size = LKTISDescriptorSize(descriptor);
+        scale = LKTISDescriptorScale(descriptor);
+    }
+    if (size.width < 0.5) size = CGSizeMake(60, 60);
+    return LKTISImageFromThemedSafe(t, size, scale);
+}
+
+%group ISIconHooks
+%hook ISBundleIdentifierIcon
+- (id)imageForDescriptor:(id)descriptor {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
+    if (gEnabled && !tLKTLoading && !gPanelBypass) {
+        id out = LKTISThemedIconImage(self, CGSizeZero, 0, descriptor);
+        if (out) return out;
+    }
+    return %orig;
+}
+- (id)prepareImageForDescriptor:(id)descriptor {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
+    if (gEnabled && !tLKTLoading && !gPanelBypass) {
+        id out = LKTISThemedIconImage(self, CGSizeZero, 0, descriptor);
+        if (out) return out;
+    }
+    return %orig;
+}
+- (id)imageForSize:(CGSize)size scale:(double)scale {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
+    if (gEnabled && !tLKTLoading && !gPanelBypass) {
+        id out = LKTISThemedIconImage(self, size, scale, nil);
+        if (out) return out;
+    }
+    return %orig;
+}
+%end
+%end
+
 // 热重载通知回调（不依赖图标 hook，安全版仍需保留，供设置面板即时生效配色）
 static void LKTReloadNotification(CFNotificationCenterRef center, void *observer, CFStringRef name, const void *object, CFDictionaryRef userInfo) {
     @autoreleasepool {
@@ -5921,6 +6051,12 @@ static void LKTInstallIconEditHooks(void) {
 static void LKTInstallSpringBoardIconHooks(void) {
     if (![gProcName isEqualToString:@"SpringBoard"]) return;
     LKTInstallNCIconHook();
+    if (!gISIconHookInited) {
+        if (objc_getClass("ISBundleIdentifierIcon") != NULL) {
+            %init(ISIconHooks);
+            gISIconHookInited = YES;
+        }
+    }
     if (!gBBSectionIconHooksInited) {
         Class c = objc_getClass("BBSectionIcon");
         if (c && class_getInstanceMethod(c, sel_registerName("nc_imageForFormat:scale:")) != NULL) {
@@ -5932,11 +6068,11 @@ static void LKTInstallSpringBoardIconHooks(void) {
 
 static void LKTScheduleSpringBoardIconHookRetry(int tries) {
     if (tries <= 0 || ![gProcName isEqualToString:@"SpringBoard"]) return;
-    if (gBBSectionIconHooksInited && gNCIconHookInited) return;
+    if (gBBSectionIconHooksInited && gNCIconHookInited && gISIconHookInited) return;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         LKTInstallSpringBoardIconHooks();
-        if (!(gBBSectionIconHooksInited && gNCIconHookInited)) {
+        if (!(gBBSectionIconHooksInited && gNCIconHookInited && gISIconHookInited)) {
             LKTScheduleSpringBoardIconHookRetry(tries - 1);
         }
     });
@@ -6227,7 +6363,7 @@ static void LKTRestartInCallService(const char *tag) {
             LKTInstallIconEditHooks();
             if (!gIconEditHooksInited) LKTScheduleIconEditHookRetry(40);
             LKTInstallSpringBoardIconHooks();
-            if (!(gBBSectionIconHooksInited && gNCIconHookInited)) LKTScheduleSpringBoardIconHookRetry(300);
+            if (!(gBBSectionIconHooksInited && gNCIconHookInited && gISIconHookInited)) LKTScheduleSpringBoardIconHookRetry(300);
         }
         if (!gCoreProc && LKTAppContainerRoot().length > 0) {
             CFNotificationCenterRef m_nc = CFNotificationCenterGetDarwinNotifyCenter();
