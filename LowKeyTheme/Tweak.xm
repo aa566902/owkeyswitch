@@ -37,7 +37,7 @@ extern char **environ;
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.61"
+#define LKT_VERSION           "1.7.62"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -2288,6 +2288,44 @@ static UIImage *LKTTemplateAwareResult(UIImage *themed, UIImage *orig) {
     return LKTTemplateAwareResultOpt(themed, orig, NO);
 }
 
+// v1.7.62：通话界面图标尺寸排查日志。记录 InCallService / SpringBoard 中每个通话相关
+// 图标素材的名称、主题素材尺寸(T)、系统原图尺寸(O)、最终返回尺寸(R)，写入容器
+// Library/Caches/LowKeyTheme/calllog.txt（SpringBoard 写 diag/zz_calllog.txt），
+// 便于诊断面板一并读取。
+static NSMutableArray<NSString *> *gCallLogEntries = nil;
+static void LKTLogCallIconSizes(NSString *src, NSString *name, CGSize ts, CGSize os, CGSize rs) {
+    if (!LKTInCallProcess() || !gEnabled) return;
+    @try {
+        if (!gCallLogEntries) gCallLogEntries = [NSMutableArray array];
+        NSString *entry = [NSString stringWithFormat:@"%@|%@|T=%.1fx%.1f|O=%.1fx%.1f|R=%.1fx%.1f|proc=%@",
+            src ?: @"?", name ?: @"(nil)",
+            (double)ts.width, (double)ts.height,
+            (double)os.width, (double)os.height,
+            (double)rs.width, (double)rs.height,
+            gProcName ?: @"?"];
+        if (gCallLogEntries.count > 500) [gCallLogEntries removeObjectAtIndex:0];
+        [gCallLogEntries addObject:entry];
+        NSString *path = nil;
+        if ([gProcName isEqualToString:@"SpringBoard"]) {
+            path = [@"/var/jb/Library/LowKeyTheme/diag" stringByAppendingPathComponent:@"zz_calllog.txt"];
+        } else {
+            NSString *base = LKTMirrorBaseDir();
+            if (base.length) path = [base stringByAppendingPathComponent:@"calllog.txt"];
+        }
+        if (path.length > 0) {
+            NSString *text = [gCallLogEntries componentsJoinedByString:@"\n"];
+            [text writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+        }
+    } @catch (NSException *e) { (void)e; }
+}
+static void LKTLogCallIcon(NSString *src, NSString *name, UIImage *themed, UIImage *orig, UIImage *out) {
+    if (!LKTInCallProcess() || !gEnabled) return;
+    CGSize ts = themed ? themed.size : CGSizeZero;
+    CGSize os = orig ? orig.size : CGSizeZero;
+    CGSize rs = out ? out.size : CGSizeZero;
+    LKTLogCallIconSizes(src, name, ts, os, rs);
+}
+
 // v1.7.45：CoreGlyphs（SF Symbol 单色字形库）里的图标在系统里一律按模板图（tintColor）着色。
 // 控制中心顶部的闹钟、方向锁等模块图标走 CoreUI/CUINamedImage 或系统符号路径加载，拿到的原图
 // orig 可能不是 AlwaysTemplate 或为 nil，1.7.41 只按 orig.renderingMode 判断会漏掉，主题 PNG 被按
@@ -2361,6 +2399,7 @@ static UIImage *LKTThemedUIImage(NSString *name, UIImage *themed, UIImage *orig)
         } @catch (NSException *e) { (void)e; }
     }
     if (origSymbol || LKTIsCoreGlyphsSymbolName(name)) out = LKTMakeTemplateImage(out);
+    LKTLogCallIcon(@"themedUI", name, themed, orig, out);
     return out;
 }
 
@@ -2373,7 +2412,9 @@ static UIImage *LKTThemedSymbolImage(NSString *name, UIImage *themed, UIImage *o
     if (gCallProcess || LKTIsCallRelatedThemeName(name)) {
         // v1.7.55/1.7.56：通话界面按主题素材自然尺寸显示（比系统原图小才放大，偏大保持原样）
         UIImage *fit = LKTTemplateAwareResultOpt(themed, orig, YES);
-        return LKTMakeTemplateImage(fit);
+        UIImage *r = LKTMakeTemplateImage(fit);
+        LKTLogCallIcon(@"themedSym", name, themed, orig, r);
+        return r;
     }
     UIImage *out = themed;
     if (orig) {
@@ -2384,7 +2425,9 @@ static UIImage *LKTThemedSymbolImage(NSString *name, UIImage *themed, UIImage *o
         }
     }
     if (!out) out = themed;
-    return LKTMakeTemplateImage(out);
+    UIImage *r = LKTMakeTemplateImage(out);
+    LKTLogCallIcon(@"themedSym2", name, themed, orig, r);
+    return r;
 }
 
 // v1.7.51：扩展进程（light process）专用收尾：只在主题图比系统原图大时缩回原图尺寸（小图标），
@@ -2406,6 +2449,7 @@ static UIImage *LKTFinishLight(NSString *name, UIImage *themed, UIImage *orig) {
         }
     }
     if (name.length > 0 && LKTIsCoreGlyphsSymbolName(name)) out = LKTMakeTemplateImage(out);
+    LKTLogCallIcon(@"finishLight", name, themed, orig, out);
     return out;
 }
 
@@ -3908,6 +3952,7 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
                 }
             } @catch (NSException *e) { (void)e; }
             UIImage *use = LKTScaleToFitSize(t, targetSize);
+            LKTLogCallIcon(@"initPath", path.lastPathComponent, t, nil, use);
             UIImage *owned = use.CGImage
                 ? [[UIImage alloc] initWithCGImage:use.CGImage scale:use.scale orientation:use.imageOrientation]
                 : nil;
@@ -4135,7 +4180,15 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
                         ? [NSString stringWithFormat:@"%@|%dx%d", nm.lowercaseString, (int)d.size.width, (int)d.size.height]
                         : nm.lowercaseString, use);
                     if (scaled) CGImageRelease(scaled);
-                    if (held) return held;
+                    if (held) {
+                        if (LKTInCallProcess()) {
+                            CGSize ts = CGSizeMake(CGImageGetWidth(t.CGImage), CGImageGetHeight(t.CGImage));
+                            CGSize os = orig ? CGSizeMake(CGImageGetWidth(orig), CGImageGetHeight(orig)) : CGSizeZero;
+                            CGSize rs = CGSizeMake(CGImageGetWidth(use), CGImageGetHeight(use));
+                            LKTLogCallIconSizes(@"rendition", nm, ts, os, rs);
+                        }
+                        return held;
+                    }
                 }
             }
         }

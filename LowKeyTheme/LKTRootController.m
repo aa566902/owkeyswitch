@@ -354,19 +354,28 @@ static NSString *LKTBuildDiagnosticsReport(void) {
 
     // 沙盒 App 无法写 /var/jb 时，诊断落在各自容器 Library/Caches/LowKeyTheme/diag.txt
     NSMutableArray<NSString *> *appDiags = [NSMutableArray array];
+    NSMutableArray<NSString *> *callLogs = [NSMutableArray array];
     for (NSString *baseDir in @[@"/var/mobile/Containers/Data/Application",
                                 @"/var/mobile/Containers/Data/PluginKitPlugin"]) {
         for (NSString *uuid in [fm contentsOfDirectoryAtPath:baseDir error:NULL]) {
             if (uuid.length == 0 || [uuid hasPrefix:@"."]) continue;
-            NSString *c = [[baseDir stringByAppendingPathComponent:uuid]
-                stringByAppendingPathComponent:@"Library/Caches/LowKeyTheme/diag.txt"];
+            NSString *appBase = [[baseDir stringByAppendingPathComponent:uuid]
+                stringByAppendingPathComponent:@"Library/Caches/LowKeyTheme"];
+            NSString *c = [appBase stringByAppendingPathComponent:@"diag.txt"];
             NSString *txt = [NSString stringWithContentsOfFile:c encoding:NSUTF8StringEncoding error:NULL];
             if (txt.length > 0) [appDiags addObject:txt];
+            NSString *cl = [appBase stringByAppendingPathComponent:@"calllog.txt"];
+            NSString *cltxt = [NSString stringWithContentsOfFile:cl encoding:NSUTF8StringEncoding error:NULL];
+            if (cltxt.length > 0) [callLogs addObject:cltxt];
         }
     }
     if (appDiags.count > 0) {
         [r appendString:@"\n--- 沙盒 App 诊断 ---\n"];
-        for (NSString *t in appDiags) [r appendFormat:@"%@\n", t];
+        [r appendString:[appDiags componentsJoinedByString:@"\n"]]; [r appendString:@"\n"];
+    }
+    if (callLogs.count > 0) {
+        [r appendString:@"\n--- 通话图标加载日志 ---\n"];
+        [r appendString:[callLogs componentsJoinedByString:@"\n"]]; [r appendString:@"\n"];
     }
     return r;
 }
