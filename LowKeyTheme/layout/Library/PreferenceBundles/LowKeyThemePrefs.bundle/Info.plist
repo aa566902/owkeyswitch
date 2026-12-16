@@ -6,6 +6,8 @@
 	<string>zh_CN</string>
 	<key>CFBundleExecutable</key>
 	<string>LowKeyThemePrefs</string>
+	<key>CFBundleIconFile</key>
+	<string>icon</string>
 	<key>CFBundleIdentifier</key>
 	<string>com.yg.lowkeytheme.prefs</string>
 	<key>CFBundleInfoDictionaryVersion</key>
@@ -15,8 +17,8 @@
 	<key>CFBundlePackageType</key>
 	<string>BNDL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.7.77</string>
+	<string>1.7.78</string>
 	<key>CFBundleVersion</key>
-	<string>1.7.77</string>
+	<string>1.7.78</string>
 </dict>
 </plist>

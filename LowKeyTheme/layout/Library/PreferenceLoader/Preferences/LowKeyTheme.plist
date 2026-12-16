@@ -12,6 +12,8 @@
 		<string>LKTRootController</string>
 		<key>isController</key>
 		<true/>
+		<key>icon</key>
+		<string>icon.png</string>
 		<key>label</key>
 		<string>低调系统主题</string>
 	</dict>
