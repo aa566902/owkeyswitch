@@ -33,7 +33,7 @@
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.47"
+#define LKT_VERSION           "1.7.48"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -1684,6 +1684,23 @@ static BOOL LKTIsAppToolsBundle(NSString *bid) {
     return [lb rangeOfString:@"apptools"].location != NSNotFound ||
            [lb rangeOfString:@"flex2areo.apptools"].location != NSNotFound;
 }
+// v1.7.48：AppTools 自身的按钮/设置图标（ClearCache/CustomizeIcon/gear/xmark/doc/folder 等）全部
+// 从 AppTools.bundle 加载。之前把 AppTools 整体放进“全局 UIImages 兜底”白名单，会让这些名字被
+// 主题里同名系统图标意外替换（尺寸/墨色不同、UIButton 上可能变空白或错图），进而看起来像
+// AppTools 菜单功能失效。这里 AppTools 只匹配主题里明确提供的 AppTools 专属 Bundle 目录
+// （Bundles/AppTools.bundle、Bundles/com.flex2areo.apptools、Bundles/apptools 等）；
+// 主题没有 AppTools 专属素材时一律保持 AppTools 原图，不抢全局同名图。
+static NSString *LKTAppToolsThemedUIPath(NSString *key, NSString *altFull) {
+    if (key.length == 0) return nil;
+    for (NSString *b in @[@"com.flex2areo.apptools", @"apptools", @"apptools.bundle", @"com.flex2areo.apptools.bundle", @"com.apptools"]) {
+        NSDictionary<NSString *, NSString *> *d = gUIBundleIndex[b];
+        if (!d) continue;
+        NSString *p = d[key];
+        if (!p && altFull) p = d[altFull];
+        if (p) return p;
+    }
+    return nil;
+}
 
 static BOOL LKTAllowsNonAppleBundle(NSString *bid) {
     if (![bid isKindOfClass:[NSString class]] || bid.length == 0) return YES;
@@ -1763,6 +1780,19 @@ static NSString *LKTUIPathForNameInBundleOptUnsafe(NSString *name, NSString *bun
     NSString *bid = [bundleID isKindOfClass:[NSString class]] ? bundleID.lowercaseString : @"";
     NSString *mainBid = gMainBid.length ? gMainBid.lowercaseString : ([NSBundle mainBundle].bundleIdentifier.lowercaseString ?: @"");
     if (!LKTAllowsNonAppleBundle(bid)) return nil;
+
+    // v1.7.48：AppTools 专属 bundle 仅按 AppTools 专属主题目录匹配，不做全局兜底
+    if (LKTIsAppToolsBundle(bid)) {
+        NSString *k0 = LKTNormalizeIconName(last);
+        if (k0.length > 0) {
+            NSString *a0 = LKTStripSep(k0);
+            NSString *altFull0 = a0.length ? [@"~" stringByAppendingString:a0] : nil;
+            NSString *p0 = LKTAppToolsThemedUIPath(k0, altFull0);
+            if (p0) return p0;
+        }
+        LKTStat(@"ui.apptoolsKeepOriginal:", YES);
+        return nil;
+    }
 
     // 通用占位名（icon / appicon 等）：只允许「明确请求的系统 bundle + 该 bundle 目录里确有同名图」，
     // 不做全局或任意 bundle 兜底，避免把设置里各插件行的 icon 全换成主题里的同一张图。
@@ -2764,6 +2794,19 @@ static UIImage *LKTSystemImageForPathUncachedRaw(NSString *path) {
     NSString *altKey = LKTStripSep(key);
     NSString *altFull = altKey.length ? [@"~" stringByAppendingString:altKey] : nil;
     NSArray<NSString *> *cands = LKTCandidateBundleIDsForPath(path);
+    BOOL appToolsPath = ([path.lowercaseString rangeOfString:@"apptools"].location != NSNotFound);
+
+    if (appToolsPath) {
+        // v1.7.48：AppTools 自带图标只按主题 AppTools 专属目录匹配，不能落到全局同名图
+        NSString *tp = LKTAppToolsThemedUIPath(key, altFull);
+        if (tp) {
+            UIImage *tImg = LKTLoadImageAtPath(tp, NO);
+            if (tImg) { LKTNoteUIPath(path, YES, @"apptools"); LKTStat(@"ui.systemPath:", YES); return tImg; }
+        }
+        LKTNoteUIPath(path, NO, @"apptools");
+        LKTStat(@"ui.apptoolsKeepOriginal:", YES);
+        return nil;
+    }
 
     // 1) 先按路径所属系统 bundle 的精确索引查找（通用名 icon 也能在这一步按所在 bundle 正确匹配）
     for (NSString *b in cands) {
@@ -3059,6 +3102,9 @@ static UIImage *LKTSquareIconImage(UIImage *src, CGFloat side) {
     if (!bid.length) return;
     UIViewController *top = LKTIconEditTopViewController();
     if (!top) return;
+    // v1.7.48：AppTools 的功能面板/图标编辑器弹出时不叠加我们的换图标弹窗，避免两层 UI 争抢
+    NSString *topCls = NSStringFromClass([top class]);
+    if ([topCls hasPrefix:@"AT"] || [topCls.lowercaseString rangeOfString:@"apptool"].location != NSNotFound) return;
     BOOL hasCustom = (LKTCustomIconPathForBundle(bid) != nil);
     UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"更换图标"
                                                                    message:bid
