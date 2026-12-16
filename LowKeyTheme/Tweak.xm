@@ -37,7 +37,7 @@ extern char **environ;
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.79"
+#define LKT_VERSION           "1.7.80"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -123,6 +123,7 @@ static BOOL gDiagScheduled = NO;
 static BOOL gDiagForceSync = NO; // 报告/诊断被读取前强制同步写盘，避免读到启动时的旧快照
 static NSString     *gDiagCuiInfo = nil;
 static dispatch_source_t gDiagTimer = NULL;
+static NSString *gDiagIndexDumpCache = nil; // v1.7.80：诊断用大段索引摘要缓存（配置重载时失效）
 static BOOL          gCoreProc = NO;      // SpringBoard / Preferences / Spotlight（写诊断）
 // v1.7.75：冷启动快路径与耗时统计（内置冷启动快照）
 static BOOL          gAppDiagEnabled = NO;
@@ -669,6 +670,55 @@ static NSString *LKTClockDiag(void) {
     }
 }
 
+static NSString *LKTDiagIndexDump(void) {
+    if (gDiagIndexDumpCache) return gDiagIndexDumpCache;
+    NSMutableString *text = [NSMutableString string];
+        // 主题 UI 资源名样本（方便和 uireq 对照，确认命名差异）
+        if (gUIGlobalIndex.count > 0) {
+            NSMutableArray<NSString *> *ks = [NSMutableArray array];
+            for (NSString *k in gUIGlobalIndex) {
+                if (![k hasPrefix:@"~"]) [ks addObject:k];
+            }
+            [ks sortUsingSelector:@selector(compare:)];
+            NSUInteger n = MIN(ks.count, (NSUInteger)120);
+            NSArray<NSString *> *sample = n ? [ks subarrayWithRange:NSMakeRange(0, n)] : @[];
+            [text appendFormat:@"uikeys(%lu)=%@\n", (unsigned long)ks.count,
+             [sample componentsJoinedByString:@", "]];
+        }
+        if (gUIBundleIndex.count > 0) {
+            NSArray<NSString *> *bids = gSortedBundleIDs ?: [[gUIBundleIndex allKeys] sortedArrayUsingSelector:@selector(compare:)];
+            NSMutableArray<NSString *> *summ = [NSMutableArray array];
+            for (NSString *b in bids) {
+                [summ addObject:[NSString stringWithFormat:@"%@:%lu", b, (unsigned long)[gUIBundleIndex[b] count]]];
+            }
+            [text appendFormat:@"uibundles(%lu)=%@\n", (unsigned long)bids.count,
+             [summ componentsJoinedByString:@", "]];
+            NSArray<NSString *> *focus = @[@"com.apple.preferences", @"com.apple.preferences-ui-framework",
+                                           @"com.apple.preferences-framework", @"preferences", @"preferencesui",
+                                           @"com.apple.coreglyphs", @"com.apple.springboard"];
+            NSUInteger bn = MIN(bids.count, (NSUInteger)8);
+            NSMutableArray<NSString *> *emit = [NSMutableArray array];
+            for (NSUInteger bi = 0; bi < bn; bi++) [emit addObject:bids[bi]];
+            for (NSString *f in focus) {
+                if (gUIBundleIndex[f] && ![emit containsObject:f]) [emit addObject:f];
+            }
+            for (NSString *b in emit) {
+                NSMutableArray<NSString *> *bks = [NSMutableArray array];
+                for (NSString *k in gUIBundleIndex[b]) {
+                    if (![k hasPrefix:@"~"]) [bks addObject:k];
+                }
+                [bks sortUsingSelector:@selector(compare:)];
+                BOOL isFocus = [focus containsObject:b];
+                NSUInteger kn = MIN(bks.count, isFocus ? (NSUInteger)60 : (NSUInteger)20);
+                NSArray<NSString *> *sample = kn ? [bks subarrayWithRange:NSMakeRange(0, kn)] : @[];
+                [text appendFormat:@"uibkeys[%@](%lu)=%@\n", b, (unsigned long)bks.count,
+                 [sample componentsJoinedByString:@", "]];
+            }
+        }
+    gDiagIndexDumpCache = [text copy] ?: @"";
+    return gDiagIndexDumpCache;
+}
+
 static void LKTWriteDiag(void) {
     if (!gDiagEnabled) return;
     @autoreleasepool {
@@ -779,48 +829,8 @@ static void LKTWriteDiag(void) {
             [text appendFormat:@"settitles(%lu)=%@\n", (unsigned long)titleSnapshot.count,
              [titleSnapshot componentsJoinedByString:@", "]];
         }
-        // 主题 UI 资源名样本（方便和 uireq 对照，确认命名差异）
-        if (gUIGlobalIndex.count > 0) {
-            NSMutableArray<NSString *> *ks = [NSMutableArray array];
-            for (NSString *k in gUIGlobalIndex) {
-                if (![k hasPrefix:@"~"]) [ks addObject:k];
-            }
-            [ks sortUsingSelector:@selector(compare:)];
-            NSUInteger n = MIN(ks.count, (NSUInteger)120);
-            NSArray<NSString *> *sample = n ? [ks subarrayWithRange:NSMakeRange(0, n)] : @[];
-            [text appendFormat:@"uikeys(%lu)=%@\n", (unsigned long)ks.count,
-             [sample componentsJoinedByString:@", "]];
-        }
-        if (gUIBundleIndex.count > 0) {
-            NSArray<NSString *> *bids = gSortedBundleIDs ?: [[gUIBundleIndex allKeys] sortedArrayUsingSelector:@selector(compare:)];
-            NSMutableArray<NSString *> *summ = [NSMutableArray array];
-            for (NSString *b in bids) {
-                [summ addObject:[NSString stringWithFormat:@"%@:%lu", b, (unsigned long)[gUIBundleIndex[b] count]]];
-            }
-            [text appendFormat:@"uibundles(%lu)=%@\n", (unsigned long)bids.count,
-             [summ componentsJoinedByString:@", "]];
-            NSArray<NSString *> *focus = @[@"com.apple.preferences", @"com.apple.preferences-ui-framework",
-                                           @"com.apple.preferences-framework", @"preferences", @"preferencesui",
-                                           @"com.apple.coreglyphs", @"com.apple.springboard"];
-            NSUInteger bn = MIN(bids.count, (NSUInteger)8);
-            NSMutableArray<NSString *> *emit = [NSMutableArray array];
-            for (NSUInteger bi = 0; bi < bn; bi++) [emit addObject:bids[bi]];
-            for (NSString *f in focus) {
-                if (gUIBundleIndex[f] && ![emit containsObject:f]) [emit addObject:f];
-            }
-            for (NSString *b in emit) {
-                NSMutableArray<NSString *> *bks = [NSMutableArray array];
-                for (NSString *k in gUIBundleIndex[b]) {
-                    if (![k hasPrefix:@"~"]) [bks addObject:k];
-                }
-                [bks sortUsingSelector:@selector(compare:)];
-                BOOL isFocus = [focus containsObject:b];
-                NSUInteger kn = MIN(bks.count, isFocus ? (NSUInteger)60 : (NSUInteger)20);
-                NSArray<NSString *> *sample = kn ? [bks subarrayWithRange:NSMakeRange(0, kn)] : @[];
-                [text appendFormat:@"uibkeys[%@](%lu)=%@\n", b, (unsigned long)bks.count,
-                 [sample componentsJoinedByString:@", "]];
-            }
-        }
+        // v1.7.80：主题索引摘要改为按配置版本缓存，避免主线程每 6 秒重新遍历/排序 1500+ 索引键
+        [text appendString:LKTDiagIndexDump()];
         NSArray<NSString *> *traceSnapshot = nil;
         @synchronized(gStats) { traceSnapshot = [gTrace copy]; }
         if (traceSnapshot.count > 0) {
@@ -858,7 +868,11 @@ static void LKTWriteDiag(void) {
                         gPendingDiagPath = nil;
                         if (!t) { gDiagScheduled = NO; return; }
                     }
-                    [t writeToFile:p atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+                    static NSString *sLastDiagWritten = nil;
+                    if (t.length && ![t isEqualToString:sLastDiagWritten]) {
+                        [t writeToFile:p atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+                        sLastDiagWritten = [t copy];
+                    }
                 }
             }
         });
@@ -1728,6 +1742,7 @@ static void LKTLoadConfig(void) {
     [gImageCache removeAllObjects];
     if (gSetIconTitleCache) { @synchronized(gSetIconTitleCache) { [gSetIconTitleCache removeAllObjects]; } }
     LKTInstallSettingsHooks();
+    gDiagIndexDumpCache = nil;
     gLKTCfgMs = (CFAbsoluteTimeGetCurrent() - tCfg0) * 1000.0;
     LKTWriteDiag();
 }
@@ -6007,8 +6022,8 @@ static void LKTRestartInCallService(const char *tag) {
                                                              dispatch_get_main_queue());
             if (timer) {
                 dispatch_source_set_timer(timer,
-                    dispatch_time(DISPATCH_TIME_NOW, (int64_t)(6.0 * NSEC_PER_SEC)),
-                    (uint64_t)(6.0 * NSEC_PER_SEC), (uint64_t)(0.5 * NSEC_PER_SEC));
+                    dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8.0 * NSEC_PER_SEC)),
+                    (uint64_t)(8.0 * NSEC_PER_SEC), (uint64_t)(0.5 * NSEC_PER_SEC));
                 dispatch_source_set_event_handler(timer, ^{
                     LKTWriteDiag();
                 });
