@@ -37,7 +37,7 @@ extern char **environ;
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.72"
+#define LKT_VERSION           "1.7.73"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -2418,13 +2418,9 @@ static const char kLKTSymNameKey = 0;
 static const char kLKTSymBaseKey = 0;
 static const char kLKTSymRefScaledKey = 0;
 static BOOL LKTIsPureInCallProcess(void) {
-    static int sState = -1;
-    if (sState >= 0) return sState == 1;
-    BOOL v = NO;
-    if ([gProcName rangeOfString:@"InCall"].location != NSNotFound) v = YES;
-    else if ([gMainBid rangeOfString:@"InCall"].location != NSNotFound) v = YES;
-    sState = v ? 1 : 0;
-    return v;
+    if ([gProcName rangeOfString:@"InCall"].location != NSNotFound) return YES;
+    if ([gMainBid rangeOfString:@"InCall"].location != NSNotFound) return YES;
+    return NO;
 }
 static NSMutableDictionary<NSNumber *, NSDictionary *> *gSymById = nil;
 static CGSize LKTBaseSizeOfImage(UIImage *img) {
@@ -2568,23 +2564,16 @@ static NSString *LKTOrigSymbolNameOfImage(UIImage *img) {
 static UIImage *LKTThemedUIImage(NSString *name, UIImage *themed, UIImage *orig) {
     if (!themed) return nil;
     if (orig && ![orig isKindOfClass:[UIImage class]]) orig = nil;
+    BOOL keepNatural = LKTIsCallRelatedThemeName(name);
+    UIImage *out = LKTTemplateAwareResultOpt(themed, orig, keepNatural);
     BOOL origSymbol = NO;
     if (orig) {
         @try {
             if ([orig respondsToSelector:@selector(isSymbolImage)]) origSymbol = orig.isSymbolImage;
         } @catch (NSException *e) { (void)e; }
     }
-    NSString *ck = [NSString stringWithFormat:@"uifin|%@|%p|%.1fx%.1f|%ld|%d|%d",
-                    name ?: @"", themed,
-                    orig ? orig.size.width : 0.0, orig ? orig.size.height : 0.0,
-                    (long)(orig ? orig.renderingMode : -1), origSymbol ? 1 : 0, gLightProcess ? 1 : 0];
-    id cached = [gImageCache objectForKey:ck];
-    if (cached) return [cached isKindOfClass:[UIImage class]] ? cached : nil;
-    BOOL keepNatural = LKTIsCallRelatedThemeName(name);
-    UIImage *out = LKTTemplateAwareResultOpt(themed, orig, keepNatural);
     if (origSymbol || LKTIsCoreGlyphsSymbolName(name)) out = LKTMakeTemplateImage(out);
     out = LKTFinalizeInCallThemedImage(out, orig, name);
-    if (out) [gImageCache setObject:out forKey:ck];
     LKTLogCallIcon(@"themedUI", name, themed, orig, out);
     return out;
 }
@@ -2595,12 +2584,7 @@ static UIImage *LKTThemedUIImage(NSString *name, UIImage *themed, UIImage *orig)
 static UIImage *LKTThemedSymbolImage(NSString *name, UIImage *themed, UIImage *orig) {
     if (!themed) return nil;
     if (orig && ![orig isKindOfClass:[UIImage class]]) orig = nil;
-    // v1.7.72：通话界面专属逻辑只用于真正的通话进程（InCallService）与 SpringBoard 通话相关图标，
-    // 不再波及 Phone App（MobilePhone）：之前 Phone App 所有 SF Symbol 都走此分支并同步写日志，
-    // 导致打开电话、滚动通话记录明显卡顿。
-    BOOL pureCall = LKTIsPureInCallProcess();
-    BOOL callUI = pureCall || (![gProcName isEqualToString:@"MobilePhone"] && LKTIsCallRelatedThemeName(name));
-    if (callUI) {
+    if (gCallProcess || LKTIsCallRelatedThemeName(name)) {
         // v1.7.55/1.7.56：通话界面按主题素材自然尺寸显示（比系统原图小才放大，偏大保持原样）
         UIImage *fit = LKTTemplateAwareResultOpt(themed, orig, YES);
         UIImage *r = LKTMakeTemplateImage(fit);
@@ -2608,13 +2592,6 @@ static UIImage *LKTThemedSymbolImage(NSString *name, UIImage *themed, UIImage *o
         LKTLogCallIcon(@"themedSym", name, themed, orig, r);
         return r;
     }
-    // 非通话进程：结果缓存，避免 SwiftUI 列表滚动时反复重建同一张模板图
-    NSString *ck = [NSString stringWithFormat:@"symfin|%@|%p|%.1fx%.1f|%d",
-                    name ?: @"", themed,
-                    orig ? orig.size.width : 0.0, orig ? orig.size.height : 0.0,
-                    gLightProcess ? 1 : 0];
-    id cached = [gImageCache objectForKey:ck];
-    if (cached) return [cached isKindOfClass:[UIImage class]] ? cached : nil;
     UIImage *out = themed;
     if (orig) {
         CGSize os = orig.size;
@@ -2625,7 +2602,7 @@ static UIImage *LKTThemedSymbolImage(NSString *name, UIImage *themed, UIImage *o
     }
     if (!out) out = themed;
     UIImage *r = LKTMakeTemplateImage(out);
-    if (r) [gImageCache setObject:r forKey:ck];
+    r = LKTFinalizeInCallThemedImage(r, orig, name);
     LKTLogCallIcon(@"themedSym2", name, themed, orig, r);
     return r;
 }
@@ -3958,22 +3935,22 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
     %orig;
 }
 - (void)setPreferredSymbolConfiguration:(id)configuration {
-    if (!tLKTInHook && configuration && LKTIsPureInCallProcess()) {
+    if (!tLKTInHook && LKTIsPureInCallProcess()) {
         LKTLogCallIconSizes(@"imgViewCfg", [NSString stringWithFormat:@"%@|cfg=%d", NSStringFromClass([self class]), configuration ? 1 : 0],
             CGSizeZero, CGSizeZero, CGSizeZero);
-        %orig;
+    }
+    %orig;
+    if (!tLKTInHook) {
         @try {
             UIImage *img = self.image;
-            if (img && LKTOrigSymbolNameOfImage(img).length > 0) {
+            if (img && configuration && LKTOrigSymbolNameOfImage(img).length > 0) {
                 LKTReentryGuard _lktGuard;
                 LKTNoProbeGuard _lktNoProbe;
                 UIImage *sc = LKTScaledForSymbolConfig(img, configuration);
                 if (sc && sc != img) [self setImage:sc];
             }
         } @catch (NSException *e) { (void)e; }
-        return;
     }
-    %orig;
 }
 %end
 
@@ -4036,7 +4013,7 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
 %hook UIImage
 // v1.7.63：主题位图响应 SF Symbol configuration（仅 InCallService 内打了标记的图）。
 - (UIImage *)imageByApplyingSymbolConfiguration:(id)configuration {
-    if (tLKTInHook || !LKTIsPureInCallProcess()) return %orig;
+    if (tLKTInHook) return %orig;
     if (LKTOrigSymbolNameOfImage(self).length == 0) return %orig;
     LKTReentryGuard _lktGuard;
     LKTNoProbeGuard _lktNoProbe;
