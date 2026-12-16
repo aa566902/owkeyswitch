@@ -33,7 +33,7 @@
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.48"
+#define LKT_VERSION           "1.7.49"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -1998,9 +1998,10 @@ static UIImage *LKTIconForBundle(NSString *bundleID) {
             if (path) break;
         }
     }
-    if (!path && gCoreProc) {
+    if (!path) {
         // 部分中文主题用 App 的显示名（如「中国电信.png」「微信.png」）而不是 bundleID 命名图标。
-        // 用 LSApplicationProxy 取本地化名称再查一次索引（仅系统核心进程做，避免第三方 App 里探测慢/异常）。
+        // v1.7.49：不再只在核心进程做——分享面板等第三方 App 进程也走同一套图标替换，
+        // 需要按 LSApplicationProxy 的本地化名称兜底查找（结果由图片缓存整体缓存）。
         @try {
             Class LSCls = NSClassFromString(@"LSApplicationProxy");
             if (LSCls) {
@@ -2973,6 +2974,66 @@ static UIImage *LKTThemedIconForBid(NSString *bid) {
     return out;
 }
 
+// v1.7.49：分享面板顶部的应用图标（微信/TrollStore/Filza 等）也按主题 App 图标素材替换。
+// 参考插件 SnowBoard 在 ShareUI 中会对 UIActivity 的 App 图标应用主题图标（IconBundles + 遮罩）；
+// 旧版这里只查 UI 图片（UIActivity<Type>），不会去 IconBundles 找 App 图标，导致分享面板
+// 顶部全是原生图标。这里统一按 bundleID（含扩展 bundleID 逐级回退到宿主 App）取主题图标。
+static UIImage *LKTThemedAppIconForIdentifier(NSString *ident) {
+    if (gPanelBypass || !gEnabled) return nil;
+    if (![ident isKindOfClass:[NSString class]] || ident.length == 0) return nil;
+    NSString *low = ident.lowercaseString;
+    // 系统分享动作的 activityType（com.apple.UIKit.activity.*）不是 App bundle，跳过
+    if ([low hasPrefix:@"com.apple.uiactivity"] || [low rangeOfString:@".activity."].location != NSNotFound) return nil;
+    NSMutableArray<NSString *> *cands = [NSMutableArray array];
+    NSString *cur = ident;
+    for (int i = 0; i < 4 && cur.length > 0; i++) {
+        if (![cands containsObject:cur]) [cands addObject:cur];
+        NSRange r = [cur rangeOfString:@"." options:NSBackwardsSearch];
+        if (r.location == NSNotFound) break;
+        cur = [cur substringToIndex:r.location];
+        // 至少保留反向域名两段（com.xxx）才继续尝试
+        if ([cur rangeOfString:@"."].location == NSNotFound) break;
+    }
+    for (NSString *c in cands) {
+        UIImage *img = LKTThemedIconForBid(c);
+        if (img) return img;
+    }
+    return nil;
+}
+
+// 收集活动对象/配置对象上的 bundleID / activityType 候选标识
+static NSArray<NSString *> *LKTActivityIdentifierCandidates(id obj) {
+    NSMutableArray<NSString *> *out = [NSMutableArray array];
+    void (^add)(id) = ^(id v) {
+        NSString *s = nil;
+        if ([v isKindOfClass:[NSString class]]) s = (NSString *)v;
+        else if ([v isKindOfClass:[NSBundle class]]) s = [(NSBundle *)v bundleIdentifier];
+        else if (v && ![v isKindOfClass:[NSNumber class]]) {
+            @try {
+                id b = [v valueForKey:@"bundleIdentifier"];
+                if ([b isKindOfClass:[NSString class]]) s = (NSString *)b;
+            } @catch (NSException *e) { (void)e; }
+        }
+        if (s.length > 0 && ![out containsObject:s]) [out addObject:s];
+    };
+    for (NSString *k in @[@"bundleIdentifier", @"activityType", @"activityIdentifier",
+                          @"identifier", @"type", @"bundleID", @"bundle"]) {
+        @try { add([obj valueForKey:k]); } @catch (NSException *e) { (void)e; }
+    }
+    // 代理活动对象里的真实 activity
+    for (NSString *k in @[@"activity", @"_activity"]) {
+        @try {
+            id inner = [obj valueForKey:k];
+            if (inner && inner != obj) {
+                for (NSString *ik in @[@"bundleIdentifier", @"activityType", @"activityIdentifier"]) {
+                    @try { add([inner valueForKey:ik]); } @catch (NSException *e) { (void)e; }
+                }
+            }
+        } @catch (NSException *e) { (void)e; }
+    }
+    return out;
+}
+
 // ================= 自定义图标编辑（v1.7.38，SpringBoard） =================
 // 参考 SnowBoard：抖动（编辑）模式下双击图标，弹出操作菜单，可从相册选图替换/恢复默认。
 static void LKTRefreshDesktopIcons(void) {
@@ -3387,6 +3448,26 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
     UIImage *t = LKTThemedIconForBid(bid);
     LKTStat(@"ui.appIconForBundle:", t != nil);
     if (t) return t;
+    return %orig;
+}
+// v1.7.49：分享面板/扩展通过 LSApplicationProxy 取宿主 App 图标时也返回主题图标
++ (UIImage *)_iconForResourceProxy:(id)proxy format:(int)format {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
+    if (gEnabled && !tLKTLoading && !gPanelBypass) {
+        NSString *bid = nil;
+        @try { bid = [proxy valueForKey:@"bundleIdentifier"]; } @catch (NSException *e) { (void)e; }
+        UIImage *t = LKTThemedAppIconForIdentifier(bid);
+        LKTStat(@"ui.iconForResourceProxy:", t != nil);
+        if (t) {
+            if (gLightProcess) return t;
+            UIImage *orig = %orig;
+            if (orig && orig.size.width > 0 && orig.size.height > 0 &&
+                (fabs(t.size.width - orig.size.width) > 0.5 || fabs(t.size.height - orig.size.height) > 0.5))
+                return LKTScaleToFitSize(t, orig.size);
+            return t;
+        }
+    }
     return %orig;
 }
 + (UIImage *)imageNamed:(NSString *)name {
@@ -4152,6 +4233,11 @@ static UIImage *LKTThemedActivityImage(id activity) {
             }
         }
     }
+    // v1.7.49：UI 素材没命中时，按 App bundleID 取主题 App 图标（分享面板顶部应用行）
+    for (NSString *ident in LKTActivityIdentifierCandidates(activity)) {
+        UIImage *icon = LKTThemedAppIconForIdentifier(ident);
+        if (icon) return icon;
+    }
     return nil;
 }
 
@@ -4181,6 +4267,25 @@ static UIImage *LKTThemedActivityImage(id activity) {
 }
 %end
 %hook UIActivity
+// v1.7.49：iOS 分享面板顶部“应用行”通过 +[UIActivity _activityImageForApplication:bundleID]
+// 取目标 App 图标（微信/TrollStore/Filza 等）。之前没 hook 这个方法，分享面板里全是原生图标。
++ (UIImage *)_activityImageForApplication:(NSString *)bundleIdentifier {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
+    if (gEnabled && !tLKTLoading && !gPanelBypass) {
+        UIImage *t = LKTThemedAppIconForIdentifier(bundleIdentifier);
+        LKTStat(@"ui.activityAppIcon:", t != nil);
+        if (t) {
+            if (gLightProcess) return t;
+            UIImage *orig = %orig;
+            if (orig && orig.size.width > 0 && orig.size.height > 0 &&
+                (fabs(t.size.width - orig.size.width) > 0.5 || fabs(t.size.height - orig.size.height) > 0.5))
+                return LKTScaleToFitSize(t, orig.size);
+            return t;
+        }
+    }
+    return %orig;
+}
 - (UIImage *)_activityImage {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
@@ -4211,6 +4316,7 @@ static UIImage *LKTThemedActivityImage(id activity) {
     LKTReentryGuard _lktGuard;
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         UIImage *t = nil;
+        BOOL isAppIcon = NO;
         @try {
             NSMutableArray<NSString *> *names = [NSMutableArray array];
             void (^addName)(NSString *) = ^(NSString *n) {
@@ -4233,10 +4339,24 @@ static UIImage *LKTThemedActivityImage(id activity) {
                 UIImage *img = LKTImageNamed(n);
                 if (img) { t = img; break; }
             }
+            // v1.7.49：没查到时按 bundleID 取主题 App 图标（分享面板顶部应用图标）
+            if (!t) {
+                for (NSString *ident in LKTActivityIdentifierCandidates(self)) {
+                    UIImage *icon = LKTThemedAppIconForIdentifier(ident);
+                    if (icon) { t = icon; isAppIcon = YES; LKTStat(@"ui.activityAppIcon:", YES); break; }
+                }
+            }
         } @catch (NSException *e) { (void)e; }
         if (t) {
             LKTStat(@"ui.activityFetched:", YES);
             UIImage *orig = %orig;
+            if (isAppIcon) {
+                // App 图标不需要模板化；按原图尺寸缩放（主题图标通常是 180x180）
+                if (!orig || orig.size.width <= 0 || orig.size.height <= 0) return t;
+                if (fabs(t.size.width - orig.size.width) > 0.5 || fabs(t.size.height - orig.size.height) > 0.5)
+                    return LKTScaleToFitSize(t, orig.size);
+                return t;
+            }
             if (orig) return LKTTemplateAwareResult(t, orig);
             return t;
         }
@@ -4265,6 +4385,32 @@ static UIImage *LKTThemedActivityImage(id activity) {
         UIImage *t = LKTThemedActivityImage(self);
         LKTStat(@"ui.shareActivitySettingsIcon:", t != nil);
         if (t) { if (gLightProcess) return t; UIImage *orig = %orig; return LKTTemplateAwareResult(t, orig); }
+    }
+    return %orig;
+}
+%end
+%end
+
+%group AppProxyHooks
+// v1.7.49：分享面板等系统界面通过 LSApplicationProxy 取 App 图标（含主题图标与遮罩）
+%hook LSApplicationProxy
+- (UIImage *)_applicationIconImageForFormat:(NSInteger)format precomposed:(BOOL)precomposed idiom:(NSInteger)idiom scale:(CGFloat)scale {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
+    if (gEnabled && !tLKTLoading && !gPanelBypass) {
+        NSString *bid = nil;
+        @try { bid = [(id)self valueForKey:@"bundleIdentifier"]; } @catch (NSException *e) { (void)e; }
+        if (![bid isKindOfClass:[NSString class]]) bid = nil;
+        UIImage *t = LKTThemedAppIconForIdentifier(bid);
+        LKTStat(@"ui.proxyAppIcon:", t != nil);
+        if (t) {
+            if (gLightProcess) return t;
+            UIImage *orig = %orig;
+            if (orig && orig.size.width > 0 && orig.size.height > 0 &&
+                (fabs(t.size.width - orig.size.width) > 0.5 || fabs(t.size.height - orig.size.height) > 0.5))
+                return LKTScaleToFitSize(t, orig.size);
+            return t;
+        }
     }
     return %orig;
 }
@@ -4460,6 +4606,7 @@ static void LKTScheduleIconEditHookRetry(int tries) {
         gPathCache = [NSMutableDictionary dictionary];
         %init(_ungrouped);
         %init(ShareUIActivityConfigHooks);
+        if (objc_getClass("LSApplicationProxy") != NULL) %init(AppProxyHooks);
         LKTInstallSettingsHooks();
         // iOS 16 Preferences 进程启动早期 Preferences/PSTableCell/PKIconImageCache/CoreUI
         // 可能尚未注册：主队列定时重试（20ms 起步、100ms 一次、最多 60 秒），类一出现立即挂钩。
