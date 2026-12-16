@@ -33,7 +33,7 @@
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.51"
+#define LKT_VERSION           "1.7.52"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -2184,6 +2184,7 @@ static BOOL LKTSkipThemeForSymbolName(NSString *name) {
 
 static UIImage *LKTTemplateAwareResult(UIImage *themed, UIImage *orig) {
     if (!themed) return nil;
+    if (orig && ![orig isKindOfClass:[UIImage class]]) orig = nil;
     // v1.7.43：只在「主题素材比系统原图小」时放大到系统尺寸（修复电话/通话界面素材偏小）；
     // 主题素材本身比系统原图大时保持主题自然尺寸，绝不再被系统原图尺寸反向缩小
     // （参考插件/SnowBoard 直接按主题素材尺寸显示，所以通话界面按钮图标更大更清晰）。
@@ -2280,6 +2281,7 @@ static BOOL LKTIsCoreGlyphsSymbolName(NSString *name) {
 
 static UIImage *LKTThemedUIImage(NSString *name, UIImage *themed, UIImage *orig) {
     if (!themed) return nil;
+    if (orig && ![orig isKindOfClass:[UIImage class]]) orig = nil;
     UIImage *out = LKTTemplateAwareResult(themed, orig);
     BOOL origSymbol = NO;
     if (orig) {
@@ -2291,6 +2293,24 @@ static UIImage *LKTThemedUIImage(NSString *name, UIImage *themed, UIImage *orig)
     return out;
 }
 
+// v1.7.52：SF Symbol 入口专用：参考插件把主题素材按系统符号原图的 point 尺寸显示，
+// 不管是偏大还是偏小都以原图尺寸为准（键盘工具栏等插件用 systemImageNamed:withConfiguration:
+// 加载的图标之前只缩「超 1.6 倍」的大图，略大的主题素材保持自然尺寸，看起来仍比参考插件大）。
+static UIImage *LKTThemedSymbolImage(NSString *name, UIImage *themed, UIImage *orig) {
+    if (!themed) return nil;
+    if (orig && ![orig isKindOfClass:[UIImage class]]) orig = nil;
+    UIImage *out = themed;
+    if (orig) {
+        CGSize os = orig.size;
+        if (os.width > 0.5 && os.height > 0.5 &&
+            (fabs(themed.size.width - os.width) > 0.5 || fabs(themed.size.height - os.height) > 0.5)) {
+            out = LKTScaleToFitSize(themed, os);
+        }
+    }
+    if (!out) out = themed;
+    return LKTMakeTemplateImage(out);
+}
+
 // v1.7.51：扩展进程（light process）专用收尾：只在主题图比系统原图大时缩回原图尺寸（小图标），
 // 保持原有内存保护；符号仍强制模板渲染。
 static BOOL LKTAllowLightOrigLookup(CGSize sz) {
@@ -2299,6 +2319,7 @@ static BOOL LKTAllowLightOrigLookup(CGSize sz) {
 
 static UIImage *LKTFinishLight(NSString *name, UIImage *themed, UIImage *orig) {
     if (!themed) return nil;
+    if (orig && ![orig isKindOfClass:[UIImage class]]) orig = nil;
     UIImage *out = themed;
     if (orig) {
         CGSize os = orig.size;
@@ -3643,7 +3664,7 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
             return LKTFinishLight(name, t, orig);
         }
         UIImage *orig = %orig;
-        return LKTMakeTemplateImage(LKTThemedUIImage(name, t, orig));
+        return LKTThemedSymbolImage(name, t, orig);
     }
     return %orig;
 }
@@ -3657,10 +3678,10 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
     if (t) {
         if (gLightProcess) {
             UIImage *orig = LKTAllowLightOrigLookup(t.size) ? %orig : nil;
-            return LKTFinishLight(name, t, orig);
+            return LKTThemedSymbolImage(name, t, orig);
         }
         UIImage *orig = %orig;
-        return LKTMakeTemplateImage(LKTThemedUIImage(name, t, orig));
+        return LKTThemedSymbolImage(name, t, orig);
     }
     return %orig;
 }
@@ -3674,10 +3695,10 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
     if (t) {
         if (gLightProcess) {
             UIImage *orig = LKTAllowLightOrigLookup(t.size) ? %orig : nil;
-            return LKTFinishLight(name, t, orig);
+            return LKTThemedSymbolImage(name, t, orig);
         }
         UIImage *orig = %orig;
-        return LKTMakeTemplateImage(LKTThemedUIImage(name, t, orig));
+        return LKTThemedSymbolImage(name, t, orig);
     }
     return %orig;
 }
@@ -3691,10 +3712,10 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
     if (t) {
         if (gLightProcess) {
             UIImage *orig = LKTAllowLightOrigLookup(t.size) ? %orig : nil;
-            return LKTFinishLight(name, t, orig);
+            return LKTThemedSymbolImage(name, t, orig);
         }
         UIImage *orig = %orig;
-        return LKTMakeTemplateImage(LKTThemedUIImage(name, t, orig));
+        return LKTThemedSymbolImage(name, t, orig);
     }
     return %orig;
 }
@@ -3708,10 +3729,10 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
     if (t) {
         if (gLightProcess) {
             UIImage *orig = LKTAllowLightOrigLookup(t.size) ? %orig : nil;
-            return LKTFinishLight(name, t, orig);
+            return LKTThemedSymbolImage(name, t, orig);
         }
         UIImage *orig = %orig;
-        return LKTMakeTemplateImage(LKTThemedUIImage(name, t, orig));
+        return LKTThemedSymbolImage(name, t, orig);
     }
     return %orig;
 }
@@ -4032,15 +4053,18 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
     if (gEnabled) {
-        NSString *nm = LKTNameOfNamedImage(self);
-        UIImage *t = LKTImageNamed(nm);
-        LKTStat(@"ui.CUINamedImage.image:", t != nil);
-        LKTNoteUIReq(@"cuiImg", nm, t != nil);
-        if (t) {
-            UIImage *orig = %orig;
-            return LKTThemedUIImage(nm, t, orig);
-        }
-        if (nm.length > 0) LKTNoteUIMiss(nm, nil);
+        @try {
+            NSString *nm = LKTNameOfNamedImage(self);
+            UIImage *t = LKTImageNamed(nm);
+            LKTStat(@"ui.CUINamedImage.image:", t != nil);
+            LKTNoteUIReq(@"cuiImg", nm, t != nil);
+            if (t) {
+                UIImage *orig = %orig;
+                if (![orig isKindOfClass:[UIImage class]]) orig = nil;
+                return LKTThemedUIImage(nm, t, orig);
+            }
+            if (nm.length > 0) LKTNoteUIMiss(nm, nil);
+        } @catch (NSException *e) { (void)e; }
     }
     return %orig;
 }
