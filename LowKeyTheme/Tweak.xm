@@ -37,7 +37,7 @@ extern char **environ;
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.68"
+#define LKT_VERSION           "1.7.69"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -2510,26 +2510,80 @@ static UIImage *LKTThemedSymbolImage(NSString *name, UIImage *themed, UIImage *o
 // 应用到图片上；我们的主题位图不是符号，所以 imageByApplyingSymbolConfiguration: 根本不会被调用
 // （1.7.63 的 symApply 日志因此为空）。改成在 UIImageView/UIButton 设置图片与 symbol 配置时主动
 // 按原始 SF Symbol 配置后的尺寸缩放主题位图。
+static CGFloat LKTConfigPointSize(id cfg) {
+    if (!cfg) return 0;
+    CGFloat ps = 0;
+    @try {
+        if ([cfg respondsToSelector:@selector(pointSize)]) {
+            ps = ((CGFloat (*)(id, SEL))[cfg methodForSelector:@selector(pointSize)])(cfg, @selector(pointSize));
+        }
+        if (ps <= 0.1) {
+            id v = nil;
+            @try { v = [cfg valueForKey:@"pointSize"]; } @catch (NSException *e) { (void)e; }
+            if ([v respondsToSelector:@selector(doubleValue)]) ps = [v doubleValue];
+        }
+        // v1.7.69：InCallService 按钮的 preferredSymbolConfiguration 多是文字样式（textStyle）
+        // 而非 pointSize，直接套到系统符号上只按默认 body(17pt) 计算，故按文字样式取实际字号。
+        if (ps <= 0.1) {
+            id ts = nil;
+            @try {
+                if ([cfg respondsToSelector:@selector(textStyle)]) {
+                    ts = ((id (*)(id, SEL))[cfg methodForSelector:@selector(textStyle)])(cfg, @selector(textStyle));
+                }
+            } @catch (NSException *e) { (void)e; }
+            if (!ts) { @try { ts = [cfg valueForKey:@"textStyle"]; } @catch (NSException *e) { (void)e; } }
+            if ([ts isKindOfClass:[NSString class]]) {
+                @try {
+                    UIFont *f = [UIFont preferredFontForTextStyle:(UIFontTextStyle)ts];
+                    if (f) ps = f.pointSize;
+                } @catch (NSException *e) { (void)e; }
+            }
+        }
+    } @catch (NSException *e) { (void)e; }
+    return ps;
+}
+
 static UIImage *LKTScaledForSymbolConfig(UIImage *img, id cfg) {
     if (!img || !cfg) return img;
     NSString *nm = LKTOrigSymbolNameOfImage(img);
     if (nm.length == 0) return img;
     UIImage *out = img;
     @try {
-        // v1.7.68：调用处持有重入保护（tLKTInHook=YES），嵌套的 systemImageNamed: 会直接走
-        // %orig 返回真正的系统 SF Symbol。用同名符号 + 当前视图/按钮的 configuration 得到
-        // 系统本应渲染的尺寸，作为主题位图的目标尺寸（与参考插件/SnowBoard 的观感一致）。
-        CGSize target = CGSizeZero;
+        // v1.7.68/1.7.69：调用处持有重入保护（tLKTInHook=YES），嵌套的 systemImageNamed: 会直接走
+        // %orig 返回真正的系统 SF Symbol。用同名符号 + 配置得到系统应渲染的尺寸；若配置是文字样式
+        // 在无上下文时只按默认 17pt 返回，则解析 pointSize/textStyle 后再向系统查询一次。
+        CGSize natural = CGSizeZero, target = CGSizeZero;
+        UIImage *base = nil;
+        if ([UIImage respondsToSelector:@selector(systemImageNamed:)]) base = [UIImage systemImageNamed:nm];
+        if (base && [base isKindOfClass:[UIImage class]]) natural = base.size;
         UIImage *sys = nil;
         if ([UIImage respondsToSelector:@selector(systemImageNamed:withConfiguration:)]) {
             sys = [UIImage systemImageNamed:nm withConfiguration:cfg];
         }
-        if (!sys || ![sys isKindOfClass:[UIImage class]]) {
-            if ([UIImage respondsToSelector:@selector(systemImageNamed:)]) {
-                sys = [UIImage systemImageNamed:nm];
+        if (sys && [sys isKindOfClass:[UIImage class]]) target = sys.size;
+        CGFloat ps = LKTConfigPointSize(cfg);
+        BOOL noChange = (target.width < 1.0 || target.height < 1.0 ||
+                         (natural.width > 1.0 && fabs(target.width - natural.width) < 0.75 &&
+                          fabs(target.height - natural.height) < 0.75));
+        if (noChange && ps > 17.5) {
+            UIImage *sys2 = nil;
+            if ([UIImage respondsToSelector:@selector(systemImageNamed:withConfiguration:)] &&
+                NSClassFromString(@"UIImageSymbolConfiguration")) {
+                id cfg2 = nil;
+                @try {
+                    SEL mk = NSSelectorFromString(@"configurationWithPointSize:");
+                    if ([NSClassFromString(@"UIImageSymbolConfiguration") respondsToSelector:mk]) {
+                        cfg2 = ((id (*)(id, SEL, CGFloat))[NSClassFromString(@"UIImageSymbolConfiguration") methodForSelector:mk])(NSClassFromString(@"UIImageSymbolConfiguration"), mk, ps);
+                    }
+                } @catch (NSException *e) { (void)e; }
+                if (cfg2) sys2 = [UIImage systemImageNamed:nm withConfiguration:cfg2];
+            }
+            if (sys2 && [sys2 isKindOfClass:[UIImage class]] && sys2.size.width > 1.0) {
+                target = sys2.size;
+            } else if (natural.width > 1.0) {
+                target = CGSizeMake(natural.width * ps / 17.0, natural.height * ps / 17.0);
             }
         }
-        if (sys && [sys isKindOfClass:[UIImage class]]) target = sys.size;
         if (target.width > 1.0 && target.height > 1.0 &&
             (fabs(img.size.width - target.width) > 0.5 || fabs(img.size.height - target.height) > 0.5)) {
             BOOL wasTpl = (img.renderingMode == UIImageRenderingModeAlwaysTemplate);
@@ -2543,7 +2597,8 @@ static UIImage *LKTScaledForSymbolConfig(UIImage *img, id cfg) {
                 out = retag ?: scaled;
             }
         }
-        LKTLogCallIconSizes(@"cfgApply", nm, img.size, target, out.size);
+        NSString *src = [NSString stringWithFormat:@"cfgApply(ps=%.0f)", ps];
+        LKTLogCallIconSizes(src, nm, img.size, target, out.size);
     } @catch (NSException *e) { (void)e; }
     return out;
 }
