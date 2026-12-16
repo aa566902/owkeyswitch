@@ -33,7 +33,7 @@
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.46"
+#define LKT_VERSION           "1.7.47"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -2143,8 +2143,20 @@ static UIImage *LKTTemplateAwareResult(UIImage *themed, UIImage *orig) {
     // 主题素材本身比系统原图大时保持主题自然尺寸，绝不再被系统原图尺寸反向缩小
     // （参考插件/SnowBoard 直接按主题素材尺寸显示，所以通话界面按钮图标更大更清晰）。
     UIImage *out = themed;
-    if (orig && themed.size.width < orig.size.width - 0.5 && themed.size.height < orig.size.height - 0.5) {
-        out = LKTScaleToFitSize(themed, orig.size);
+    if (orig) {
+        CGFloat tw = themed.size.width, th = themed.size.height;
+        CGFloat ow = orig.size.width, oh = orig.size.height;
+        if (tw > 0.5 && th > 0.5 && ow > 0.5 && oh > 0.5) {
+            CGFloat rmax = MAX(tw / ow, th / oh);
+            CGFloat rmin = MIN(tw / ow, th / oh);
+            // v1.7.47：主题素材比系统原图小 → 放大到系统尺寸（电话界面图标偏小修复）；
+            // 主题素材比系统原图大很多（>1.6 倍且两轴都 >1.3 倍，如分享按钮 33x40pt vs 系统 20pt）
+            // → 缩回系统尺寸，避免图标被画得巨大；只略大一点（≤1.6 倍）的保持主题自然尺寸，
+            // 兼容参考插件里通话界面图标偏大的观感。
+            BOOL tooSmall = (tw < ow - 0.5 && th < oh - 0.5);
+            BOOL tooBig = (rmax > 1.6 && rmin > 1.3);
+            if (tooSmall || tooBig) out = LKTScaleToFitSize(themed, orig.size);
+        }
     }
     if (!out) out = themed;
     BOOL origTemplate = NO;
