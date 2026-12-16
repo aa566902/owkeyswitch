@@ -38,7 +38,7 @@ extern char **environ;
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.106"
+#define LKT_VERSION           "1.7.107"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -594,7 +594,8 @@ static void LKTTrace(NSString *fmt, ...) {
             if (gTrace.count < 80) [gTrace addObject:line];
             if (gTrace.count >= 80) gTraceFull = YES;
         }
-        LKTWriteDiag();
+        // v1.7.107：热路径不再同步写盘（原实现每次图标查询都整份重写 diag 文件，
+        // 开启诊断时会把 SpringBoard 主线程拖慢数秒，导致 AppTools 等插件的联网激活校验超时）。
     }
 }
 
@@ -1999,14 +2000,16 @@ static void LKTInstallMirrorServer(void) {
         CFNotificationSuspensionBehaviorDeliverImmediately);
     // v1.7.74：SpringBoard 刚构建完索引就立刻把缓存预热到所有已镜像过的 App 容器，
     // 这样升级后第一次打开 App 也能直接命中缓存（不用等 3 秒后的完整镜像刷新）。
-    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+    // v1.7.107：推迟到 SpringBoard 启动稳定后再做镜像/预写缓存，
+    // 避免启动阶段大量磁盘 I/O 与其它插件（如 AppTools）的启动校验抢窗口。
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(10.0 * NSEC_PER_SEC)),
+                   dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW, 0), ^{
         @autoreleasepool {
             NSArray<NSString *> *cs = LKTMirrorContainers(NO);
             for (NSString *c in cs) LKTWriteMirrorIndexCacheForContainer(c);
         }
     });
-    // 启动稳定后同步之前已经镜像过的 App 容器（主题/版本可能已更新）
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)),
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(15.0 * NSEC_PER_SEC)),
                    dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW, 0), ^{
         @autoreleasepool {
             LKTRefreshMirrors(YES);
@@ -2262,18 +2265,9 @@ static NSString *LKTUIPathForNameInBundleOptUnsafe(NSString *name, NSString *bun
     NSString *mainBid = gMainBid.length ? gMainBid.lowercaseString : ([NSBundle mainBundle].bundleIdentifier.lowercaseString ?: @"");
     if (!LKTAllowsNonAppleBundle(bid)) return nil;
 
-    // v1.7.48：AppTools 专属 bundle 仅按 AppTools 专属主题目录匹配，不做全局兜底
-    if (LKTIsAppToolsBundle(bid)) {
-        NSString *k0 = LKTNormalizeIconName(last);
-        if (k0.length > 0) {
-            NSString *a0 = LKTStripSep(k0);
-            NSString *altFull0 = a0.length ? [@"~" stringByAppendingString:a0] : nil;
-            NSString *p0 = LKTAppToolsThemedUIPath(k0, altFull0);
-            if (p0) return p0;
-        }
-        LKTStat(@"ui.apptoolsKeepOriginal:", YES);
-        return nil;
-    }
+    // v1.7.107：AppTools 自身 UI/资源完全不替换（含设置页和上滑面板的激活状态图标），
+    // 避免任何资源层 hook 干扰 AppTools 的授权校验与面板逻辑。
+    if (LKTIsAppToolsBundle(bid)) return nil;
 
     // 通用占位名（icon / appicon 等）：只允许「明确请求的系统 bundle + 该 bundle 目录里确有同名图」，
     // 不做全局或任意 bundle 兜底，避免把设置里各插件行的 icon 全换成主题里的同一张图。
@@ -3658,6 +3652,8 @@ static UIImage *LKTThemedSettingsIconForName(NSString *name) {
 static UIImage *LKTImageNamedWithBundleUnsafe(NSString *name, NSString *bundleID) {
     if (gThemeRoots.count == 0 || ![name isKindOfClass:[NSString class]] || name.length == 0) return nil;
     if (gUIGlobalIndex.count == 0 && gUIBundleIndex.count == 0) return nil;
+    // v1.7.107：AppTools 自身资源（含激活状态图标）彻底不碰，原样交给 AppTools/系统
+    if (LKTIsAppToolsBundle(bundleID)) return nil;
     // 第三方 App：仅当主题里明确有该 App 的 Bundles/Folders 目录时才处理（Sileo/Filza 等），
     // 设置里的插件 PreferenceBundle 依旧不替换，避免误伤。
     if ([bundleID isKindOfClass:[NSString class]] && bundleID.length > 0 &&
@@ -3870,21 +3866,9 @@ static UIImage *LKTSystemImageForPathUncachedRaw(NSString *path) {
     if (key.length == 0) return nil;
     NSString *altKey = LKTStripSep(key);
     NSString *altFull = altKey.length ? [@"~" stringByAppendingString:altKey] : nil;
+    // v1.7.107：AppTools 自带图标/图片一律不替换，原样使用 AppTools.bundle 资源
+    if ([path.lowercaseString rangeOfString:@"apptools.bundle"].location != NSNotFound) return nil;
     NSArray<NSString *> *cands = LKTCandidateBundleIDsForPath(path);
-    BOOL appToolsPath = ([path.lowercaseString rangeOfString:@"apptools"].location != NSNotFound);
-
-    if (appToolsPath) {
-        // v1.7.48：AppTools 自带图标只按主题 AppTools 专属目录匹配，不能落到全局同名图
-        NSString *tp = LKTAppToolsThemedUIPath(key, altFull);
-        if (tp) {
-            UIImage *tImg = LKTLoadImageAtPath(tp, NO);
-            if (tImg) { LKTNoteUIPath(path, YES, @"apptools"); LKTStat(@"ui.systemPath:", YES); return tImg; }
-        }
-        LKTNoteUIPath(path, NO, @"apptools");
-        LKTStat(@"ui.apptoolsKeepOriginal:", YES);
-        return nil;
-    }
-
     // 1) 先按路径所属系统 bundle 的精确索引查找（通用名 icon 也能在这一步按所在 bundle 正确匹配）
     for (NSString *b in cands) {
         NSDictionary<NSString *, NSString *> *d = gUIBundleIndex[b];
@@ -4766,6 +4750,129 @@ static UIImage *LKTFitThemedToOrig(UIImage *themed, UIImage *orig) {
     return themed;
 }
 
+
+// ================= v1.7.107：AppTools 兼容（显首图标 + 彻底不干扰授权校验） =================
+// AppTools 的“显首图标”开关以 ShowFirstIcon 键保存在其偏好 plist 里（可能带 rootless 后缀）。
+// 低版本/未激活时 AppTools 自己的文件夹图标刷新可能不触发（需要先点开一次文件夹），
+// 这里在 LowKeyTheme 的文件夹图标出口直接读取该开关，开启时把文件夹图标渲染为第一个 App 的图标。
+static BOOL LKTAPTDictHasFirstIconEnabled(id obj, int depth) {
+    if (!obj || depth > 4) return NO;
+    if ([obj isKindOfClass:[NSDictionary class]]) {
+        NSDictionary *d = (NSDictionary *)obj;
+        for (id k in d) {
+            if ([k isKindOfClass:[NSString class]]) {
+                NSString *lk = [(NSString *)k lowercaseString];
+                if ([lk rangeOfString:@"firsticon"].location != NSNotFound ||
+                    [lk rangeOfString:@"showfirst"].location != NSNotFound) {
+                    id v = d[k];
+                    if ([v respondsToSelector:@selector(boolValue)] && [v boolValue]) return YES;
+                }
+            }
+            id v = d[k];
+            if ([v isKindOfClass:[NSDictionary class]] || [v isKindOfClass:[NSArray class]]) {
+                if (LKTAPTDictHasFirstIconEnabled(v, depth + 1)) return YES;
+            }
+        }
+    } else if ([obj isKindOfClass:[NSArray class]]) {
+        for (id v in (NSArray *)obj) {
+            if ([v isKindOfClass:[NSDictionary class]] || [v isKindOfClass:[NSArray class]]) {
+                if (LKTAPTDictHasFirstIconEnabled(v, depth + 1)) return YES;
+            }
+        }
+    }
+    return NO;
+}
+
+static BOOL LKTAppToolsShowFirstIconEnabled(void) {
+    static BOOL cached = NO;
+    static NSTimeInterval stamp = 0;
+    static int checked = 0;
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (checked && (now - stamp) < 1.0) return cached;
+    stamp = now;
+    checked = 1;
+    cached = NO;
+    @try {
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSArray<NSString *> *dirs = @[@"/var/mobile/Library/Preferences",
+                                      @"/var/jb/var/mobile/Library/Preferences"];
+        for (NSString *dir in dirs) {
+            for (NSString *f in [fm contentsOfDirectoryAtPath:dir error:NULL]) {
+                NSString *lf = f.lowercaseString;
+                if (![lf hasSuffix:@".plist"]) continue;
+                if ([lf rangeOfString:@"apptools"].location == NSNotFound &&
+                    [lf rangeOfString:@"flex2areo"].location == NSNotFound) continue;
+                NSString *p = [dir stringByAppendingPathComponent:f];
+                id pl = [NSDictionary dictionaryWithContentsOfFile:p];
+                if (LKTAPTDictHasFirstIconEnabled(pl, 0)) { cached = YES; break; }
+            }
+            if (cached) break;
+        }
+    } @catch (NSException *e) { (void)e; }
+    return cached;
+}
+
+static id LKTAPTCallReturningObject(id obj, NSString *selName) {
+    if (!obj || selName.length == 0) return nil;
+    SEL s = NSSelectorFromString(selName);
+    if (![obj respondsToSelector:s]) return nil;
+    id r = nil;
+    @try { r = ((id (*)(id, SEL))objc_msgSend)(obj, s); } @catch (NSException *e) { r = nil; }
+    return r;
+}
+
+static id LKTAppToolsFolderFirstIconObject(id icon) {
+    if (!icon) return nil;
+    for (NSString *sn in @[@"firstIcon", @"firstMiniIcon", @"displayedIcon"]) {
+        id v = LKTAPTCallReturningObject(icon, sn);
+        if (v) return v;
+    }
+    id folder = LKTAPTCallReturningObject(icon, @"folder");
+    if (folder) {
+        for (NSString *sn in @[@"firstIcon", @"firstMiniIcon"]) {
+            id v = LKTAPTCallReturningObject(folder, sn);
+            if (v) return v;
+        }
+        id icons = LKTAPTCallReturningObject(folder, @"icons");
+        if ([icons isKindOfClass:[NSArray class]] && [(NSArray *)icons count] > 0) {
+            return [(NSArray *)icons firstObject];
+        }
+    }
+    return nil;
+}
+
+static UIImage *LKTAppToolsFolderFirstIcon(id icon, UIImage *orig) {
+    if (!icon || !gEnabled || gPanelBypass) return nil;
+    if (!LKTAppToolsShowFirstIconEnabled()) return nil;
+    @try {
+        // 1) 有些系统版本/AppTools 直接提供首图标图片
+        for (NSString *sn in @[@"firstIconImage", @"firstMiniIconImage"]) {
+            id v = LKTAPTCallReturningObject(icon, sn);
+            if ([v isKindOfClass:[UIImage class]] && ((UIImage *)v).size.width > 0.5) {
+                return (UIImage *)v;
+            }
+        }
+        // 2) 取文件夹里第一个 App 的图标对象
+        id first = LKTAppToolsFolderFirstIconObject(icon);
+        if (!first) return nil;
+        if ([first isKindOfClass:[UIImage class]]) {
+            UIImage *img = (UIImage *)first;
+            return img.size.width > 0.5 ? img : nil;
+        }
+        NSString *bid = LKTBundleIDForIcon(first);
+        if (bid.length > 0) {
+            UIImage *t = LKTThemedIconForBid(bid);
+            if (t) return LKTFitThemedToOrig(t, orig);
+        }
+        // 无主题图标时退回该首图标自己的系统图
+        if ([first respondsToSelector:@selector(generateIconImage:)]) {
+            UIImage *img = ((UIImage *(*)(id, SEL, int))objc_msgSend)(first, @selector(generateIconImage:), 0);
+            if ([img isKindOfClass:[UIImage class]] && img.size.width > 0.5) return img;
+        }
+    } @catch (NSException *e) { (void)e; }
+    return nil;
+}
+
 %hook SBHIconImageCache
 - (UIImage *)unmaskedImageForIcon:(id)icon {
     if (tLKTInHook) return %orig;
@@ -4773,11 +4880,14 @@ static UIImage *LKTFitThemedToOrig(UIImage *themed, UIImage *orig) {
     LKTNoProbeGuard _lktNoProbe;
     UIImage *orig = nil;
     @try { orig = %orig; } @catch (NSException *e) { (void)e; }
-    if (LKTIsFolderIconObject(icon)) return orig;
+    if (LKTIsFolderIconObject(icon)) {
+        UIImage *fi = LKTAppToolsFolderFirstIcon(icon, orig);
+        return fi ?: orig;
+    }
     NSString *bid = LKTBundleIDForIcon(icon);
     UIImage *t = LKTThemedIconForBid(bid);
     LKTStat(@"SBHIconImageCache.unmaskedImageForIcon:", t != nil);
-    if (t) { LKTTrace(@"cache unmaskedImageForIcon bid=%@ match=1", bid ?: @"?"); return LKTFitThemedToOrig(t, orig); }
+    if (t) return LKTFitThemedToOrig(t, orig);
     return orig;
 }
 - (UIImage *)cachedUnmaskedImageForIcon:(id)icon {
@@ -4786,7 +4896,10 @@ static UIImage *LKTFitThemedToOrig(UIImage *themed, UIImage *orig) {
     LKTNoProbeGuard _lktNoProbe;
     UIImage *orig = nil;
     @try { orig = %orig; } @catch (NSException *e) { (void)e; }
-    if (LKTIsFolderIconObject(icon)) return orig;
+    if (LKTIsFolderIconObject(icon)) {
+        UIImage *fi = LKTAppToolsFolderFirstIcon(icon, orig);
+        return fi ?: orig;
+    }
     NSString *bid = LKTBundleIDForIcon(icon);
     UIImage *t = LKTThemedIconForBid(bid);
     LKTStat(@"SBHIconImageCache.cachedUnmaskedImageForIcon:", t != nil);
@@ -4799,7 +4912,10 @@ static UIImage *LKTFitThemedToOrig(UIImage *themed, UIImage *orig) {
     LKTNoProbeGuard _lktNoProbe;
     UIImage *orig = nil;
     @try { orig = %orig; } @catch (NSException *e) { (void)e; }
-    if (LKTIsFolderIconObject(icon)) return orig;
+    if (LKTIsFolderIconObject(icon)) {
+        UIImage *fi = LKTAppToolsFolderFirstIcon(icon, orig);
+        return fi ?: orig;
+    }
     NSString *bid = LKTBundleIDForIcon(icon);
     UIImage *t = LKTThemedIconForBid(bid);
     LKTStat(@"SBHIconImageCache.imageForIcon:", t != nil);
@@ -4812,7 +4928,10 @@ static UIImage *LKTFitThemedToOrig(UIImage *themed, UIImage *orig) {
     LKTNoProbeGuard _lktNoProbe;
     UIImage *orig = nil;
     @try { orig = %orig; } @catch (NSException *e) { (void)e; }
-    if (LKTIsFolderIconObject(icon)) return orig;
+    if (LKTIsFolderIconObject(icon)) {
+        UIImage *fi = LKTAppToolsFolderFirstIcon(icon, orig);
+        return fi ?: orig;
+    }
     NSString *bid = LKTBundleIDForIcon(icon);
     UIImage *t = LKTThemedIconForBid(bid);
     LKTStat(@"SBHIconImageCache.cachedImageForIcon:", t != nil);
@@ -4825,7 +4944,10 @@ static UIImage *LKTFitThemedToOrig(UIImage *themed, UIImage *orig) {
     LKTNoProbeGuard _lktNoProbe;
     UIImage *orig = nil;
     @try { orig = %orig; } @catch (NSException *e) { (void)e; }
-    if (LKTIsFolderIconObject(icon)) return orig;
+    if (LKTIsFolderIconObject(icon)) {
+        UIImage *fi = LKTAppToolsFolderFirstIcon(icon, orig);
+        return fi ?: orig;
+    }
     NSString *bid = LKTBundleIDForIcon(icon);
     UIImage *t = LKTThemedIconForBid(bid);
     LKTStat(@"SBHIconImageCache.realImageForIcon:", t != nil);
@@ -4841,7 +4963,10 @@ static UIImage *LKTFitThemedToOrig(UIImage *themed, UIImage *orig) {
     LKTNoProbeGuard _lktNoProbe;
     UIImage *orig = nil;
     @try { orig = %orig; } @catch (NSException *e) { (void)e; }
-    if (LKTIsFolderIconObject(icon)) return orig;
+    if (LKTIsFolderIconObject(icon)) {
+        UIImage *fi = LKTAppToolsFolderFirstIcon(icon, orig);
+        return fi ?: orig;
+    }
     NSString *bid = LKTBundleIDForIcon(icon);
     UIImage *t = LKTThemedIconForBid(bid);
     LKTStat(@"SBFolderIconImageCache.gridCellImageForIcon:", t != nil);
@@ -5052,6 +5177,7 @@ static UIImage *LKTFitThemedToOrig(UIImage *themed, UIImage *orig) {
     LKTNoProbeGuard _lktNoProbe;
     NSString *bid = nil;
     @try { bid = bundle.bundleIdentifier; } @catch (NSException *e) { (void)e; }
+    if (LKTIsAppToolsBundle(bid)) return %orig;
     UIImage *t = LKTImageNamedWithBundle(name, bid);
     LKTStat(@"ui.imageNamedInBundle:", t != nil);
     LKTNoteUIReq(@"bundle", name, t != nil);
@@ -5072,6 +5198,7 @@ static UIImage *LKTFitThemedToOrig(UIImage *themed, UIImage *orig) {
     LKTNoProbeGuard _lktNoProbe;
     NSString *bid = nil;
     @try { bid = bundle.bundleIdentifier; } @catch (NSException *e) { (void)e; }
+    if (LKTIsAppToolsBundle(bid)) return %orig;
     UIImage *t = LKTImageNamedWithBundle(name, bid);
     LKTStat(@"ui.imageNamedInBundle:", t != nil);
     LKTNoteUIReq(@"bundle", name, t != nil);
@@ -5092,6 +5219,7 @@ static UIImage *LKTFitThemedToOrig(UIImage *themed, UIImage *orig) {
     LKTNoProbeGuard _lktNoProbe;
     NSString *bid = nil;
     @try { bid = bundle.bundleIdentifier; } @catch (NSException *e) { (void)e; }
+    if (LKTIsAppToolsBundle(bid)) return %orig;
     UIImage *t = LKTImageNamedWithBundle(name, bid);
     LKTStat(@"ui.imageNamedInBundleCfg:", t != nil);
     LKTNoteUIReq(@"bundleCfg", name, t != nil);
@@ -5112,6 +5240,7 @@ static UIImage *LKTFitThemedToOrig(UIImage *themed, UIImage *orig) {
     LKTNoProbeGuard _lktNoProbe;
     NSString *bid = nil;
     @try { bid = bundle.bundleIdentifier; } @catch (NSException *e) { (void)e; }
+    if (LKTIsAppToolsBundle(bid)) return %orig;
     UIImage *t = LKTImageNamedWithBundle(name, bid);
     LKTStat(@"ui.imageNamedInBundleVar:", t != nil);
     LKTNoteUIReq(@"bundleVar", name, t != nil);
@@ -5464,6 +5593,7 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
     if (gEnabled) {
         NSString *bid = nil;
         @try { bid = self.bundleIdentifier; } @catch (NSException *e) { (void)e; }
+        if (LKTIsAppToolsBundle(bid)) return %orig;
         // v1.7.98：锁屏/通知/灵动岛 App 图标——App bundle 用 pathForResource 找 AppIcon*.png，
         // 直接返回主题图标路径（SnowBoard 主路），由系统按该路径加载并构造图标，不注销。
         NSString *appIconPath = LKTThemeIconPathForAppIconName(name, bid);
@@ -5487,6 +5617,7 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
     if (gEnabled) {
         NSString *bid = nil;
         @try { bid = self.bundleIdentifier; } @catch (NSException *e) { (void)e; }
+        if (LKTIsAppToolsBundle(bid)) return %orig;
         NSString *appIconPath = LKTThemeIconPathForAppIconName(name, bid);
         if (appIconPath) return appIconPath;
         if (LKTShouldLookupThemedResource(name, ext)) {
@@ -5505,6 +5636,7 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
     if (gEnabled) {
         NSString *bid = nil;
         @try { bid = self.bundleIdentifier; } @catch (NSException *e) { (void)e; }
+        if (LKTIsAppToolsBundle(bid)) return %orig;
         NSString *appIconPath = LKTThemeIconPathForAppIconName(name, bid);
         if (appIconPath) return [NSURL fileURLWithPath:appIconPath];
         if (LKTShouldLookupThemedResource(name, ext)) {
@@ -5731,7 +5863,10 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
     UIImage *orig = nil;
     @try { orig = %orig; } @catch (NSException *e) { (void)e; }
     // 文件夹图标（含 AppTools 显首图标）保持原出口结果，不套主题
-    if (LKTIsFolderIconObject(self)) return orig;
+    if (LKTIsFolderIconObject(self)) {
+        UIImage *fi = LKTAppToolsFolderFirstIcon(self, orig);
+        return fi ?: orig;
+    }
     NSString *bid = LKTBundleIDForIcon(self);
     UIImage *t = LKTThemedIconForBid(bid);
     LKTStat(@"SBLeafIcon.generateIconImage:", t != nil);
