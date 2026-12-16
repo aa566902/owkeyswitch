@@ -37,7 +37,7 @@ extern char **environ;
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.70"
+#define LKT_VERSION           "1.7.71"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -2393,6 +2393,7 @@ static BOOL LKTIsCoreGlyphsSymbolName(NSString *name) {
 static const char kLKTSymOrigKey = 0;
 static const char kLKTSymNameKey = 0;
 static const char kLKTSymBaseKey = 0;
+static const char kLKTSymRefScaledKey = 0;
 static BOOL LKTIsPureInCallProcess(void) {
     if ([gProcName rangeOfString:@"InCall"].location != NSNotFound) return YES;
     if ([gMainBid rangeOfString:@"InCall"].location != NSNotFound) return YES;
@@ -2416,6 +2417,55 @@ static CGSize LKTBaseSizeOfImage(UIImage *img) {
         }
     }
     return img.size;
+}
+
+static CGFloat LKTInCallIconReferenceScale(NSString *name);
+static UIImage *LKTTagSymbolResult(UIImage *img, UIImage *origSym, NSString *name);
+static BOOL LKTIsRefScaledImage(UIImage *img) {
+    if (!img) return NO;
+    id v = objc_getAssociatedObject(img, &kLKTSymRefScaledKey);
+    if ([v respondsToSelector:@selector(boolValue)]) return [v boolValue];
+    if (img.CGImage) {
+        NSDictionary *d = nil;
+        @synchronized([NSNumber class]) { d = gSymById[@((uintptr_t)img.CGImage)]; }
+        if (d[@"refScaled"]) return [d[@"refScaled"] boolValue];
+    }
+    return NO;
+}
+
+// v1.7.71：像 SnowBoard 一样，在主题位图“生成时”就直接按参考比例放大（不是等到视图 setImage 时才放大），
+// 让 UIButton / SwiftUI / 布局测量拿到的 intrinsic 尺寸一开始就是放大的，避免布局按小图先算好尺寸。
+static UIImage *LKTFinalizeInCallThemedImage(UIImage *out, UIImage *orig, NSString *name) {
+    if (!out) return out;
+    if (!LKTIsPureInCallProcess()) {
+        if (orig) return LKTTagSymbolResult(out, orig, name);
+        return out;
+    }
+    UIImage *baseOut = out;
+    CGFloat factor = LKTInCallIconReferenceScale(name);
+    UIImage *scaled = baseOut;
+    if (factor > 1.01 && baseOut.size.width > 0.5 && baseOut.size.height > 0.5) {
+        CGSize target = CGSizeMake(baseOut.size.width * factor, baseOut.size.height * factor);
+        if (target.width <= 200.0 && target.height <= 200.0) {
+            UIImage *s2 = LKTScaleToFitSize(baseOut, target);
+            if (s2) scaled = s2;
+        }
+    }
+    UIImage *tagged = (orig || name.length > 0) ? LKTTagSymbolResult(scaled, orig, name) : scaled;
+    UIImage *res = tagged ?: scaled;
+    if (res) {
+        objc_setAssociatedObject(res, &kLKTSymRefScaledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (res.CGImage) {
+            @synchronized([NSNumber class]) {
+                NSDictionary *old = gSymById[@((uintptr_t)res.CGImage)];
+                NSMutableDictionary *d = old ? [old mutableCopy] : [NSMutableDictionary dictionary];
+                d[@"refScaled"] = @YES;
+                if (name.length > 0) d[@"name"] = name;
+                gSymById[@((uintptr_t)res.CGImage)] = d;
+            }
+        }
+    }
+    return res;
 }
 
 static UIImage *LKTTagSymbolResult(UIImage *img, UIImage *origSym, NSString *name) {
@@ -2491,7 +2541,7 @@ static UIImage *LKTThemedUIImage(NSString *name, UIImage *themed, UIImage *orig)
         } @catch (NSException *e) { (void)e; }
     }
     if (origSymbol || LKTIsCoreGlyphsSymbolName(name)) out = LKTMakeTemplateImage(out);
-    if (orig) out = LKTTagSymbolResult(out, orig, name);
+    out = LKTFinalizeInCallThemedImage(out, orig, name);
     LKTLogCallIcon(@"themedUI", name, themed, orig, out);
     return out;
 }
@@ -2506,7 +2556,7 @@ static UIImage *LKTThemedSymbolImage(NSString *name, UIImage *themed, UIImage *o
         // v1.7.55/1.7.56：通话界面按主题素材自然尺寸显示（比系统原图小才放大，偏大保持原样）
         UIImage *fit = LKTTemplateAwareResultOpt(themed, orig, YES);
         UIImage *r = LKTMakeTemplateImage(fit);
-        r = LKTTagSymbolResult(r, orig, name);
+        r = LKTFinalizeInCallThemedImage(r, orig, name);
         LKTLogCallIcon(@"themedSym", name, themed, orig, r);
         return r;
     }
@@ -2520,7 +2570,7 @@ static UIImage *LKTThemedSymbolImage(NSString *name, UIImage *themed, UIImage *o
     }
     if (!out) out = themed;
     UIImage *r = LKTMakeTemplateImage(out);
-    r = LKTTagSymbolResult(r, orig, name);
+    r = LKTFinalizeInCallThemedImage(r, orig, name);
     LKTLogCallIcon(@"themedSym2", name, themed, orig, r);
     return r;
 }
@@ -2599,7 +2649,8 @@ static UIImage *LKTScaledForSymbolConfig(UIImage *img, id cfg) {
     UIImage *out = img;
     @try {
         // 目标 1：按参考插件实测比例（基于素材自然尺寸）
-        CGFloat factor = LKTInCallIconReferenceScale(nm);
+        BOOL alreadyScaled = LKTIsRefScaledImage(img);
+        CGFloat factor = alreadyScaled ? 1.0 : LKTInCallIconReferenceScale(nm);
         CGSize target = CGSizeMake(base.width * factor, base.height * factor);
 
         // 目标 2：系统同名符号在该配置下的尺寸（取两者较大值；不会再缩小主题素材）
