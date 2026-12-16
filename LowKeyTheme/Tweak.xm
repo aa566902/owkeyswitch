@@ -37,7 +37,7 @@ extern char **environ;
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.65"
+#define LKT_VERSION           "1.7.66"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -2401,7 +2401,9 @@ static UIImage *LKTTagSymbolResult(UIImage *img, UIImage *origSym, NSString *nam
     if (!img || !origSym) return img;
     if (!LKTIsPureInCallProcess()) return img;
     @try {
-        if (![origSym respondsToSelector:@selector(isSymbolImage)] || !origSym.isSymbolImage) return img;
+        // v1.7.66：InCallService 里的图标来自 CoreGlyphs 资源目录，isSymbolImage 为 NO，
+        // 但 UIImageView 仍带 preferredSymbolConfiguration（1.7.65 日志 cfg=1）。
+        // 去掉 isSymbolImage 限制，统一打标，交给视图 hook 按配置缩放。
         UIImage *uniq = img;
         if (img.CGImage) {
             UIImage *copy = [UIImage imageWithCGImage:img.CGImage scale:img.scale orientation:img.imageOrientation];
@@ -2432,7 +2434,7 @@ static UIImage *LKTThemedUIImage(NSString *name, UIImage *themed, UIImage *orig)
         } @catch (NSException *e) { (void)e; }
     }
     if (origSymbol || LKTIsCoreGlyphsSymbolName(name)) out = LKTMakeTemplateImage(out);
-    if (origSymbol) out = LKTTagSymbolResult(out, orig, name);
+    if (orig) out = LKTTagSymbolResult(out, orig, name);
     LKTLogCallIcon(@"themedUI", name, themed, orig, out);
     return out;
 }
@@ -2482,20 +2484,36 @@ static UIImage *LKTScaledForSymbolConfig(UIImage *img, id cfg) {
     if (!origSym) return img;
     UIImage *out = img;
     @try {
+        NSString *nm = objc_getAssociatedObject(img, &kLKTSymNameKey);
+        CGSize target = CGSizeZero;
         UIImage *cfgSym = [origSym imageByApplyingSymbolConfiguration:cfg];
-        if (cfgSym && [cfgSym isKindOfClass:[UIImage class]]) {
-            CGSize target = cfgSym.size;
-            NSString *nm = objc_getAssociatedObject(img, &kLKTSymNameKey);
-            if (target.width > 1.0 && target.height > 1.0 &&
-                (fabs(img.size.width - target.width) > 0.5 || fabs(img.size.height - target.height) > 0.5)) {
-                UIImage *scaled = LKTScaleToFitSize(img, target);
-                if (scaled && scaled != img) {
-                    UIImage *retag = LKTTagSymbolResult(scaled, origSym, nm);
-                    out = retag ?: scaled;
+        if (cfgSym && [cfgSym isKindOfClass:[UIImage class]]) target = cfgSym.size;
+        // v1.7.66：如果原图不是真正的 symbol（配置不改变尺寸），按配置的 pointSize 兜底：
+        // SF Symbol 固有画布约等于 pointSize=17 时的字形尺寸，按 ps/17 等比放大。
+        if ((target.width < 1.0 || target.height < 1.0 ||
+             (fabs(target.width - img.size.width) < 0.5 && fabs(target.height - img.size.height) < 0.5))) {
+            CGFloat ps = 0;
+            @try {
+                if ([cfg respondsToSelector:@selector(pointSize)]) {
+                    ps = ((CGFloat (*)(id, SEL))[cfg methodForSelector:@selector(pointSize)])(cfg, @selector(pointSize));
                 }
+            } @catch (NSException *e) { (void)e; }
+            if (ps > 17.5) {
+                CGFloat k = ps / 17.0;
+                if (k > 2.2) k = 2.2;
+                CGSize t2 = CGSizeMake(img.size.width * k, img.size.height * k);
+                if (t2.width > 1.0 && t2.height > 1.0) target = t2;
             }
-            LKTLogCallIconSizes(@"cfgApply", nm ?: @"(nil)", img.size, target, out.size);
         }
+        if (target.width > 1.0 && target.height > 1.0 &&
+            (fabs(img.size.width - target.width) > 0.5 || fabs(img.size.height - target.height) > 0.5)) {
+            UIImage *scaled = LKTScaleToFitSize(img, target);
+            if (scaled && scaled != img) {
+                UIImage *retag = LKTTagSymbolResult(scaled, origSym, nm);
+                out = retag ?: scaled;
+            }
+        }
+        LKTLogCallIconSizes(@"cfgApply", nm ?: @"(nil)", img.size, target, out.size);
     } @catch (NSException *e) { (void)e; }
     return out;
 }
