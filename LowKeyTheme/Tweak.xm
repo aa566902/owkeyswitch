@@ -38,7 +38,7 @@ extern char **environ;
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.100"
+#define LKT_VERSION           "1.7.101"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -167,6 +167,11 @@ static BOOL gLightProcess = NO;
 // v1.7.55：通话界面（InCallService 进程）参考插件按主题素材自然尺寸显示，
 // 主题图比系统原图大时不再缩小，避免通话按钮图标明显偏小。
 static BOOL gCallProcess = NO;
+// v1.7.101：微信输入法（WeType）键盘扩展进程。该扩展的候选栏/工具栏图标是扩展自身 bundle
+// 里的 icon_*.png，且与主题里某个「未适配 App」占位图标同名/同 bundle，被任何一层资源替换
+// 命中都会让 5 个按钮全部变成同一张灰色占位图。这里对该进程彻底关闭主题 UI 资源替换，
+// 保证微信输入法候选栏图标始终走系统/自身原生资源。
+static BOOL gWeTypeExtProcess = NO;
 static NSMutableArray<NSString *> *gKeepOrder = nil;
 
 // 设置面板进入/离开时调用：暂停/恢复主题 hook 替换（由 LKTRootController 通过 dlsym 调用）
@@ -2241,6 +2246,7 @@ static BOOL LKTIsGenericImageKey(NSString *key) {
 }
 
 static NSString *LKTUIPathForNameInBundleOptUnsafe(NSString *name, NSString *bundleID, BOOL allowMask) {
+    if (gWeTypeExtProcess) return nil; // v1.7.101：微信输入法键盘扩展保持原生图标
     if (gPanelBypass || gThemeRoots.count == 0 || ![name isKindOfClass:[NSString class]] || name.length == 0) return nil;
     // 图标遮罩资源（AppIconMask / IconMask）：直接重定向到主题遮罩，
     // 让系统用主题的遮罩形状去裁切图标（缺角 / 自定义形状）。
@@ -3817,6 +3823,7 @@ static NSArray<NSString *> *LKTCandidateBundleIDsForPath(NSString *path) {
 // 按系统文件路径查找主题 UI 图片（覆盖 imageWithContentsOfFile: / imageAtPath: 加载方式）
 // 只处理系统路径，绝不碰 App 沙盒、越狱插件目录与主题自身目录。
 static UIImage *LKTSystemImageForPathUncachedRaw(NSString *path) {
+    if (gWeTypeExtProcess) return nil; // v1.7.101：微信输入法键盘扩展保持原生图标
     if (!gEnabled || ![path isKindOfClass:[NSString class]] || path.length == 0) return nil;
     if ([path rangeOfString:@"/LowKeyTheme/"].location != NSNotFound) return nil;
     // 真实 App 沙盒（微信等）一律不碰
@@ -4014,6 +4021,7 @@ static UIImage *LKTMaskedIcon(UIImage *img, NSString *bid) {
 
 // ---- 按 bundleID 取主题图标（带遮罩），未命中返回 nil ----
 static UIImage *LKTThemedIconForBid(NSString *bid) {
+    if (gWeTypeExtProcess) return nil; // v1.7.101：微信输入法键盘扩展禁用
     if (gPanelBypass || !gEnabled) return nil;
     UIImage *themed = LKTIconForBundle(bid);
     if (!themed) return nil;
@@ -5042,6 +5050,7 @@ static NSString *LKTBundleIDFromAppIconPath(NSString *path) {
 // （如微信输入法）里名为 icon*.png 的键盘素材被误认成 App 图标并替换成主题图标。
 // 锁屏 / 通知 / 灵动岛图标都在 SpringBoard 渲染，这里严格限定只在 SpringBoard 生效。
 static BOOL LKTAllowsLockAppIconPathFallback(void) {
+    if (gWeTypeExtProcess) return NO; // v1.7.101：微信输入法键盘扩展禁用
     if (!gEnabled) return NO;
     if (gLightProcess || gCallProcess) return NO;
     return [gProcName isEqualToString:@"SpringBoard"];
@@ -5050,6 +5059,11 @@ static BOOL LKTAllowsLockAppIconPathFallback(void) {
 // 按 App bundle 内图标文件路径取主题图标（锁屏/通知/灵动岛底层出口）
 static UIImage *LKTThemedIconForAppIconPath(NSString *path) {
     if (!LKTAllowsLockAppIconPathFallback() || gPanelBypass || tLKTLoading) return nil;
+    // v1.7.101：扩展(PlugIns/.appex)/框架内资源不是 App 图标，直接跳过
+    if ([path rangeOfString:@"/PlugIns/"].location != NSNotFound ||
+        [path rangeOfString:@".appex"].location != NSNotFound ||
+        [path rangeOfString:@"/Frameworks/"].location != NSNotFound ||
+        [path rangeOfString:@"/Extensions/"].location != NSNotFound) return nil;
     if (!LKTIsAppIconResourceName(path)) return nil;
     NSString *bid = LKTBundleIDFromAppIconPath(path);
     if (bid.length == 0) return nil;
@@ -6716,6 +6730,17 @@ static void LKTRestartInCallService(const char *tag) {
         } @catch (NSException *e) { (void)e; }
         gLightProcess = (isExt && !isCore);
         gMainBid = [mainBid copy] ?: @"";
+        // v1.7.101：识别微信输入法键盘扩展，后续该进程彻底不参与主题 UI 资源替换
+        {
+            NSString *lp = gProcName.lowercaseString ?: @"";
+            NSString *lb = gMainBid.lowercaseString ?: @"";
+            if (gLightProcess && ([lp rangeOfString:@"wxkb"].location != NSNotFound ||
+                                  [lb rangeOfString:@"wetype"].location != NSNotFound ||
+                                  ([lb rangeOfString:@"wechat"].location != NSNotFound &&
+                                   [lb rangeOfString:@"keyboard"].location != NSNotFound))) {
+                gWeTypeExtProcess = YES;
+            }
+        }
         @try {
             gCallProcess = ([gProcName rangeOfString:@"InCall"].location != NSNotFound ||
                             [gProcName isEqualToString:@"MobilePhone"] ||
