@@ -37,7 +37,7 @@ extern char **environ;
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.69"
+#define LKT_VERSION           "1.7.70"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -2392,20 +2392,41 @@ static BOOL LKTIsCoreGlyphsSymbolName(NSString *name) {
 #include <objc/runtime.h>
 static const char kLKTSymOrigKey = 0;
 static const char kLKTSymNameKey = 0;
+static const char kLKTSymBaseKey = 0;
 static BOOL LKTIsPureInCallProcess(void) {
     if ([gProcName rangeOfString:@"InCall"].location != NSNotFound) return YES;
     if ([gMainBid rangeOfString:@"InCall"].location != NSNotFound) return YES;
     return NO;
 }
 static NSMutableDictionary<NSNumber *, NSDictionary *> *gSymById = nil;
+static CGSize LKTBaseSizeOfImage(UIImage *img) {
+    if (!img) return CGSizeZero;
+    id v = objc_getAssociatedObject(img, &kLKTSymBaseKey);
+    if ([v isKindOfClass:[NSValue class]]) {
+        CGSize sz = [v CGSizeValue];
+        if (sz.width > 0.5 && sz.height > 0.5) return sz;
+    }
+    if (img.CGImage) {
+        NSDictionary *d = nil;
+        @synchronized([NSNumber class]) { d = gSymById[@((uintptr_t)img.CGImage)]; }
+        id bv = d[@"base"];
+        if ([bv isKindOfClass:[NSValue class]]) {
+            CGSize sz = [bv CGSizeValue];
+            if (sz.width > 0.5 && sz.height > 0.5) return sz;
+        }
+    }
+    return img.size;
+}
+
 static UIImage *LKTTagSymbolResult(UIImage *img, UIImage *origSym, NSString *name) {
     if (!img) return img;
     if (!LKTIsPureInCallProcess()) return img;
     if (!origSym && name.length == 0) return img;
     @try {
-        // v1.7.68：只打标（按名字），不做任何缩放。之前 1.7.67 的 1.4 倍自动放大与视图层
-        // 配置缩放互相抵消，且会让同一张图被反复缩放。尺寸统一交给 UIImageView/UIButton
-        // 的 symbol configuration 处理：向系统查询同名 SF Symbol 在该配置下的真实尺寸。
+        // v1.7.70：只打标（按名字），不做缩放。记录主题素材的“原始自然尺寸”(base)，
+        // 后续视图/按钮配置缩放一律以 base 为基准，重复调用保持幂等，绝不反复放大或反向缩小。
+        CGSize base = LKTBaseSizeOfImage(img);
+        if (base.width < 0.5 || base.height < 0.5) base = img.size;
         UIImage *uniq = img;
         if (img.CGImage) {
             UIImage *copy = [UIImage imageWithCGImage:img.CGImage scale:img.scale orientation:img.imageOrientation];
@@ -2419,6 +2440,9 @@ static UIImage *LKTTagSymbolResult(UIImage *img, UIImage *origSym, NSString *nam
         }
         if (origSym) objc_setAssociatedObject(uniq, &kLKTSymOrigKey, origSym, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if (name.length > 0) objc_setAssociatedObject(uniq, &kLKTSymNameKey, name, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (base.width > 0.5 && base.height > 0.5) {
+            objc_setAssociatedObject(uniq, &kLKTSymBaseKey, [NSValue valueWithCGSize:base], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
         if (uniq.CGImage) {
             @synchronized([NSNumber class]) {
                 if (!gSymById) gSymById = [NSMutableDictionary dictionary];
@@ -2426,6 +2450,7 @@ static UIImage *LKTTagSymbolResult(UIImage *img, UIImage *origSym, NSString *nam
                 NSMutableDictionary *d = [NSMutableDictionary dictionary];
                 if (origSym) d[@"orig"] = origSym;
                 if (name.length > 0) d[@"name"] = name;
+                if (base.width > 0.5 && base.height > 0.5) d[@"base"] = [NSValue valueWithCGSize:base];
                 gSymById[@((uintptr_t)uniq.CGImage)] = d;
             }
         }
@@ -2543,49 +2568,66 @@ static CGFloat LKTConfigPointSize(id cfg) {
     return ps;
 }
 
+// v1.7.70：参考插件（SnowBoard）里通话图标是系统 SF Symbol，按各自字体/符号配置渲染，
+// 所以不同图标放大比例不同（静音/键盘/通讯录约 2.0×、免提约 1.66×、添加通话约 3.0×，
+// 通话录音与结束通话等大素材 1.0×）。我们的主题位图没有 symbol 属性，尺寸停在素材自然大小。
+// 这里：
+//   1) 永远不再把主题素材往小缩（修复 1.7.68/69 把 phone.down.fill 44.7→22.3 等反向缩小）；
+//   2) 目标尺寸 = max(素材自然尺寸 × 参考比例, 系统同名 SF Symbol 在该配置下的尺寸)；
+//   3) 全部以首次登记的 base 自然尺寸为基准计算，重复触发幂等，不会叠加放大。
+static CGFloat LKTInCallIconReferenceScale(NSString *name) {
+    if (![name isKindOfClass:[NSString class]] || name.length == 0) return 1.0;
+    NSString *lo = name.lowercaseString;
+    if ([lo isEqualToString:@"mic"] || [lo hasPrefix:@"mic."]) return 2.0;
+    if ([lo isEqualToString:@"speaker"] || [lo hasPrefix:@"speaker."]) return 1.66;
+    if ([lo hasPrefix:@"circle.grid.3x3"]) return 2.0;
+    if ([lo hasPrefix:@"person.crop.circle"]) return 2.0;
+    if ([lo isEqualToString:@"plus"]) return 3.0;
+    if ([lo hasPrefix:@"plus."] || [lo hasPrefix:@"person.badge.plus"]) return 2.0;
+    if ([lo hasPrefix:@"waveform"]) return 1.2;
+    // phone.* / questionmark.video.* 主题素材本身已是系统尺寸的 2 倍，保持自然尺寸；
+    // circle.fill / record / smallcircle 等与参考一致，也保持自然尺寸。
+    return 1.0;
+}
+
 static UIImage *LKTScaledForSymbolConfig(UIImage *img, id cfg) {
-    if (!img || !cfg) return img;
+    if (!img) return img;
     NSString *nm = LKTOrigSymbolNameOfImage(img);
     if (nm.length == 0) return img;
+    CGSize base = LKTBaseSizeOfImage(img);
+    if (base.width < 0.5 || base.height < 0.5) base = img.size;
     UIImage *out = img;
     @try {
-        // v1.7.68/1.7.69：调用处持有重入保护（tLKTInHook=YES），嵌套的 systemImageNamed: 会直接走
-        // %orig 返回真正的系统 SF Symbol。用同名符号 + 配置得到系统应渲染的尺寸；若配置是文字样式
-        // 在无上下文时只按默认 17pt 返回，则解析 pointSize/textStyle 后再向系统查询一次。
-        CGSize natural = CGSizeZero, target = CGSizeZero;
-        UIImage *base = nil;
-        if ([UIImage respondsToSelector:@selector(systemImageNamed:)]) base = [UIImage systemImageNamed:nm];
-        if (base && [base isKindOfClass:[UIImage class]]) natural = base.size;
-        UIImage *sys = nil;
-        if ([UIImage respondsToSelector:@selector(systemImageNamed:withConfiguration:)]) {
-            sys = [UIImage systemImageNamed:nm withConfiguration:cfg];
+        // 目标 1：按参考插件实测比例（基于素材自然尺寸）
+        CGFloat factor = LKTInCallIconReferenceScale(nm);
+        CGSize target = CGSizeMake(base.width * factor, base.height * factor);
+
+        // 目标 2：系统同名符号在该配置下的尺寸（取两者较大值；不会再缩小主题素材）
+        UIImage *baseSys = nil;
+        if ([UIImage respondsToSelector:@selector(systemImageNamed:)]) baseSys = [UIImage systemImageNamed:nm];
+        CGSize natural = CGSizeZero;
+        if (baseSys && [baseSys isKindOfClass:[UIImage class]]) natural = baseSys.size;
+        CGSize cfgTarget = CGSizeZero;
+        if (cfg && [UIImage respondsToSelector:@selector(systemImageNamed:withConfiguration:)]) {
+            UIImage *sys = [UIImage systemImageNamed:nm withConfiguration:cfg];
+            if (sys && [sys isKindOfClass:[UIImage class]]) cfgTarget = sys.size;
         }
-        if (sys && [sys isKindOfClass:[UIImage class]]) target = sys.size;
         CGFloat ps = LKTConfigPointSize(cfg);
-        BOOL noChange = (target.width < 1.0 || target.height < 1.0 ||
-                         (natural.width > 1.0 && fabs(target.width - natural.width) < 0.75 &&
-                          fabs(target.height - natural.height) < 0.75));
-        if (noChange && ps > 17.5) {
-            UIImage *sys2 = nil;
-            if ([UIImage respondsToSelector:@selector(systemImageNamed:withConfiguration:)] &&
-                NSClassFromString(@"UIImageSymbolConfiguration")) {
-                id cfg2 = nil;
-                @try {
-                    SEL mk = NSSelectorFromString(@"configurationWithPointSize:");
-                    if ([NSClassFromString(@"UIImageSymbolConfiguration") respondsToSelector:mk]) {
-                        cfg2 = ((id (*)(id, SEL, CGFloat))[NSClassFromString(@"UIImageSymbolConfiguration") methodForSelector:mk])(NSClassFromString(@"UIImageSymbolConfiguration"), mk, ps);
-                    }
-                } @catch (NSException *e) { (void)e; }
-                if (cfg2) sys2 = [UIImage systemImageNamed:nm withConfiguration:cfg2];
-            }
-            if (sys2 && [sys2 isKindOfClass:[UIImage class]] && sys2.size.width > 1.0) {
-                target = sys2.size;
-            } else if (natural.width > 1.0) {
-                target = CGSizeMake(natural.width * ps / 17.0, natural.height * ps / 17.0);
+        if (ps > 17.5 && cfgTarget.width < 1.0) {
+            if (natural.width > 1.0) {
+                cfgTarget = CGSizeMake(natural.width * ps / 17.0, natural.height * ps / 17.0);
+            } else if (base.width > 1.0) {
+                cfgTarget = CGSizeMake(base.width * ps / 17.0, base.height * ps / 17.0);
             }
         }
-        if (target.width > 1.0 && target.height > 1.0 &&
-            (fabs(img.size.width - target.width) > 0.5 || fabs(img.size.height - target.height) > 0.5)) {
+        // 系统配置算出的尺寸必须明显大于自然尺寸才采信（避免配置无字号时返回默认小尺寸把图标缩小）
+        if (cfgTarget.width > 1.0 && cfgTarget.height > 1.0 &&
+            cfgTarget.width * cfgTarget.height > target.width * target.height * 1.04) {
+            target = cfgTarget;
+        }
+        if (target.width > 200.0 || target.height > 200.0) return img; // 安全上限
+        CGSize cur = img.size;
+        if (fabs(cur.width - target.width) > 0.75 || fabs(cur.height - target.height) > 0.75) {
             BOOL wasTpl = (img.renderingMode == UIImageRenderingModeAlwaysTemplate);
             UIImage *scaled = LKTScaleToFitSize(img, target);
             if (scaled && scaled != img) {
@@ -2593,8 +2635,20 @@ static UIImage *LKTScaledForSymbolConfig(UIImage *img, id cfg) {
                     UIImage *tpl = [scaled imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
                     if (tpl) scaled = tpl;
                 }
+                // 重新登记并保留 orig 与 base（LKTTagSymbolResult 会从 scaled/gSymById 继承 base）
                 UIImage *retag = LKTTagSymbolResult(scaled, LKTOrigSymbolOfImage(img), nm);
-                out = retag ?: scaled;
+                UIImage *res = retag ?: scaled;
+                objc_setAssociatedObject(res, &kLKTSymBaseKey, [NSValue valueWithCGSize:base], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                if (res.CGImage) {
+                    @synchronized([NSNumber class]) {
+                        NSDictionary *old = gSymById[@((uintptr_t)res.CGImage)];
+                        NSMutableDictionary *d = old ? [old mutableCopy] : [NSMutableDictionary dictionary];
+                        d[@"base"] = [NSValue valueWithCGSize:base];
+                        if (nm.length > 0) d[@"name"] = nm;
+                        gSymById[@((uintptr_t)res.CGImage)] = d;
+                    }
+                }
+                out = res;
             }
         }
         NSString *src = [NSString stringWithFormat:@"cfgApply(ps=%.0f)", ps];
@@ -3877,33 +3931,10 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
 // v1.7.63：主题位图响应 SF Symbol configuration（仅 InCallService 内打了标记的图）。
 - (UIImage *)imageByApplyingSymbolConfiguration:(id)configuration {
     if (tLKTInHook) return %orig;
-    UIImage *origSym = objc_getAssociatedObject(self, &kLKTSymOrigKey);
-    if (!origSym) return %orig;
+    if (LKTOrigSymbolNameOfImage(self).length == 0) return %orig;
     LKTReentryGuard _lktGuard;
     LKTNoProbeGuard _lktNoProbe;
-    UIImage *out = self;
-    CGSize target = CGSizeZero;
-    @try {
-        UIImage *cfgSym = nil;
-        if (configuration) cfgSym = [origSym imageByApplyingSymbolConfiguration:configuration];
-        else cfgSym = origSym;
-        if (cfgSym && [cfgSym isKindOfClass:[UIImage class]]) target = cfgSym.size;
-        if (target.width > 1.0 && target.height > 1.0 &&
-            (fabs(self.size.width - target.width) > 0.5 || fabs(self.size.height - target.height) > 0.5)) {
-            UIImage *scaled = LKTScaleToFitSize(self, target);
-            if (scaled && scaled != self) {
-                NSString *nm = objc_getAssociatedObject(self, &kLKTSymNameKey);
-                UIImage *retagged = LKTTagSymbolResult(scaled, origSym, nm);
-                if (retagged) scaled = retagged;
-                out = scaled;
-            }
-        }
-    } @catch (NSException *e) { (void)e; }
-    if (out != self) {
-        NSString *nm = objc_getAssociatedObject(self, &kLKTSymNameKey);
-        LKTLogCallIconSizes(@"symApply", nm ?: @"(nil)", self.size, target, out.size);
-    }
-    return out;
+    return LKTScaledForSymbolConfig(self, configuration);
 }
 // v1.7.40：UIKit 内部构造系统预置图标时会走 _initWithFilledSystemImageNamed:fillColor:symbolColor:withName:
 // （例如 +[UIImage checkmarkImage]，Filza 多选全选、键盘剪贴板面板都会触发）。
