@@ -37,7 +37,7 @@ extern char **environ;
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.60"
+#define LKT_VERSION           "1.7.61"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -2262,7 +2262,9 @@ static UIImage *LKTTemplateAwareResultOpt(UIImage *themed, UIImage *orig, BOOL k
             // 主题素材比系统原图大很多（>1.6 倍且两轴都 >1.3 倍，如分享按钮 33x40pt vs 系统 20pt）
             // → 缩回系统尺寸，避免图标被画得巨大；只略大一点（≤1.6 倍）的保持主题自然尺寸，
             // 兼容参考插件里通话界面图标偏大的观感。
-            BOOL tooSmall = (tw < ow - 0.5 && th < oh - 0.5);
+            // v1.7.61：keepNatural（通话/InCallService）时任何方向都不缩放，完全按主题素材自然尺寸，
+            // 与参考插件/SnowBoard 直接显示主题素材一致。
+            BOOL tooSmall = (!keepNatural && tw < ow - 0.5 && th < oh - 0.5);
             // v1.7.55：通话界面保持主题素材自然尺寸（参考插件同款），不因比系统原图大而缩小
             BOOL tooBig = (!keepNatural && !gCallProcess && rmax > 1.6 && rmin > 1.3);
             if (tooSmall || tooBig) out = LKTScaleToFitSize(themed, orig.size);
@@ -3892,8 +3894,10 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
         LKTNoteUIPath(path, t != nil, @"init");
         if (t) {
             // v1.7.38：先拿系统原图尺寸，主题图按原尺寸等比缩放，避免电话等界面图标偏小。
+            // v1.7.61：通话相关素材（InCallService 全部素材）保持主题自然尺寸，不缩放。
             CGSize targetSize = t.size;
-            if (!gLightProcess) @try {
+            BOOL keepNatural = LKTIsCallRelatedThemeName(path.lastPathComponent);
+            if (!keepNatural && !gLightProcess) @try {
                 void *origRaw = %orig;
                 if (origRaw) {
                     id origObj = CFBridgingRelease((CFTypeRef)origRaw);
@@ -4110,10 +4114,12 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
                 if (t && t.CGImage) {
                     // 按系统原 rendition 的像素尺寸缩放主题图：主题素材常是 500x500 大图，
                     // 直接返回 CGImage 会被当成 1x 原尺寸绘制（控制中心方向锁等图标巨大）。
+                    // v1.7.61：通话相关素材（InCallService 全部素材）保持主题像素尺寸，不缩放。
+                    BOOL keepNatural = LKTIsCallRelatedThemeName(nm);
                     CGImageRef orig = %orig;
                     CGImageRef use = t.CGImage;
                     CGImageRef scaled = NULL;
-                    if (orig) {
+                    if (orig && !keepNatural) {
                         size_t ow = CGImageGetWidth(orig), oh = CGImageGetHeight(orig);
                         if (ow > 0 && oh > 0) {
                             scaled = LKTCreateScaledCGImage(t.CGImage, ow, oh);
@@ -4121,7 +4127,10 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
                         }
                     }
                     CGRect d = CGRectZero;
-                    if (orig) d = CGRectMake(0, 0, CGImageGetWidth(orig), CGImageGetHeight(orig));
+                    if (orig && !keepNatural) d = CGRectMake(0, 0, CGImageGetWidth(orig), CGImageGetHeight(orig));
+                    if (keepNatural) {
+                        d = CGRectMake(0, 0, CGImageGetWidth(use), CGImageGetHeight(use));
+                    }
                     CGImageRef held = LKTHoldCGImage((d.size.width > 0)
                         ? [NSString stringWithFormat:@"%@|%dx%d", nm.lowercaseString, (int)d.size.width, (int)d.size.height]
                         : nm.lowercaseString, use);
