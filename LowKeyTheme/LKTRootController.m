@@ -537,47 +537,29 @@ static UIImage *LKTPreviewImageForTheme(NSString *name) {
 
     NSDictionary *plist = LKTThemePlistForName(name) ?: @{};
     NSDictionary *colors = [plist[@"Colors"] isKindOfClass:[NSDictionary class]] ? plist[@"Colors"] : @{};
-    UIColor *bg = LKTColorFromHex(colors[@"SystemBackground"]) ?: [UIColor colorWithWhite:0.94 alpha:1];
-    UIColor *card = LKTColorFromHex(colors[@"SecondarySystemBackground"]) ?: [UIColor colorWithWhite:1 alpha:1];
-    UIColor *label = LKTColorFromHex(colors[@"Label"]) ?: [UIColor colorWithWhite:0.1 alpha:1];
     UIColor *accent = LKTColorFromHex(colors[@"Accent"]) ?: [UIColor systemBlueColor];
     UIImage *icon = nil;
     NSString *iconPath = LKTTemplateIconPath(root);
     if (iconPath) icon = [UIImage imageWithContentsOfFile:iconPath];
 
+    // v1.7.88：预览图改为透明底，只绘制主题图标本身，去掉外圈浅色/白色卡片框与装饰线条
     UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
-    fmt.opaque = YES;
+    fmt.opaque = NO;
     UIGraphicsImageRenderer *renderer =
         [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(128, 128) format:fmt];
     return [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
-        [bg setFill];
-        UIRectFill(CGRectMake(0, 0, 128, 128));
-
-        UIBezierPath *cardPath = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(12, 12, 104, 104)
-                                                               cornerRadius:24];
-        [card setFill];
-        [cardPath fill];
-
-        CGRect iconRect = CGRectMake(34, 24, 60, 60);
+        CGRect iconRect = CGRectMake(12, 12, 104, 104);
         if (icon) {
-            UIBezierPath *clip = [UIBezierPath bezierPathWithRoundedRect:iconRect cornerRadius:14];
+            UIBezierPath *clip = [UIBezierPath bezierPathWithRoundedRect:iconRect cornerRadius:24];
             [clip addClip];
             [icon drawInRect:iconRect];
         } else {
-            UIBezierPath *iconPath = [UIBezierPath bezierPathWithRoundedRect:iconRect cornerRadius:14];
+            UIBezierPath *iconPath = [UIBezierPath bezierPathWithRoundedRect:iconRect cornerRadius:24];
             [accent setFill];
             [iconPath fill];
-            // 中间画一个浅色小圆，避免纯色块太空
             [[UIColor colorWithWhite:1.0 alpha:0.55] setFill];
-            [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(54, 44, 20, 20)] fill];
+            [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(48, 48, 32, 32)] fill];
         }
-
-        [label setFill];
-        [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(34, 94, 44, 6) cornerRadius:3] fill];
-        [[label colorWithAlphaComponent:0.45] setFill];
-        [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(34, 105, 28, 5) cornerRadius:2.5] fill];
-        [accent setFill];
-        [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(84, 94, 14, 6) cornerRadius:3] fill];
     }];
 }
 
@@ -673,6 +655,43 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
     _previewCache = [NSMutableDictionary dictionary];
     _pendingMeta = [NSMutableSet set];
     [self loadState];
+    // v1.7.88：列表底部显示作者与副标题
+    _table.tableFooterView = [self buildFooterView];
+}
+
+- (UIView *)buildFooterView {
+    UIView *footer = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 320, 96)];
+    footer.backgroundColor = [UIColor clearColor];
+
+    UILabel *author = [[UILabel alloc] initWithFrame:CGRectZero];
+    author.text = @"作者：低调";
+    author.font = [UIFont systemFontOfSize:14.0 weight:UIFontWeightMedium];
+    author.textColor = [UIColor secondaryLabelColor];
+    author.textAlignment = NSTextAlignmentCenter;
+    author.tag = 8801;
+    [footer addSubview:author];
+
+    UILabel *slogan = [[UILabel alloc] initWithFrame:CGRectZero];
+    slogan.text = @"不要为了越狱放弃升级的快乐";
+    slogan.font = [UIFont systemFontOfSize:12.5];
+    slogan.textColor = [UIColor tertiaryLabelColor];
+    slogan.textAlignment = NSTextAlignmentCenter;
+    slogan.tag = 8802;
+    [footer addSubview:slogan];
+    return footer;
+}
+
+// 让 footer 内两行文字跟随宽度布局
+- (void)layoutFooterViewIfNeeded {
+    UIView *footer = _table.tableFooterView;
+    if (!footer) return;
+    CGFloat w = CGRectGetWidth(_table.bounds);
+    if (w <= 0) w = 320.0;
+    footer.frame = CGRectMake(0, 0, w, 96.0);
+    UILabel *author = (UILabel *)[footer viewWithTag:8801];
+    UILabel *slogan = (UILabel *)[footer viewWithTag:8802];
+    author.frame = CGRectMake(16.0, 24.0, w - 32.0, 20.0);
+    slogan.frame = CGRectMake(16.0, 46.0, w - 32.0, 18.0);
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -680,6 +699,12 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
     LKTPanelBypass(YES);
     [self loadState];
     [_table reloadData];
+    [self layoutFooterViewIfNeeded];
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    [self layoutFooterViewIfNeeded];
 }
 
 - (void)viewWillDisappear:(BOOL)animated {
@@ -756,14 +781,14 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
         __weak typeof(self) weakSelf = self;
         if (indexPath.row == 0) {
             LKTSwitchCell *cell = (LKTSwitchCell *)[self reusableCellOfClass:[LKTSwitchCell class] identifier:@"master"];
-            [cell configureTitle:@"启用主题" subtitle:_activeThemes.count ? [NSString stringWithFormat:@"已启动 %lu 个：%@", (unsigned long)_activeThemes.count, [_activeThemes componentsJoinedByString:@"、"]] : @"尚未启动主题或资源包"];
+            // v1.7.88：去掉开关行下方的副标题文字
+            [cell configureTitle:@"启用主题" subtitle:nil];
             [cell setOn:_enabled animated:NO];
             cell.onToggle = ^(BOOL on) { [weakSelf handleEnabledChanged:on]; };
             return cell;
         }
         LKTSwitchCell *cell = (LKTSwitchCell *)[self reusableCellOfClass:[LKTSwitchCell class] identifier:@"diagSwitch"];
-        [cell configureTitle:@"运行诊断报告"
-                    subtitle:_diagnostics ? @"诊断进行中，关闭后自动删除报告" : @"默认关闭；开启后收集引擎与主题诊断信息"];
+        [cell configureTitle:@"运行诊断报告" subtitle:nil];
         [cell setOn:_diagnostics animated:NO];
         cell.onToggle = ^(BOOL on) { [weakSelf handleDiagnosticsChanged:on]; };
         return cell;

@@ -84,10 +84,9 @@
     _previewView = [[UIImageView alloc] initWithFrame:CGRectZero];
     _previewView.contentMode = UIViewContentModeScaleAspectFill;
     _previewView.clipsToBounds = YES;
-    _previewView.layer.cornerRadius = 13.0;
-    _previewView.layer.borderWidth = 0.5;
-    _previewView.layer.borderColor = [UIColor separatorColor].CGColor;
-    _previewView.backgroundColor = [UIColor tertiarySystemFillColor];
+    // v1.7.88：预览图标不再套白色圆角方框，透明底直接显示图标
+    _previewView.backgroundColor = [UIColor clearColor];
+    _previewView.layer.borderWidth = 0.0;
     [self.contentView addSubview:_previewView];
 
     _titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
