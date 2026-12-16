@@ -38,7 +38,7 @@ extern char **environ;
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.105"
+#define LKT_VERSION           "1.7.106"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -4736,56 +4736,101 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
 // 文件夹小图标经过 SBFolderIconImageCache.gridCellImageForIcon:。
 // 这里全部用标准 Logos %hook —— %orig 由 CydiaSubstrate/ElleKit 安全分派，
 // 不遍历类、不强改 IMP，arm64e PAC 安全（不会重现旧版递归崩溃）。
+// v1.7.106：兼容 AppTools「显首图标」等与主题共用图标出口的插件。
+// 之前命中主题图时直接 return t，没有调用 %orig：
+//  - AppTools 在 SpringBoard 里也 hook 了同一批图标出口（显首图标/透明/布局/激活状态校验等），
+//    被短接后其 hook 副作用不执行：表现为「显首图标」要打开一次文件夹才生效，
+//    且上滑面板的授权状态校验不更新，设置页显示已激活而上滑面板显示未激活；
+//  - 同时跳过系统原图尺寸，文件夹小图标/首次生成图标尺寸可能不一致。
+// 现在统一先执行 %orig（保留其他插件 hook 和系统计算），再按原图尺寸缩放主题图返回；
+// 文件夹图标本身不套主题（交给 AppTools 绘制首图标）。
+static BOOL LKTIsFolderIconObject(id icon) {
+    if (!icon) return NO;
+    @try {
+        const char *cn = object_getClassName(icon);
+        if (cn && strstr(cn, "Folder") != NULL) return YES;
+        if ([icon respondsToSelector:NSSelectorFromString(@"firstIcon")]) return YES;
+    } @catch (NSException *e) { (void)e; }
+    return NO;
+}
+
+static UIImage *LKTFitThemedToOrig(UIImage *themed, UIImage *orig) {
+    if (!themed) return orig;
+    if (![orig isKindOfClass:[UIImage class]]) return themed;
+    CGSize os = orig.size;
+    if (os.width > 0.5 && os.height > 0.5 &&
+        (fabs(themed.size.width - os.width) > 0.5 || fabs(themed.size.height - os.height) > 0.5)) {
+        UIImage *sc = LKTScaleToFitSize(themed, os);
+        if (sc) return sc;
+    }
+    return themed;
+}
+
 %hook SBHIconImageCache
 - (UIImage *)unmaskedImageForIcon:(id)icon {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
     LKTNoProbeGuard _lktNoProbe;
+    UIImage *orig = nil;
+    @try { orig = %orig; } @catch (NSException *e) { (void)e; }
+    if (LKTIsFolderIconObject(icon)) return orig;
     NSString *bid = LKTBundleIDForIcon(icon);
     UIImage *t = LKTThemedIconForBid(bid);
     LKTStat(@"SBHIconImageCache.unmaskedImageForIcon:", t != nil);
-    if (t) { LKTTrace(@"cache unmaskedImageForIcon bid=%@ match=1", bid ?: @"?"); return t; }
-    return %orig;
+    if (t) { LKTTrace(@"cache unmaskedImageForIcon bid=%@ match=1", bid ?: @"?"); return LKTFitThemedToOrig(t, orig); }
+    return orig;
 }
 - (UIImage *)cachedUnmaskedImageForIcon:(id)icon {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
     LKTNoProbeGuard _lktNoProbe;
+    UIImage *orig = nil;
+    @try { orig = %orig; } @catch (NSException *e) { (void)e; }
+    if (LKTIsFolderIconObject(icon)) return orig;
     NSString *bid = LKTBundleIDForIcon(icon);
     UIImage *t = LKTThemedIconForBid(bid);
     LKTStat(@"SBHIconImageCache.cachedUnmaskedImageForIcon:", t != nil);
-    if (t) return t;
-    return %orig;
+    if (t) return LKTFitThemedToOrig(t, orig);
+    return orig;
 }
 - (UIImage *)imageForIcon:(id)icon {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
     LKTNoProbeGuard _lktNoProbe;
+    UIImage *orig = nil;
+    @try { orig = %orig; } @catch (NSException *e) { (void)e; }
+    if (LKTIsFolderIconObject(icon)) return orig;
     NSString *bid = LKTBundleIDForIcon(icon);
     UIImage *t = LKTThemedIconForBid(bid);
     LKTStat(@"SBHIconImageCache.imageForIcon:", t != nil);
-    if (t) return t;
-    return %orig;
+    if (t) return LKTFitThemedToOrig(t, orig);
+    return orig;
 }
 - (UIImage *)cachedImageForIcon:(id)icon {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
     LKTNoProbeGuard _lktNoProbe;
+    UIImage *orig = nil;
+    @try { orig = %orig; } @catch (NSException *e) { (void)e; }
+    if (LKTIsFolderIconObject(icon)) return orig;
     NSString *bid = LKTBundleIDForIcon(icon);
     UIImage *t = LKTThemedIconForBid(bid);
     LKTStat(@"SBHIconImageCache.cachedImageForIcon:", t != nil);
-    if (t) return t;
-    return %orig;
+    if (t) return LKTFitThemedToOrig(t, orig);
+    return orig;
 }
 - (UIImage *)realImageForIcon:(id)icon {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
     LKTNoProbeGuard _lktNoProbe;
+    UIImage *orig = nil;
+    @try { orig = %orig; } @catch (NSException *e) { (void)e; }
+    if (LKTIsFolderIconObject(icon)) return orig;
     NSString *bid = LKTBundleIDForIcon(icon);
     UIImage *t = LKTThemedIconForBid(bid);
     LKTStat(@"SBHIconImageCache.realImageForIcon:", t != nil);
-    if (t) return t;
-    return %orig;
+    if (t) return LKTFitThemedToOrig(t, orig);
+    return orig;
 }
 %end
 
@@ -4794,11 +4839,14 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
     LKTNoProbeGuard _lktNoProbe;
+    UIImage *orig = nil;
+    @try { orig = %orig; } @catch (NSException *e) { (void)e; }
+    if (LKTIsFolderIconObject(icon)) return orig;
     NSString *bid = LKTBundleIDForIcon(icon);
     UIImage *t = LKTThemedIconForBid(bid);
     LKTStat(@"SBFolderIconImageCache.gridCellImageForIcon:", t != nil);
-    if (t) return t;
-    return %orig;
+    if (t) return LKTFitThemedToOrig(t, orig);
+    return orig;
 }
 %end
 
@@ -5680,11 +5728,15 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
     LKTNoProbeGuard _lktNoProbe;
+    UIImage *orig = nil;
+    @try { orig = %orig; } @catch (NSException *e) { (void)e; }
+    // 文件夹图标（含 AppTools 显首图标）保持原出口结果，不套主题
+    if (LKTIsFolderIconObject(self)) return orig;
     NSString *bid = LKTBundleIDForIcon(self);
     UIImage *t = LKTThemedIconForBid(bid);
     LKTStat(@"SBLeafIcon.generateIconImage:", t != nil);
-    if (t) return t;
-    return %orig;
+    if (t) return LKTFitThemedToOrig(t, orig);
+    return orig;
 }
 %end
 
@@ -5693,11 +5745,13 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
     LKTNoProbeGuard _lktNoProbe;
+    UIImage *orig = nil;
+    @try { orig = %orig; } @catch (NSException *e) { (void)e; }
     NSString *bid = LKTBundleIDForIcon(self);
     UIImage *t = LKTThemedIconForBid(bid);
     LKTStat(@"SBApplicationIcon.generateIconImage:", t != nil);
-    if (t) return t;
-    return %orig;
+    if (t) return LKTFitThemedToOrig(t, orig);
+    return orig;
 }
 %end
 
