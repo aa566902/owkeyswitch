@@ -796,7 +796,7 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
     if (indexPath.section == LKTSectionThemes) {
         LKTThemeCell *cell = (LKTThemeCell *)[self reusableCellOfClass:[LKTThemeCell class] identifier:@"theme"];
         if (_themes.count == 0) {
-            [cell configureTitle:@"暂无主题" subtitle:@"请先导入主题 ZIP" preview:nil selected:NO];
+            [cell configureTitle:@"暂无主题" subtitle:@"请先导入主题" preview:nil selected:NO];
             cell.selectionStyle = UITableViewCellSelectionStyleNone;
             return cell;
         }
@@ -875,7 +875,7 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
     }
     LKTActionCell *cell = (LKTActionCell *)[self reusableCellOfClass:[LKTActionCell class] identifier:@"action"];
     if (indexPath.row == 0) {
-        [cell configureTitle:@"从 ZIP 导入主题" accent:[UIColor systemBlueColor]];
+        [cell configureTitle:@"导入主题" accent:[UIColor systemBlueColor]];
     } else if (indexPath.row == 1) {
         [cell configureTitle:@"重启桌面（刷新图标缓存）" accent:[UIColor systemRedColor]];
     } else {
