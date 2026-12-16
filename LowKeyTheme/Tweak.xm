@@ -37,7 +37,7 @@ extern char **environ;
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.74"
+#define LKT_VERSION           "1.7.75"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -124,6 +124,12 @@ static BOOL gDiagForceSync = NO; // 报告/诊断被读取前强制同步写盘�
 static NSString     *gDiagCuiInfo = nil;
 static dispatch_source_t gDiagTimer = NULL;
 static BOOL          gCoreProc = NO;      // SpringBoard / Preferences / Spotlight（写诊断）
+// v1.7.75：冷启动快路径与耗时统计（内置冷启动快照）
+static BOOL          gAppDiagEnabled = NO;
+static BOOL          gLKTLaunchCacheHit = NO;
+static CFAbsoluteTime gLKTCtorStart = 0;
+static double        gLKTCfgMs = 0;
+static double        gLKTCtorMs = 0;
 static __thread BOOL tLKTLoading = NO;    // 防止加载主题图片时递归进入图片 hook
 // v1.7.32：图片/资源 hook 防重入标记。1.7.30 起 hook 里会先算主题图再调 %orig，
 // 而 UIKit 各图片接口之间会互相调用；若两层 hook 同时命中主题图就会反复进入造成栈溢出
@@ -691,6 +697,7 @@ static void LKTWriteDiag(void) {
             gHookedNames.count ? [gHookedNames componentsJoinedByString:@","] : @"(none)",
             (unsigned long)gIconHits, (unsigned long)gReloadCount];
         [text appendFormat:@"ver=%s\n", LKT_VERSION];
+        [text appendFormat:@"cfgMs=%.0f\nctorMs=%.0f\ncacheHit=%d\n", gLKTCfgMs, gLKTCtorMs, gLKTLaunchCacheHit ? 1 : 0];
         [text appendFormat:@"hooks=pk=%d tc=%d cui=%d vc=%d | clsPk=%d clsPST=%d clsCUI=%d clsPSUI=%d | enterPk=%d enterTC=%d nilTC=%d noTextTC=%d\n",
          gSettingsIconHooksInited ? 1 : 0, gTableCellHooksInited ? 1 : 0, gCoreUIHooksInited ? 1 : 0,
          gPrefsVCHooksInited ? 1 : 0,
@@ -1177,6 +1184,34 @@ static NSString *LKTIndexCacheSignature(NSArray<NSString *> *roots) {
     return [parts componentsJoinedByString:@"|"];
 }
 
+// v1.7.75：直接读取一份索引缓存（含 roots/fmt/enabled/colors/diag），并校验签名。
+static NSDictionary *LKTLoadIndexCacheDirect(NSString *path, NSArray<NSString *> **outRoots) {
+    @try {
+        if (![path isKindOfClass:[NSString class]] || path.length == 0) return nil;
+        NSData *data = [NSData dataWithContentsOfFile:path
+                                              options:NSDataReadingMappedIfSafe error:NULL];
+        if (!data || data.length < 64) return nil;
+        id pl = [NSPropertyListSerialization propertyListWithData:data
+                                                         options:NSPropertyListImmutable
+                                                           format:NULL error:NULL];
+        if (![pl isKindOfClass:[NSDictionary class]]) return nil;
+        NSDictionary *d = (NSDictionary *)pl;
+        if (![d[@"roots"] isKindOfClass:[NSArray class]]) return nil;
+        NSArray *roots = (NSArray *)d[@"roots"];
+        if (roots.count == 0) return nil;
+        for (id r in roots) {
+            if (![r isKindOfClass:[NSString class]] || [(NSString *)r length] == 0) return nil;
+        }
+        for (NSString *k in @[@"icon", @"uiGlobal", @"uiBundles", @"uiFolders", @"masks"]) {
+            if (![d[k] isKindOfClass:[NSDictionary class]]) return nil;
+        }
+        if (![d[@"sig"] isKindOfClass:[NSString class]]) return nil;
+        if (![LKTIndexCacheSignature(roots) isEqualToString:d[@"sig"]]) return nil;
+        if (outRoots) *outRoots = roots;
+        return d;
+    } @catch (NSException *e) { return nil; }
+}
+
 static NSDictionary *LKTIndexCacheLoad(NSArray<NSString *> *roots, NSString **outSig) {
     @try {
         NSString *sig = LKTIndexCacheSignature(roots);
@@ -1214,9 +1249,28 @@ static void LKTIndexCacheSave(NSDictionary *cache) {
     } @catch (NSException *e) { (void)e; }
 }
 
+static NSString *LKTCurrentPlistStamp(void) {
+    @try {
+        NSDictionary *a = [[NSFileManager defaultManager]
+            attributesOfItemAtPath:@"/var/jb/Library/LowKeyTheme/current.plist" error:NULL];
+        if ([a isKindOfClass:[NSDictionary class]]) {
+            NSDate *m = a[NSFileModificationDate];
+            return [NSString stringWithFormat:@"%.3f:%llu",
+                    (double)(m ? [m timeIntervalSince1970] : 0.0),
+                    [a[NSFileSize] unsignedLongLongValue]];
+        }
+    } @catch (NSException *e) { (void)e; }
+    return @"-";
+}
+
 static NSDictionary *LKTCurrentIndexCacheDict(NSString *sig, NSArray<NSString *> *roots) {
-    return @{ @"sig": sig ?: @"",
+    return @{ @"fmt": @2,
+              @"sig": sig ?: @"",
               @"roots": roots ?: @[],
+              @"enabled": @(gEnabled && roots.count > 0),
+              @"colors": gColors ?: @{},
+              @"prefsStamp": LKTCurrentPlistStamp() ?: @"-",
+              @"diag": @(LKTReadBool(CFSTR("Diagnostics"))),
               @"icon": gIconIndex ?: @{},
               @"uiGlobal": gUIGlobalIndex ?: @{},
               @"uiBundles": gUIBundleIndex ?: @{},
@@ -1260,6 +1314,60 @@ static void LKTApplyCachedIndex(NSDictionary *d) {
     gDiagMaskFiles = gMaskIndex.count
         ? [[[gMaskIndex allValues] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@" | "]
         : nil;
+}
+
+// v1.7.75：内置冷启动快照快路径。
+//  - 非核心 App：只读自己容器里的单个 uiindex.cache.plist（配置/颜色/诊断开关/索引全在一份里），
+//    不再调 CFPreferences、不再读 current.plist/theme.plist、不再多次读盘，直接恢复索引开始出界面；
+//  - Preferences/Spotlight：读全局合并缓存，用 current.plist 的 mtime+size 校验，配置一致才采用；
+//  - 运行时重载（gReloadCount > 0）绝不走快照，保证切换主题/开关立即生效。
+static BOOL LKTFastBootCacheLoad(void) {
+    @try {
+        if (gReloadCount > 0) return NO;
+        if (!gCoreProc) {
+            NSString *base = LKTMirrorBaseDir();
+            if (base.length == 0) return NO;
+            if (![[NSFileManager defaultManager] fileExistsAtPath:
+                  [base stringByAppendingPathComponent:@"config.plist"]]) return NO;
+            NSArray<NSString *> *roots = nil;
+            NSDictionary *d = LKTLoadIndexCacheDirect([base stringByAppendingPathComponent:LKT_INDEX_CACHE_NAME], &roots);
+            if (!d) return NO;
+            if ([d[@"fmt"] integerValue] < 2 || ![d[@"enabled"] boolValue]) return NO;
+            id colors = d[@"colors"];
+            if (colors && ![colors isKindOfClass:[NSDictionary class]]) return NO;
+            if (roots.count == 0) return NO;
+            gThemeRoots = [roots copy];
+            gThemeRoot = gThemeRoots.firstObject;
+            gColors = [colors isKindOfClass:[NSDictionary class]] ? [colors copy] : nil;
+            gEnabled = YES;
+            gDiagEnabled = NO;
+            gAppDiagEnabled = [d[@"diag"] boolValue];
+            LKTApplyCachedIndex(d);
+            gLKTLaunchCacheHit = YES;
+            return YES;
+        }
+        if (![gProcName isEqualToString:@"Preferences"] &&
+            ![gProcName isEqualToString:@"Spotlight"]) return NO;
+        NSArray<NSString *> *roots = nil;
+        NSDictionary *d = LKTLoadIndexCacheDirect(
+            [@"/var/jb/Library/LowKeyTheme" stringByAppendingPathComponent:LKT_INDEX_CACHE_NAME], &roots);
+        if (!d) return NO;
+        if ([d[@"fmt"] integerValue] < 2 || ![d[@"enabled"] boolValue]) return NO;
+        id colors = d[@"colors"];
+        if (colors && ![colors isKindOfClass:[NSDictionary class]]) return NO;
+        NSString *stamp = d[@"prefsStamp"];
+        if (![stamp isKindOfClass:[NSString class]] ||
+            ![stamp isEqualToString:LKTCurrentPlistStamp()]) return NO;
+        if (roots.count == 0) return NO;
+        gThemeRoots = [roots copy];
+        gThemeRoot = gThemeRoots.firstObject;
+        gColors = [colors isKindOfClass:[NSDictionary class]] ? [colors copy] : nil;
+        gEnabled = YES;
+        gDiagEnabled = [d[@"diag"] boolValue];
+        LKTApplyCachedIndex(d);
+        gLKTLaunchCacheHit = YES;
+        return YES;
+    } @catch (NSException *e) { return NO; }
 }
 
 // SpringBoard 专用：把当前已构建好的索引路径重映射到某个 App 容器镜像目录并写缓存，
@@ -1316,12 +1424,56 @@ static void LKTWriteMirrorIndexCacheForContainer(NSString *container) {
             }
             return out;
         };
-        NSDictionary *cache = @{ @"sig": sig,
+        // v1.7.75：为每个 App 容器裁剪索引——只保留该 App 自己的 bundle + 小 bundle + 共享系统 bundle，
+        // 把 221 个 bundle 的缓存缩到很小，App 冷启动 plist 解析与归一化构建时间大幅下降。
+        NSDictionary *bundles = remap(gUIBundleIndex ?: @{});
+        NSString *appBid = nil;
+        @try {
+            NSString *metaPath = [container stringByAppendingPathComponent:
+                                  @".com.apple.mobile_container_manager.metadata.plist"];
+            NSDictionary *meta = [NSDictionary dictionaryWithContentsOfFile:metaPath];
+            if ([meta isKindOfClass:[NSDictionary class]]) appBid = meta[@"MCMMetadataIdentifier"];
+        } @catch (NSException *e) { (void)e; }
+        if ([appBid isKindOfClass:[NSString class]] && appBid.length > 0 && bundles.count > 0) {
+            NSString *nb = LKTAppNorm(appBid) ?: @"";
+            NSString *last = [appBid.lowercaseString componentsSeparatedByString:@"."].lastObject ?: @"";
+            NSMutableDictionary *trim = [NSMutableDictionary dictionary];
+            for (NSString *bk in bundles) {
+                NSDictionary *bd = bundles[bk];
+                NSString *nk = LKTAppNorm(bk) ?: @"";
+                NSString *lk = bk.lowercaseString;
+                BOOL keep = NO;
+                // 自身 bundle / 名称匹配（MobilePhone、InCallService、微信目录等）
+                if (nb.length >= 3 && ([nk isEqualToString:nb] ||
+                    (nk.length >= 3 && [nb rangeOfString:nk].location != NSNotFound) ||
+                    [nk rangeOfString:nb].location != NSNotFound)) keep = YES;
+                if (!keep && last.length >= 4 && [nk rangeOfString:last].location != NSNotFound) keep = YES;
+                // 小 bundle 全保留（avkit 等几个图标的系统框架）
+                if (!keep && [bd isKindOfClass:[NSDictionary class]] && bd.count <= 12) keep = YES;
+                // 共享符号/桌面/系统图标库
+                if (!keep) {
+                    for (NSString *shared in @[@"coreglyphs", @"springboard", @"mobileicons",
+                                               @"uikit", @"appsupport", @"preferences"]) {
+                        if ([nk rangeOfString:shared].location != NSNotFound ||
+                            [lk rangeOfString:shared].location != NSNotFound) { keep = YES; break; }
+                    }
+                }
+                if (keep) trim[bk] = bd;
+            }
+            bundles = [trim copy];
+        }
+        static int sMirrorDiag = -1;
+        if (sMirrorDiag < 0) sMirrorDiag = LKTReadBool(CFSTR("Diagnostics")) ? 1 : 0;
+        NSDictionary *cache = @{ @"fmt": @2,
+                                 @"sig": sig,
                                  @"roots": mRoots,
-                                 @"icon": remap(gIconIndex),
-                                 @"uiGlobal": remap(gUIGlobalIndex),
-                                 @"uiBundles": remap(gUIBundleIndex),
-                                 @"uiFolders": remap(gUIFoldersIndex),
+                                 @"enabled": @(gEnabled && gThemeRoots.count > 0),
+                                 @"colors": gColors ?: @{},
+                                 @"diag": @(sMirrorDiag == 1),
+                                 @"icon": remap(gIconIndex ?: @{}),
+                                 @"uiGlobal": remap(gUIGlobalIndex ?: @{}),
+                                 @"uiBundles": bundles ?: @{},
+                                 @"uiFolders": remap(gUIFoldersIndex ?: @{}),
                                  @"masks": remap(gMaskIndex ?: @{}) };
         NSData *data = [NSPropertyListSerialization dataWithPropertyList:cache
                                                                   format:NSPropertyListBinaryFormat_v1_0
@@ -1336,6 +1488,9 @@ static void LKTWriteMirrorIndexCacheForContainer(NSString *container) {
 
 // ---------- 配置加载 ----------
 static void LKTLoadConfig(void) {
+    CFAbsoluteTime tCfg0 = CFAbsoluteTimeGetCurrent();
+    BOOL lktFastDone = LKTFastBootCacheLoad();
+    if (!lktFastDone) {
     gDiagEnabled = LKTReadBool(CFSTR("Diagnostics")) && gCoreProc;
     gEnabled = NO;
     gThemeRoot = nil;
@@ -1416,6 +1571,10 @@ static void LKTLoadConfig(void) {
     NSDictionary *idxCache = roots.count ? LKTIndexCacheLoad(roots, &idxSig) : nil;
     if (idxCache) {
         LKTApplyCachedIndex(idxCache);
+        // v1.7.75：SpringBoard 命中索引缓存时顺手刷新配置快照（prefsStamp/colors/diag），
+        // 让 Preferences/Spotlight 的冷启动快照在只改诊断开关等场景也能立即命中。
+        if (gCoreProc && [gProcName isEqualToString:@"SpringBoard"] && roots.count)
+            LKTIndexCacheSave(LKTCurrentIndexCacheDict(idxSig, roots));
     } else {
     // 合并所有已启动主题/资源包：后启动的同名资源覆盖先启动的。
     NSMutableDictionary<NSString *, NSString *> *paths = [NSMutableDictionary dictionary];
@@ -1540,6 +1699,7 @@ static void LKTLoadConfig(void) {
     // 扫描完成后写入二进制索引缓存（下次启动直接命中）
     if (roots.count) LKTIndexCacheSave(LKTCurrentIndexCacheDict(idxSig, roots));
     }
+    }
 
     gDiagClock = nil;
     gReloadCount++;
@@ -1555,6 +1715,7 @@ static void LKTLoadConfig(void) {
     [gImageCache removeAllObjects];
     if (gSetIconTitleCache) { @synchronized(gSetIconTitleCache) { [gSetIconTitleCache removeAllObjects]; } }
     LKTInstallSettingsHooks();
+    gLKTCfgMs = (CFAbsoluteTimeGetCurrent() - tCfg0) * 1000.0;
     LKTWriteDiag();
 }
 
@@ -1598,10 +1759,15 @@ static void LKTAllowSandboxPaths(void) {
 }
 
 // ---------- 非核心进程诊断（App 内加载状态写入 diag/app_*.txt） ----------
+// v1.7.75：冷启动快路径已把 Diagnostics 开关放进快照，不再为此读盘；
+// 写文件改为后台串行队列异步执行，不占 App 冷启动/主线程时间。
 static void LKTWriteAppDiag(NSString *tag) {
     if (gCoreProc) return;
     @try {
-        if (!LKTReadBool(CFSTR("Diagnostics"))) return;
+        BOOL diagOn = NO;
+        if (gLKTLaunchCacheHit && gReloadCount <= 1) diagOn = gAppDiagEnabled;
+        else diagOn = LKTReadBool(CFSTR("Diagnostics"));
+        if (!diagOn) return;
         NSString *mirror = LKTMirrorBaseDir();
         NSString *mirrorCfg = @"0";
         if (mirror.length && [[NSFileManager defaultManager] fileExistsAtPath:
@@ -1611,27 +1777,37 @@ static void LKTWriteAppDiag(NSString *tag) {
         if (req.count > 60) req = [req subarrayWithRange:NSMakeRange(req.count - 60, 60)];
         if (miss.count > 60) miss = [miss subarrayWithRange:NSMakeRange(miss.count - 60, 60)];
         NSString *text = [NSString stringWithFormat:
-            @"ver=%s\ntag=%@\nproc=%@\nbid=%@\ncontainer=%@\nenabled=%d\nroots=%lu\nthemes=%@\nuiGlobal=%lu\nuiBundles=%lu\nmirrorCfg=%@\nuireq=%@\nuimiss=%@\n",
+            @"ver=%s\ntag=%@\nproc=%@\nbid=%@\ncontainer=%@\nenabled=%d\nroots=%lu\nthemes=%@\nuiGlobal=%lu\nuiBundles=%lu\nmirrorCfg=%@\ncfgMs=%.0f\nctorMs=%.0f\ncacheHit=%d\nuireq=%@\nuimiss=%@\n",
             LKT_VERSION, tag ?: @"", gProcName ?: @"", gMainBid ?: @"",
             LKTAppContainerRoot() ?: @"-", gEnabled ? 1 : 0,
             (unsigned long)gThemeRoots.count,
             [gThemeRoots componentsJoinedByString:@"|"] ?: @"",
             (unsigned long)gUIGlobalIndex.count,
             (unsigned long)gUIBundleIndex.count, mirrorCfg,
+            gLKTCfgMs, gLKTCtorMs, gLKTLaunchCacheHit ? 1 : 0,
             [req componentsJoinedByString:@","] ?: @"",
             [miss componentsJoinedByString:@","] ?: @""];
-        NSFileManager *fm = [NSFileManager defaultManager];
         NSString *diagDir = LKT_DIAG_DIR;
-        [fm createDirectoryAtPath:diagDir withIntermediateDirectories:YES attributes:nil error:NULL];
         NSString *safeName = [(gProcName ?: @"app") stringByReplacingOccurrencesOfString:@"/" withString:@"_"];
         NSString *path = [diagDir stringByAppendingPathComponent:
             [NSString stringWithFormat:@"app_%@.txt", safeName]];
-        BOOL ok = [text writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
-        if (!ok && mirror.length) {
-            [fm createDirectoryAtPath:mirror withIntermediateDirectories:YES attributes:nil error:NULL];
-            [text writeToFile:[mirror stringByAppendingPathComponent:@"diag.txt"]
-                   atomically:YES encoding:NSUTF8StringEncoding error:NULL];
-        }
+        NSString *mirrorCopy = mirror ?: @"";
+        static dispatch_queue_t sAppDiagQ = NULL;
+        if (!sAppDiagQ) sAppDiagQ = dispatch_queue_create("com.yg.lowkeytheme.appdiag", DISPATCH_QUEUE_SERIAL);
+        dispatch_async(sAppDiagQ, ^{
+            @autoreleasepool {
+                @try {
+                    NSFileManager *fm = [NSFileManager defaultManager];
+                    [fm createDirectoryAtPath:diagDir withIntermediateDirectories:YES attributes:nil error:NULL];
+                    BOOL ok = [text writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+                    if (!ok && mirrorCopy.length) {
+                        [fm createDirectoryAtPath:mirrorCopy withIntermediateDirectories:YES attributes:nil error:NULL];
+                        [text writeToFile:[mirrorCopy stringByAppendingPathComponent:@"diag.txt"]
+                               atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+                    }
+                } @catch (NSException *e) { (void)e; }
+            }
+        });
     } @catch (NSException *e) { (void)e; }
 }
 
@@ -5666,6 +5842,7 @@ static void LKTRestartInCallService(const char *tag) {
 
 %ctor {
     @autoreleasepool {
+        gLKTCtorStart = CFAbsoluteTimeGetCurrent();
         gProcName = [[NSProcessInfo processInfo] processName] ?: @"unknown";
         BOOL isCore = [gProcName isEqualToString:@"SpringBoard"] ||
                       [gProcName isEqualToString:@"Preferences"] ||
@@ -5766,7 +5943,7 @@ static void LKTRestartInCallService(const char *tag) {
         LKTInstallSettingsHooks();
         // iOS 16 Preferences 进程启动早期 Preferences/PSTableCell/PKIconImageCache/CoreUI
         // 可能尚未注册：主队列定时重试（20ms 起步、100ms 一次、最多 60 秒），类一出现立即挂钩。
-        if (!(gSettingsIconHooksInited && gTableCellHooksInited && gCoreUIHooksInited && gPrefsVCHooksInited) && !gHookInstallTimer) {
+        if (isCore && !(gSettingsIconHooksInited && gTableCellHooksInited && gCoreUIHooksInited && gPrefsVCHooksInited) && !gHookInstallTimer) {
             dispatch_source_t ht = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
                                                           dispatch_get_main_queue());
             if (ht) {
@@ -5808,7 +5985,6 @@ static void LKTRestartInCallService(const char *tag) {
                                             CFSTR(LKT_MIRROR_READY_NAME), NULL,
                                             CFNotificationSuspensionBehaviorDeliverImmediately);
         }
-        LKTWriteAppDiag(@"ctor");
         if (!gCoreProc && LKTAppContainerRoot().length > 0 && gThemeRoots.count == 0) {
             LKTRequestAppMirror();
         }
@@ -5847,5 +6023,7 @@ static void LKTRestartInCallService(const char *tag) {
                   gProcName, getpid(),
                   [gThemeRoot lastPathComponent]);
         }
+        gLKTCtorMs = (CFAbsoluteTimeGetCurrent() - gLKTCtorStart) * 1000.0;
+        LKTWriteAppDiag(@"ctor");
     }
 }
