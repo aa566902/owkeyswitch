@@ -33,7 +33,7 @@
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.50"
+#define LKT_VERSION           "1.7.51"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -2115,7 +2115,12 @@ static UIImage *LKTScaleToFitSize(UIImage *img, CGSize size) {
     // 一次位图就要上百 MB，直接触发 Jetsam。超过上限一律不缩放，直接用主题原图。
     CGFloat scale0 = LKTCachedScreenScale();
     double px = (double)size.width * (double)size.height * (double)scale0 * (double)scale0;
-    if (gLightProcess) return img;                      // 扩展进程不做任何缩放（额外位图占用过高）
+    // v1.7.51：扩展进程（键盘/分享 appex）之前完全不缩放，键盘工具栏主题图标直接按素材原始
+    // 尺寸（如 60pt）绘制，明显比参考插件大。改为只允许缩放小目标（<=128pt 且位图 <=40 万像素，
+    // 单张约 1.5MB 以内），大图仍不缩放，避免扩展进程 Jetsam。
+    if (gLightProcess) {
+        if (size.width > 128.0 || size.height > 128.0 || px > 400000.0) return img;
+    }
     if (px > 8000000.0) return img;                     // 普通进程上限约 8M 像素
     if (size.width > 4096.0 || size.height > 4096.0) return img;
     @try {
@@ -2283,6 +2288,27 @@ static UIImage *LKTThemedUIImage(NSString *name, UIImage *themed, UIImage *orig)
         } @catch (NSException *e) { (void)e; }
     }
     if (origSymbol || LKTIsCoreGlyphsSymbolName(name)) out = LKTMakeTemplateImage(out);
+    return out;
+}
+
+// v1.7.51：扩展进程（light process）专用收尾：只在主题图比系统原图大时缩回原图尺寸（小图标），
+// 保持原有内存保护；符号仍强制模板渲染。
+static BOOL LKTAllowLightOrigLookup(CGSize sz) {
+    return (sz.width >= 0.5 && sz.height >= 0.5 && sz.width <= 256.0 && sz.height <= 256.0);
+}
+
+static UIImage *LKTFinishLight(NSString *name, UIImage *themed, UIImage *orig) {
+    if (!themed) return nil;
+    UIImage *out = themed;
+    if (orig) {
+        CGSize os = orig.size;
+        if (os.width > 0.5 && os.height > 0.5 && LKTAllowLightOrigLookup(themed.size)) {
+            if (themed.size.width > os.width + 0.5 || themed.size.height > os.height + 0.5) {
+                out = LKTScaleToFitSize(themed, os);
+            }
+        }
+    }
+    if (name.length > 0 && LKTIsCoreGlyphsSymbolName(name)) out = LKTMakeTemplateImage(out);
     return out;
 }
 
@@ -3478,7 +3504,13 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
         UIImage *t = LKTThemedAppIconForIdentifier(bid);
         LKTStat(@"ui.iconForResourceProxy:", t != nil);
         if (t) {
-            if (gLightProcess) return t;
+            if (gLightProcess) {
+                UIImage *orig = LKTAllowLightOrigLookup(t.size) ? %orig : nil;
+                if (orig && orig.size.width > 0 && orig.size.height > 0 &&
+                    (fabs(t.size.width - orig.size.width) > 0.5 || fabs(t.size.height - orig.size.height) > 0.5))
+                    return LKTScaleToFitSize(t, orig.size);
+                return t;
+            }
             UIImage *orig = %orig;
             if (orig && orig.size.width > 0 && orig.size.height > 0 &&
                 (fabs(t.size.width - orig.size.width) > 0.5 || fabs(t.size.height - orig.size.height) > 0.5))
@@ -3495,7 +3527,10 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
     LKTStat(@"ui.imageNamed:", t != nil);
     LKTNoteUIReq(@"named", name, t != nil);
     if (t) {
-        if (gLightProcess) return LKTIsCoreGlyphsSymbolName(name) ? LKTMakeTemplateImage(t) : t;
+        if (gLightProcess) {
+            UIImage *orig = LKTAllowLightOrigLookup(t.size) ? %orig : nil;
+            return LKTFinishLight(name, t, orig);
+        }
         UIImage *orig = %orig;
         return LKTThemedUIImage(name, t, orig);
     }
@@ -3511,7 +3546,10 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
     LKTStat(@"ui.imageNamedInBundle:", t != nil);
     LKTNoteUIReq(@"bundle", name, t != nil);
     if (t) {
-        if (gLightProcess) return LKTIsCoreGlyphsSymbolName(name) ? LKTMakeTemplateImage(t) : t;
+        if (gLightProcess) {
+            UIImage *orig = LKTAllowLightOrigLookup(t.size) ? %orig : nil;
+            return LKTFinishLight(name, t, orig);
+        }
         UIImage *orig = %orig;
         return LKTThemedUIImage(name, t, orig);
     }
@@ -3527,7 +3565,10 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
     LKTStat(@"ui.imageNamedInBundle:", t != nil);
     LKTNoteUIReq(@"bundle", name, t != nil);
     if (t) {
-        if (gLightProcess) return LKTIsCoreGlyphsSymbolName(name) ? LKTMakeTemplateImage(t) : t;
+        if (gLightProcess) {
+            UIImage *orig = LKTAllowLightOrigLookup(t.size) ? %orig : nil;
+            return LKTFinishLight(name, t, orig);
+        }
         UIImage *orig = %orig;
         return LKTThemedUIImage(name, t, orig);
     }
@@ -3543,7 +3584,10 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
     LKTStat(@"ui.imageNamedInBundleCfg:", t != nil);
     LKTNoteUIReq(@"bundleCfg", name, t != nil);
     if (t) {
-        if (gLightProcess) return LKTIsCoreGlyphsSymbolName(name) ? LKTMakeTemplateImage(t) : t;
+        if (gLightProcess) {
+            UIImage *orig = LKTAllowLightOrigLookup(t.size) ? %orig : nil;
+            return LKTFinishLight(name, t, orig);
+        }
         UIImage *orig = %orig;
         return LKTThemedUIImage(name, t, orig);
     }
@@ -3559,7 +3603,10 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
     LKTStat(@"ui.imageNamedInBundleVar:", t != nil);
     LKTNoteUIReq(@"bundleVar", name, t != nil);
     if (t) {
-        if (gLightProcess) return LKTIsCoreGlyphsSymbolName(name) ? LKTMakeTemplateImage(t) : t;
+        if (gLightProcess) {
+            UIImage *orig = LKTAllowLightOrigLookup(t.size) ? %orig : nil;
+            return LKTFinishLight(name, t, orig);
+        }
         UIImage *orig = %orig;
         return LKTThemedUIImage(name, t, orig);
     }
@@ -3573,7 +3620,10 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
     LKTStat(@"ui.imageNamedInBundleId:", t != nil);
     LKTNoteUIReq(@"bundleId", name, t != nil);
     if (t) {
-        if (gLightProcess) return LKTIsCoreGlyphsSymbolName(name) ? LKTMakeTemplateImage(t) : t;
+        if (gLightProcess) {
+            UIImage *orig = LKTAllowLightOrigLookup(t.size) ? %orig : nil;
+            return LKTFinishLight(name, t, orig);
+        }
         UIImage *orig = %orig;
         return LKTThemedUIImage(name, t, orig);
     }
@@ -3588,7 +3638,10 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
     LKTStat(@"ui._imageNamedWithTrait:", t != nil);
     LKTNoteUIReq(@"privateNamed", name, t != nil);
     if (t) {
-        if (gLightProcess) return LKTIsCoreGlyphsSymbolName(name) ? LKTMakeTemplateImage(t) : t;
+        if (gLightProcess) {
+            UIImage *orig = LKTAllowLightOrigLookup(t.size) ? %orig : nil;
+            return LKTFinishLight(name, t, orig);
+        }
         UIImage *orig = %orig;
         return LKTMakeTemplateImage(LKTThemedUIImage(name, t, orig));
     }
@@ -3602,7 +3655,10 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
     LKTStat(@"ui.systemImageNamed:", t != nil);
     LKTNoteUIReq(@"sym", name, t != nil);
     if (t) {
-        if (gLightProcess) return LKTMakeTemplateImage(t);
+        if (gLightProcess) {
+            UIImage *orig = LKTAllowLightOrigLookup(t.size) ? %orig : nil;
+            return LKTFinishLight(name, t, orig);
+        }
         UIImage *orig = %orig;
         return LKTMakeTemplateImage(LKTThemedUIImage(name, t, orig));
     }
@@ -3616,7 +3672,10 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
     LKTStat(@"ui.systemImageNamedCfg:", t != nil);
     LKTNoteUIReq(@"symCfg", name, t != nil);
     if (t) {
-        if (gLightProcess) return LKTMakeTemplateImage(t);
+        if (gLightProcess) {
+            UIImage *orig = LKTAllowLightOrigLookup(t.size) ? %orig : nil;
+            return LKTFinishLight(name, t, orig);
+        }
         UIImage *orig = %orig;
         return LKTMakeTemplateImage(LKTThemedUIImage(name, t, orig));
     }
@@ -3630,7 +3689,10 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
     LKTStat(@"ui.systemImageNamedTrait:", t != nil);
     LKTNoteUIReq(@"symTrait", name, t != nil);
     if (t) {
-        if (gLightProcess) return LKTMakeTemplateImage(t);
+        if (gLightProcess) {
+            UIImage *orig = LKTAllowLightOrigLookup(t.size) ? %orig : nil;
+            return LKTFinishLight(name, t, orig);
+        }
         UIImage *orig = %orig;
         return LKTMakeTemplateImage(LKTThemedUIImage(name, t, orig));
     }
@@ -3644,7 +3706,10 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
     LKTStat(@"ui.systemImageNamedVar:", t != nil);
     LKTNoteUIReq(@"symVar", name, t != nil);
     if (t) {
-        if (gLightProcess) return LKTMakeTemplateImage(t);
+        if (gLightProcess) {
+            UIImage *orig = LKTAllowLightOrigLookup(t.size) ? %orig : nil;
+            return LKTFinishLight(name, t, orig);
+        }
         UIImage *orig = %orig;
         return LKTMakeTemplateImage(LKTThemedUIImage(name, t, orig));
     }
@@ -3660,7 +3725,10 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
         LKTNoteUIPath(path, t != nil, @"file");
         if (t) {
             // v1.7.39：扩展进程直接返回主题图，不额外加载系统原图（大图会瞬间占几十 MB 触发 Jetsam）
-            if (gLightProcess) return LKTIsCoreGlyphsSymbolName(path.lastPathComponent) ? LKTMakeTemplateImage(t) : t;
+            if (gLightProcess) {
+                UIImage *orig = LKTAllowLightOrigLookup(t.size) ? %orig : nil;
+                return LKTFinishLight(path.lastPathComponent, t, orig);
+            }
             // v1.7.38：按系统原图大小缩放（电话/通话界面等直接读文件路径的 UI 素材之前没缩放，
             // 主题图自带的 point 尺寸偏小时显示就会比原界面小一圈）。
             UIImage *orig = %orig;
@@ -3678,7 +3746,10 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
         LKTNoteUIReq(@"atPath", path.lastPathComponent, t != nil);
         LKTNoteUIPath(path, t != nil, @"atPath");
         if (t) {
-            if (gLightProcess) return LKTIsCoreGlyphsSymbolName(path.lastPathComponent) ? LKTMakeTemplateImage(t) : t;
+            if (gLightProcess) {
+                UIImage *orig = LKTAllowLightOrigLookup(t.size) ? %orig : nil;
+                return LKTFinishLight(path.lastPathComponent, t, orig);
+            }
             UIImage *orig = %orig;
             return LKTThemedUIImage(path.lastPathComponent, t, orig);
         }
@@ -3824,7 +3895,10 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
     LKTStat(@"ui.assetManager:", t != nil);
     LKTNoteUIReq(@"asset", name.length ? name : @"(nil)", t != nil);
     if (t) {
-        if (gLightProcess) return LKTIsCoreGlyphsSymbolName(name) ? LKTMakeTemplateImage(t) : t;
+        if (gLightProcess) {
+            UIImage *orig = LKTAllowLightOrigLookup(t.size) ? %orig : nil;
+            return LKTFinishLight(name, t, orig);
+        }
         UIImage *orig = %orig;
         return LKTThemedUIImage(name, t, orig);
     }
@@ -3839,7 +3913,10 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
     LKTStat(@"ui.assetManagerCfg:", t != nil);
     LKTNoteUIReq(@"assetCfg", name, t != nil);
     if (t) {
-        if (gLightProcess) return LKTIsCoreGlyphsSymbolName(name) ? LKTMakeTemplateImage(t) : t;
+        if (gLightProcess) {
+            UIImage *orig = LKTAllowLightOrigLookup(t.size) ? %orig : nil;
+            return LKTFinishLight(name, t, orig);
+        }
         UIImage *orig = %orig;
         return LKTThemedUIImage(name, t, orig);
     }
@@ -3853,7 +3930,10 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
     LKTStat(@"ui.assetManagerSimple:", t != nil);
     LKTNoteUIReq(@"assetSimple", name, t != nil);
     if (t) {
-        if (gLightProcess) return LKTIsCoreGlyphsSymbolName(name) ? LKTMakeTemplateImage(t) : t;
+        if (gLightProcess) {
+            UIImage *orig = LKTAllowLightOrigLookup(t.size) ? %orig : nil;
+            return LKTFinishLight(name, t, orig);
+        }
         UIImage *orig = %orig;
         return LKTThemedUIImage(name, t, orig);
     }
@@ -4272,7 +4352,13 @@ static UIImage *LKTThemedActivityImage(id activity) {
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         UIImage *t = LKTImageNamed(@"UISwitchKnob");
         LKTStat(@"ui.switchKnob:", t != nil);
-        if (t) { if (gLightProcess) return t; UIImage *orig = %orig; return LKTTemplateAwareResult(t, orig); }
+        if (t) {
+            if (gLightProcess) {
+                UIImage *orig = LKTAllowLightOrigLookup(t.size) ? %orig : nil;
+                return LKTFinishLight(nil, t, orig);
+            }
+            UIImage *orig = %orig; return LKTTemplateAwareResult(t, orig);
+        }
     }
     return %orig;
 }
@@ -4284,7 +4370,13 @@ static UIImage *LKTThemedActivityImage(id activity) {
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         UIImage *t = LKTImageNamed(@"UISliderKnob");
         LKTStat(@"ui.sliderKnob:", t != nil);
-        if (t) { if (gLightProcess) return t; UIImage *orig = %orig; return LKTTemplateAwareResult(t, orig); }
+        if (t) {
+            if (gLightProcess) {
+                UIImage *orig = LKTAllowLightOrigLookup(t.size) ? %orig : nil;
+                return LKTFinishLight(nil, t, orig);
+            }
+            UIImage *orig = %orig; return LKTTemplateAwareResult(t, orig);
+        }
     }
     return %orig;
 }
@@ -4299,7 +4391,13 @@ static UIImage *LKTThemedActivityImage(id activity) {
         UIImage *t = LKTThemedAppIconForIdentifier(bundleIdentifier);
         LKTStat(@"ui.activityAppIcon:", t != nil);
         if (t) {
-            if (gLightProcess) return t;
+            if (gLightProcess) {
+                UIImage *orig = LKTAllowLightOrigLookup(t.size) ? %orig : nil;
+                if (orig && orig.size.width > 0 && orig.size.height > 0 &&
+                    (fabs(t.size.width - orig.size.width) > 0.5 || fabs(t.size.height - orig.size.height) > 0.5))
+                    return LKTScaleToFitSize(t, orig.size);
+                return t;
+            }
             UIImage *orig = %orig;
             if (orig && orig.size.width > 0 && orig.size.height > 0 &&
                 (fabs(t.size.width - orig.size.width) > 0.5 || fabs(t.size.height - orig.size.height) > 0.5))
@@ -4315,7 +4413,13 @@ static UIImage *LKTThemedActivityImage(id activity) {
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         UIImage *t = LKTThemedActivityImage(self);
         LKTStat(@"ui.activityIcon:", t != nil);
-        if (t) { if (gLightProcess) return t; UIImage *orig = %orig; return LKTTemplateAwareResult(t, orig); }
+        if (t) {
+            if (gLightProcess) {
+                UIImage *orig = LKTAllowLightOrigLookup(t.size) ? %orig : nil;
+                return LKTFinishLight(nil, t, orig);
+            }
+            UIImage *orig = %orig; return LKTTemplateAwareResult(t, orig);
+        }
     }
     return %orig;
 }
@@ -4325,7 +4429,13 @@ static UIImage *LKTThemedActivityImage(id activity) {
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         UIImage *t = LKTThemedActivityImage(self);
         LKTStat(@"ui.activitySettingsIcon:", t != nil);
-        if (t) { if (gLightProcess) return t; UIImage *orig = %orig; return LKTTemplateAwareResult(t, orig); }
+        if (t) {
+            if (gLightProcess) {
+                UIImage *orig = LKTAllowLightOrigLookup(t.size) ? %orig : nil;
+                return LKTFinishLight(nil, t, orig);
+            }
+            UIImage *orig = %orig; return LKTTemplateAwareResult(t, orig);
+        }
     }
     return %orig;
 }
@@ -4397,7 +4507,13 @@ static UIImage *LKTThemedActivityImage(id activity) {
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         UIImage *t = LKTThemedActivityImage(self);
         LKTStat(@"ui.shareActivityIcon:", t != nil);
-        if (t) { if (gLightProcess) return t; UIImage *orig = %orig; return LKTTemplateAwareResult(t, orig); }
+        if (t) {
+            if (gLightProcess) {
+                UIImage *orig = LKTAllowLightOrigLookup(t.size) ? %orig : nil;
+                return LKTFinishLight(nil, t, orig);
+            }
+            UIImage *orig = %orig; return LKTTemplateAwareResult(t, orig);
+        }
     }
     return %orig;
 }
@@ -4407,7 +4523,13 @@ static UIImage *LKTThemedActivityImage(id activity) {
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         UIImage *t = LKTThemedActivityImage(self);
         LKTStat(@"ui.shareActivitySettingsIcon:", t != nil);
-        if (t) { if (gLightProcess) return t; UIImage *orig = %orig; return LKTTemplateAwareResult(t, orig); }
+        if (t) {
+            if (gLightProcess) {
+                UIImage *orig = LKTAllowLightOrigLookup(t.size) ? %orig : nil;
+                return LKTFinishLight(nil, t, orig);
+            }
+            UIImage *orig = %orig; return LKTTemplateAwareResult(t, orig);
+        }
     }
     return %orig;
 }
@@ -4427,7 +4549,13 @@ static UIImage *LKTThemedActivityImage(id activity) {
         UIImage *t = LKTThemedAppIconForIdentifier(bid);
         LKTStat(@"ui.proxyAppIcon:", t != nil);
         if (t) {
-            if (gLightProcess) return t;
+            if (gLightProcess) {
+                UIImage *orig = LKTAllowLightOrigLookup(t.size) ? %orig : nil;
+                if (orig && orig.size.width > 0 && orig.size.height > 0 &&
+                    (fabs(t.size.width - orig.size.width) > 0.5 || fabs(t.size.height - orig.size.height) > 0.5))
+                    return LKTScaleToFitSize(t, orig.size);
+                return t;
+            }
             UIImage *orig = %orig;
             if (orig && orig.size.width > 0 && orig.size.height > 0 &&
                 (fabs(t.size.width - orig.size.width) > 0.5 || fabs(t.size.height - orig.size.height) > 0.5))
