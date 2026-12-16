@@ -37,7 +37,7 @@ extern char **environ;
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.63"
+#define LKT_VERSION           "1.7.64"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -2472,6 +2472,34 @@ static UIImage *LKTThemedSymbolImage(NSString *name, UIImage *themed, UIImage *o
 // 于是画出来只有 17x20，看起来比参考插件小。这里给主题结果打上「原始 SF Symbol」标记，
 // 并在 UIImage -imageByApplyingSymbolConfiguration: 被调用时，按系统符号配置后的尺寸等比缩放
 // 主题位图，从而与参考插件显示大小一致。仅对 InCallService 进程启用，避免影响键盘工具栏等。
+// v1.7.64：UIKit 只有在 image.isSymbolImage 为真时才会把 preferredSymbolConfiguration
+// 应用到图片上；我们的主题位图不是符号，所以 imageByApplyingSymbolConfiguration: 根本不会被调用
+// （1.7.63 的 symApply 日志因此为空）。改成在 UIImageView/UIButton 设置图片与 symbol 配置时主动
+// 按原始 SF Symbol 配置后的尺寸缩放主题位图。
+static UIImage *LKTScaledForSymbolConfig(UIImage *img, id cfg) {
+    if (!img || !cfg) return img;
+    UIImage *origSym = objc_getAssociatedObject(img, &kLKTSymOrigKey);
+    if (!origSym) return img;
+    UIImage *out = img;
+    @try {
+        UIImage *cfgSym = [origSym imageByApplyingSymbolConfiguration:cfg];
+        if (cfgSym && [cfgSym isKindOfClass:[UIImage class]]) {
+            CGSize target = cfgSym.size;
+            NSString *nm = objc_getAssociatedObject(img, &kLKTSymNameKey);
+            if (target.width > 1.0 && target.height > 1.0 &&
+                (fabs(img.size.width - target.width) > 0.5 || fabs(img.size.height - target.height) > 0.5)) {
+                UIImage *scaled = LKTScaleToFitSize(img, target);
+                if (scaled && scaled != img) {
+                    UIImage *retag = LKTTagSymbolResult(scaled, origSym, nm);
+                    out = retag ?: scaled;
+                }
+            }
+            LKTLogCallIconSizes(@"cfgApply", nm ?: @"(nil)", img.size, target, out.size);
+        }
+    } @catch (NSException *e) { (void)e; }
+    return out;
+}
+
 // v1.7.51：扩展进程（light process）专用收尾：只在主题图比系统原图大时缩回原图尺寸（小图标），
 // 保持原有内存保护；符号仍强制模板渲染。
 static BOOL LKTAllowLightOrigLookup(CGSize sz) {
@@ -3644,6 +3672,58 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
 %end
 
 // ================= 图标：UIKit 图片层（SnowBoard Snowboard.dylib 同款） =================
+%hook UIImageView
+// v1.7.64：图片视图设置图片或 symbol 配置时，把打了符号标记的主题位图缩放到配置后的尺寸。
+- (void)setImage:(UIImage *)image {
+    if (!tLKTInHook && image && objc_getAssociatedObject(image, &kLKTSymOrigKey)) {
+        LKTReentryGuard _lktGuard;
+        LKTNoProbeGuard _lktNoProbe;
+        @try {
+            id cfg = self.preferredSymbolConfiguration;
+            if (cfg) image = LKTScaledForSymbolConfig(image, cfg);
+        } @catch (NSException *e) { (void)e; }
+        %orig(image);
+        return;
+    }
+    %orig;
+}
+- (void)setPreferredSymbolConfiguration:(id)configuration {
+    %orig;
+    if (!tLKTInHook) {
+        @try {
+            UIImage *img = self.image;
+            if (img && configuration && objc_getAssociatedObject(img, &kLKTSymOrigKey)) {
+                LKTReentryGuard _lktGuard;
+                LKTNoProbeGuard _lktNoProbe;
+                UIImage *sc = LKTScaledForSymbolConfig(img, configuration);
+                // 当前持有重入保护（tLKTInHook=YES），嵌套调用 setImage: 会直接走原始实现
+                if (sc && sc != img) [self setImage:sc];
+            }
+        } @catch (NSException *e) { (void)e; }
+    }
+}
+%end
+
+%hook UIButton
+- (void)setImage:(UIImage *)image forState:(unsigned long long)state {
+    if (!tLKTInHook && image && objc_getAssociatedObject(image, &kLKTSymOrigKey)) {
+        LKTReentryGuard _lktGuard;
+        LKTNoProbeGuard _lktNoProbe;
+        @try {
+            id cfg = nil;
+            SEL sel = NSSelectorFromString(@"preferredSymbolConfigurationForState:");
+            if ([self respondsToSelector:sel]) {
+                cfg = ((id (*)(id, SEL, unsigned long long))[self methodForSelector:sel])(self, sel, state);
+            }
+            if (cfg) image = LKTScaledForSymbolConfig(image, cfg);
+        } @catch (NSException *e) { (void)e; }
+        %orig(image, state);
+        return;
+    }
+    %orig;
+}
+%end
+
 %hook UIImage
 // v1.7.63：主题位图响应 SF Symbol configuration（仅 InCallService 内打了标记的图）。
 - (UIImage *)imageByApplyingSymbolConfiguration:(id)configuration {
