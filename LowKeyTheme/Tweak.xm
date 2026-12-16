@@ -37,7 +37,7 @@ extern char **environ;
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.66"
+#define LKT_VERSION           "1.7.67"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -2397,6 +2397,7 @@ static BOOL LKTIsPureInCallProcess(void) {
     if ([gMainBid rangeOfString:@"InCall"].location != NSNotFound) return YES;
     return NO;
 }
+static NSMutableDictionary<NSNumber *, NSDictionary *> *gSymById = nil;
 static UIImage *LKTTagSymbolResult(UIImage *img, UIImage *origSym, NSString *name) {
     if (!img || !origSym) return img;
     if (!LKTIsPureInCallProcess()) return img;
@@ -2415,11 +2416,55 @@ static UIImage *LKTTagSymbolResult(UIImage *img, UIImage *origSym, NSString *nam
                 uniq = copy;
             }
         }
+        // v1.7.67：拍照时主题素材与系统原图几乎同尺寸（mic 17x20、plus 18x16 等）时，
+        // 参考插件会按系统符号配置把图标放大绘制（约 1.4 倍）。这里直接在创建时放大，
+        // 不依赖视图层 hook 是否命中（1.7.66 日志显示 UIImageView 收到的是系统重新包装的副本）。
+        @try {
+            CGSize ts = uniq.size, os = origSym.size;
+            if (ts.width > 1.0 && ts.height > 1.0 && os.width > 1.0 && os.height > 1.0 &&
+                fabs(ts.width / os.width - 1.0) <= 0.10 && fabs(ts.height / os.height - 1.0) <= 0.10) {
+                CGSize big = CGSizeMake(ts.width * 1.4, ts.height * 1.4);
+                UIImage *scaled = LKTScaleToFitSize(uniq, big);
+                if (scaled && scaled != uniq) uniq = scaled;
+            }
+        } @catch (NSException *e) { (void)e; }
         objc_setAssociatedObject(uniq, &kLKTSymOrigKey, origSym, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if (name.length > 0) objc_setAssociatedObject(uniq, &kLKTSymNameKey, name, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        // v1.7.67：1.7.66 日志里 UIImageView 收到的仍是 tag=0，说明系统把主题图重新包装成了新 UIImage
+        // （关联对象丢失但 CGImage 仍是同一块）。这里按 CGImage 指针登记，视图 hook 时用它找回原符号。
+        if (uniq.CGImage) {
+            @synchronized([NSNumber class]) {
+                if (!gSymById) gSymById = [NSMutableDictionary dictionary];
+                if (gSymById.count > 400) [gSymById removeAllObjects];
+                NSMutableDictionary *d = [NSMutableDictionary dictionary];
+                d[@"orig"] = origSym;
+                if (name.length > 0) d[@"name"] = name;
+                gSymById[@((uintptr_t)uniq.CGImage)] = d;
+            }
+        }
         return uniq;
     } @catch (NSException *e) { (void)e; }
     return img;
+}
+
+static UIImage *LKTOrigSymbolOfImage(UIImage *img) {
+    if (!img) return nil;
+    UIImage *o = objc_getAssociatedObject(img, &kLKTSymOrigKey);
+    if (o) return o;
+    if (!img.CGImage) return nil;
+    NSDictionary *d = nil;
+    @synchronized([NSNumber class]) { d = gSymById[@((uintptr_t)img.CGImage)]; }
+    return d ? d[@"orig"] : nil;
+}
+
+static NSString *LKTOrigSymbolNameOfImage(UIImage *img) {
+    if (!img) return nil;
+    NSString *n = objc_getAssociatedObject(img, &kLKTSymNameKey);
+    if (n) return n;
+    if (!img.CGImage) return nil;
+    NSDictionary *d = nil;
+    @synchronized([NSNumber class]) { d = gSymById[@((uintptr_t)img.CGImage)]; }
+    return d ? d[@"name"] : nil;
 }
 
 static UIImage *LKTThemedUIImage(NSString *name, UIImage *themed, UIImage *orig) {
@@ -2480,11 +2525,11 @@ static UIImage *LKTThemedSymbolImage(NSString *name, UIImage *themed, UIImage *o
 // 按原始 SF Symbol 配置后的尺寸缩放主题位图。
 static UIImage *LKTScaledForSymbolConfig(UIImage *img, id cfg) {
     if (!img || !cfg) return img;
-    UIImage *origSym = objc_getAssociatedObject(img, &kLKTSymOrigKey);
+    UIImage *origSym = LKTOrigSymbolOfImage(img);
     if (!origSym) return img;
     UIImage *out = img;
     @try {
-        NSString *nm = objc_getAssociatedObject(img, &kLKTSymNameKey);
+        NSString *nm = LKTOrigSymbolNameOfImage(img);
         CGSize target = CGSizeZero;
         UIImage *cfgSym = [origSym imageByApplyingSymbolConfiguration:cfg];
         if (cfgSym && [cfgSym isKindOfClass:[UIImage class]]) target = cfgSym.size;
@@ -2503,6 +2548,11 @@ static UIImage *LKTScaledForSymbolConfig(UIImage *img, id cfg) {
                 if (k > 2.2) k = 2.2;
                 CGSize t2 = CGSizeMake(img.size.width * k, img.size.height * k);
                 if (t2.width > 1.0 && t2.height > 1.0) target = t2;
+            } else {
+                // v1.7.67：拿不到 pointSize（例如配置类不是标准 UIImageSymbolConfiguration）时，
+                // 通话按钮图标统一按 1.45 倍放大，保证与参考插件观感一致。
+                CGSize t3 = CGSizeMake(img.size.width * 1.45, img.size.height * 1.45);
+                if (t3.width > 1.0 && t3.height > 1.0) target = t3;
             }
         }
         if (target.width > 1.0 && target.height > 1.0 &&
@@ -3698,9 +3748,9 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
         LKTReentryGuard _lktGuard;
         LKTNoProbeGuard _lktNoProbe;
         @try {
-            BOOL tagged = objc_getAssociatedObject(image, &kLKTSymOrigKey) != nil;
+            BOOL tagged = LKTOrigSymbolOfImage(image) != nil;
             id cfg = self.preferredSymbolConfiguration;
-            NSString *nm = objc_getAssociatedObject(image, &kLKTSymNameKey) ?: @"?";
+            NSString *nm = LKTOrigSymbolNameOfImage(image) ?: @"?";
             LKTLogCallIconSizes(@"imgViewSet", [NSString stringWithFormat:@"%@|tag=%d|cfg=%d|%@", NSStringFromClass([self class]), tagged ? 1 : 0, cfg ? 1 : 0, nm],
                 image.size, CGSizeZero, CGSizeZero);
             if (tagged && cfg) image = LKTScaledForSymbolConfig(image, cfg);
@@ -3736,13 +3786,13 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
         LKTReentryGuard _lktGuard;
         LKTNoProbeGuard _lktNoProbe;
         @try {
-            BOOL tagged = objc_getAssociatedObject(image, &kLKTSymOrigKey) != nil;
+            BOOL tagged = LKTOrigSymbolOfImage(image) != nil;
             id cfg = nil;
             SEL sel = NSSelectorFromString(@"preferredSymbolConfigurationForState:");
             if ([self respondsToSelector:sel]) {
                 cfg = ((id (*)(id, SEL, unsigned long long))[self methodForSelector:sel])(self, sel, state);
             }
-            NSString *nm = objc_getAssociatedObject(image, &kLKTSymNameKey) ?: @"?";
+            NSString *nm = LKTOrigSymbolNameOfImage(image) ?: @"?";
             LKTLogCallIconSizes(@"btnSetImg", [NSString stringWithFormat:@"%@|tag=%d|stateCfg=%d|%@", NSStringFromClass([self class]), tagged ? 1 : 0, cfg ? 1 : 0, nm],
                 image.size, CGSizeZero, CGSizeZero);
             if (tagged && cfg) image = LKTScaledForSymbolConfig(image, cfg);
@@ -3764,8 +3814,8 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
             if ([configuration respondsToSelector:@selector(preferredSymbolConfigurationForImage)]) {
                 cfg = ((id (*)(id, SEL))[configuration methodForSelector:@selector(preferredSymbolConfigurationForImage)])(configuration, @selector(preferredSymbolConfigurationForImage));
             }
-            BOOL tagged = img && objc_getAssociatedObject(img, &kLKTSymOrigKey) != nil;
-            NSString *nm = img ? (objc_getAssociatedObject(img, &kLKTSymNameKey) ?: @"?") : @"(noimg)";
+            BOOL tagged = img && LKTOrigSymbolOfImage(img) != nil;
+            NSString *nm = img ? (LKTOrigSymbolNameOfImage(img) ?: @"?") : @"(noimg)";
             LKTLogCallIconSizes(@"btn_SetCfg", [NSString stringWithFormat:@"%@|tag=%d|cfg=%d|%@", NSStringFromClass([self class]), tagged ? 1 : 0, cfg ? 1 : 0, nm],
                 img ? img.size : CGSizeZero, CGSizeZero, CGSizeZero);
             if (tagged && cfg) {
