@@ -73,7 +73,7 @@
     UILabel     *_titleLabel;
     UILabel     *_subtitleLabel;
     UIImageView *_previewView;
-    UIButton    *_startButton;
+    UILabel     *_statusLabel;
 }
 
 - (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)reuseIdentifier {
@@ -100,20 +100,18 @@
     _subtitleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
     [self.contentView addSubview:_subtitleLabel];
 
-    _startButton = [UIButton buttonWithType:UIButtonTypeCustom];
-    _startButton.titleLabel.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightMedium];
-    [_startButton setTitle:@"启动主题" forState:UIControlStateNormal];
-    [_startButton setTitleColor:[UIColor systemBlueColor] forState:UIControlStateNormal];
-    _startButton.backgroundColor = [[UIColor systemBlueColor] colorWithAlphaComponent:0.12];
-    _startButton.layer.cornerRadius = 16.0;
-    _startButton.clipsToBounds = YES;
-    [_startButton addTarget:self action:@selector(handleStart) forControlEvents:UIControlEventTouchUpInside];
-    [self.contentView addSubview:_startButton];
+    // v1.7.108：右侧「启动/停用」按钮改为只显示状态标签，启用/禁用改由左滑操作完成
+    _statusLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    _statusLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightMedium];
+    _statusLabel.textAlignment = NSTextAlignmentCenter;
+    _statusLabel.layer.cornerRadius = 14.0;
+    _statusLabel.clipsToBounds = YES;
+    _statusLabel.backgroundColor = [[UIColor systemBlueColor] colorWithAlphaComponent:0.12];
+    _statusLabel.textColor = [UIColor systemBlueColor];
+    _statusLabel.text = @"使用中";
+    _statusLabel.hidden = YES;
+    [self.contentView addSubview:_statusLabel];
     return self;
-}
-
-- (void)handleStart {
-    if (self.onStart) self.onStart();
 }
 
 - (void)configureTitle:(NSString *)title
@@ -124,15 +122,9 @@
     _subtitleLabel.text = subtitle;
     _previewView.image = preview;
     _previewView.hidden = (preview == nil);
-    // 不打勾；已启动的资源包通过“停用”按钮和字重区分。
     _titleLabel.font = selected ? [UIFont systemFontOfSize:17.0 weight:UIFontWeightSemibold]
                                 : [UIFont systemFontOfSize:17.0];
-    [_startButton setTitle:selected ? @"停用" : @"启动主题" forState:UIControlStateNormal];
-    [_startButton setTitleColor:selected ? [UIColor systemRedColor] : [UIColor systemBlueColor]
-                     forState:UIControlStateNormal];
-    _startButton.backgroundColor = selected
-        ? [[UIColor systemRedColor] colorWithAlphaComponent:0.12]
-        : [[UIColor systemBlueColor] colorWithAlphaComponent:0.12];
+    _statusLabel.hidden = !selected;
     [self setNeedsLayout];
 }
 
@@ -146,11 +138,11 @@
     CGFloat previewW = 64.0, previewH = 64.0;
     _previewView.frame = CGRectMake(pad, (h - previewH) / 2.0, previewW, previewH);
 
-    CGFloat btnW = 86.0, btnH = 32.0;
-    _startButton.frame = CGRectMake(right - btnW, (h - btnH) / 2.0, btnW, btnH);
+    CGFloat statusW = 66.0, statusH = 28.0;
+    _statusLabel.frame = CGRectMake(right - statusW, (h - statusH) / 2.0, statusW, statusH);
 
     CGFloat textX = _previewView.hidden ? pad : CGRectGetMaxX(_previewView.frame) + 12.0;
-    CGFloat textRight = CGRectGetMinX(_startButton.frame) - 8.0;
+    CGFloat textRight = _statusLabel.hidden ? right : (CGRectGetMinX(_statusLabel.frame) - 8.0);
     CGFloat textW = MAX(40.0, textRight - textX);
 
     CGFloat titleH = 21.0, subH = 15.0;
@@ -167,8 +159,73 @@
 
 - (void)prepareForReuse {
     [super prepareForReuse];
-    self.onStart = nil;
 }
+
+@end
+
+#pragma mark - 二级菜单（未启用主题）分组行
+
+@implementation LKTGroupCell {
+    UILabel     *_titleLabel;
+    UILabel     *_subtitleLabel;
+    UIImageView *_chevron;
+}
+
+- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)reuseIdentifier {
+    self = [super initWithStyle:style reuseIdentifier:reuseIdentifier];
+    if (!self) return nil;
+    self.selectionStyle = UITableViewCellSelectionStyleDefault;
+
+    _titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    _titleLabel.font = [UIFont systemFontOfSize:16.5 weight:UIFontWeightSemibold];
+    _titleLabel.textColor = [UIColor labelColor];
+    [self.contentView addSubview:_titleLabel];
+
+    _subtitleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    _subtitleLabel.font = [UIFont systemFontOfSize:12.5];
+    _subtitleLabel.textColor = [UIColor secondaryLabelColor];
+    _subtitleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    [self.contentView addSubview:_subtitleLabel];
+
+    _chevron = [[UIImageView alloc] initWithFrame:CGRectZero];
+    _chevron.contentMode = UIViewContentModeScaleAspectFit;
+    _chevron.tintColor = [UIColor secondaryLabelColor];
+    [self.contentView addSubview:_chevron];
+    return self;
+}
+
+- (void)configureTitle:(NSString *)title subtitle:(NSString *)subtitle expanded:(BOOL)expanded {
+    _titleLabel.text = title;
+    _subtitleLabel.text = subtitle;
+    UIImage *img = [UIImage systemImageNamed:(expanded ? @"chevron.down" : @"chevron.right")];
+    _chevron.image = img;
+    [self setNeedsLayout];
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGRect b = self.contentView.bounds;
+    CGFloat h = CGRectGetHeight(b);
+    CGFloat pad = 16.0;
+    CGFloat right = CGRectGetWidth(b) - pad;
+
+    CGFloat chevW = 18.0, chevH = 18.0;
+    _chevron.frame = CGRectMake(right - chevW, (h - chevH) / 2.0, chevW, chevH);
+
+    CGFloat textX = pad;
+    CGFloat textW = MAX(40.0, CGRectGetMinX(_chevron.frame) - 10.0 - textX);
+    CGFloat titleH = 21.0, subH = 15.0;
+    if (_subtitleLabel.text.length == 0) {
+        _titleLabel.frame = CGRectMake(textX, (h - titleH) / 2.0, textW, titleH);
+        _subtitleLabel.frame = CGRectZero;
+    } else {
+        CGFloat total = titleH + 2.0 + subH;
+        CGFloat y = (h - total) / 2.0;
+        _titleLabel.frame = CGRectMake(textX, y, textW, titleH);
+        _subtitleLabel.frame = CGRectMake(textX, y + titleH + 2.0, textW, subH);
+    }
+}
+
 @end
 
 #pragma mark - 操作按钮行
