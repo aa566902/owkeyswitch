@@ -644,6 +644,7 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
 
 @implementation LKTRootController {
     UITableView *_table;
+    UIView      *_bottomBar;
     BOOL         _enabled;
     BOOL         _diagnostics;
     NSString    *_themeName;
@@ -654,7 +655,11 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
 }
 
 - (void)loadView {
-    // v1.7.87：Plain 列表 + 全透明背景/无分隔线，彻底去掉圆角卡片与白色底，让主题壁纸透出来
+    // v1.7.93：容器 view +  tableView + 固定在屏幕底部的作者栏（不随列表滚动）
+    UIView *container = [[UIView alloc] initWithFrame:CGRectZero];
+    container.backgroundColor = [UIColor clearColor];
+
+    // Plain 列表 + 全透明背景/无分隔线，去掉圆角卡片与白色底，让主题壁纸透出来
     UITableView *table = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStylePlain];
     table.dataSource = self;
     table.delegate = self;
@@ -662,28 +667,15 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
     table.separatorStyle = UITableViewCellSeparatorStyleNone;
     table.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
     table.sectionHeaderTopPadding = 22.0;
-    self.view = table;
+    // 为底部固定栏留出空间，避免遮挡最后一行
+    table.contentInset = UIEdgeInsetsMake(0, 0, 68.0, 0);
+    table.scrollIndicatorInsets = table.contentInset;
+    [container addSubview:table];
     _table = table;
-}
 
-- (void)viewDidLoad {
-    [super viewDidLoad];
-    // v1.7.37：面板打开时立即同步一份 current.plist，保证升级后没改过设置
-    // 沙盒 App（微信/电话等）也能马上读到当前主题配置。
-    LKTWriteCurrentSummary();
-    LKTPanelBypass(YES);
-    self.title = @"低调系统主题";
-    self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
-    _previewCache = [NSMutableDictionary dictionary];
-    _pendingMeta = [NSMutableSet set];
-    [self loadState];
-    // v1.7.88：列表底部显示作者与副标题
-    _table.tableFooterView = [self buildFooterView];
-}
-
-- (UIView *)buildFooterView {
-    UIView *footer = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 320, 96)];
-    footer.backgroundColor = [UIColor clearColor];
+    // 作者信息固定栏：贴在容器底部，不随 tableView 滚动
+    UIView *bar = [[UIView alloc] initWithFrame:CGRectZero];
+    bar.backgroundColor = [UIColor clearColor];
 
     UILabel *author = [[UILabel alloc] initWithFrame:CGRectZero];
     author.text = @"作者：低调";
@@ -691,7 +683,7 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
     author.textColor = [UIColor secondaryLabelColor];
     author.textAlignment = NSTextAlignmentCenter;
     author.tag = 8801;
-    [footer addSubview:author];
+    [bar addSubview:author];
 
     UILabel *slogan = [[UILabel alloc] initWithFrame:CGRectZero];
     slogan.text = @"不要为了越狱放弃升级的快乐";
@@ -699,21 +691,23 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
     slogan.textColor = [UIColor tertiaryLabelColor];
     slogan.textAlignment = NSTextAlignmentCenter;
     slogan.tag = 8802;
-    [footer addSubview:slogan];
-    return footer;
+    [bar addSubview:slogan];
+
+    [container addSubview:bar];
+    _bottomBar = bar;
+
+    self.view = container;
 }
 
-// 让 footer 内两行文字跟随宽度布局
-- (void)layoutFooterViewIfNeeded {
-    UIView *footer = _table.tableFooterView;
-    if (!footer) return;
-    CGFloat w = CGRectGetWidth(_table.bounds);
-    if (w <= 0) w = 320.0;
-    footer.frame = CGRectMake(0, 0, w, 96.0);
-    UILabel *author = (UILabel *)[footer viewWithTag:8801];
-    UILabel *slogan = (UILabel *)[footer viewWithTag:8802];
-    author.frame = CGRectMake(16.0, 24.0, w - 32.0, 20.0);
-    slogan.frame = CGRectMake(16.0, 46.0, w - 32.0, 18.0);
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    LKTWriteCurrentSummary();
+    LKTPanelBypass(YES);
+    self.title = @"低调系统主题";
+    self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
+    _previewCache = [NSMutableDictionary dictionary];
+    _pendingMeta = [NSMutableSet set];
+    [self loadState];
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -721,12 +715,19 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
     LKTPanelBypass(YES);
     [self loadState];
     [_table reloadData];
-    [self layoutFooterViewIfNeeded];
 }
 
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
-    [self layoutFooterViewIfNeeded];
+    CGRect b = self.view.bounds;
+    CGFloat w = CGRectGetWidth(b);
+    CGFloat barH = 68.0;
+    _table.frame = b;
+    _bottomBar.frame = CGRectMake(0, CGRectGetHeight(b) - barH, w, barH);
+    UILabel *author = (UILabel *)[_bottomBar viewWithTag:8801];
+    UILabel *slogan = (UILabel *)[_bottomBar viewWithTag:8802];
+    author.frame = CGRectMake(16.0, 10.0, w - 32.0, 20.0);
+    slogan.frame = CGRectMake(16.0, 32.0, w - 32.0, 18.0);
 }
 
 - (void)viewWillDisappear:(BOOL)animated {
