@@ -551,7 +551,7 @@ static UIImage *LKTPreviewImageForTheme(NSString *name) {
     const size_t W = 128, H = 128;
     CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
     if (!cs) return nil;
-    CGContextRef ctx = CGBitmapContextCreate(NULL, W, H, 8, 0, cs, kCGImageAlphaPremultipliedLast);
+    CGContextRef ctx = CGBitmapContextCreate(NULL, W, H, 8, 0, cs, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
     CGColorSpaceRelease(cs);
     if (!ctx) return nil;
 
