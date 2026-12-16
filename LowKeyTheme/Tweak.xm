@@ -38,7 +38,7 @@ extern char **environ;
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.103"
+#define LKT_VERSION           "1.7.104"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -4044,10 +4044,68 @@ static UIImage *LKTMaskedIcon(UIImage *img, NSString *bid) {
     }
 }
 
+// v1.7.104：兼容 AppTools（com.flex2areo.apptools）自定义图标。
+// AppTools 的“更改图标”把 App 自定义图标保存在自身 PreferenceBundle 的 Editor/<bundleID>.png；
+// 主题图标在 SBHIconImageCache / LSApplicationProxy 出口无条件返回，会把它盖回主题图标，
+// 表现为 AppTools 改完图标不生效、又变回主题图。这里扫描 Editor 目录，凡 AppTools 已为其
+// 设置自定义图标的 App，主题图标一律让位（返回 nil），交给 AppTools/系统显示自定义图标。
+static NSSet<NSString *> *gAppToolsCustomBids = nil;
+static NSTimeInterval gAppToolsCustomBidStamp = 0;
+static int gAppToolsInstalledCheck = 0;
+static BOOL gAppToolsInstalled = NO;
+
+static BOOL LKTAppToolsIsInstalled(void) {
+    if (!gAppToolsInstalledCheck) {
+        gAppToolsInstalledCheck = 1;
+        NSFileManager *fm = [NSFileManager defaultManager];
+        gAppToolsInstalled = [fm fileExistsAtPath:@"/var/jb/Library/PreferenceBundles/AppTools.bundle"] ||
+                             [fm fileExistsAtPath:@"/var/jb/Library/PreferenceBundles/AppTools.bundle/Editor"] ||
+                             [fm fileExistsAtPath:@"/var/jb/Library/MobileSubstrate/DynamicLibraries/AppTool.dylib"];
+    }
+    return gAppToolsInstalled;
+}
+
+static void LKTRefreshAppToolsCustomIconSet(void) {
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (gAppToolsCustomBids && (now - gAppToolsCustomBidStamp) < 1.0) return;
+    NSMutableSet<NSString *> *set = [NSMutableSet set];
+    NSArray<NSString *> *dirs = @[
+        @"/var/jb/Library/PreferenceBundles/AppTools.bundle/Editor",
+        @"/Library/PreferenceBundles/AppTools.bundle/Editor",
+    ];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    for (NSString *dir in dirs) {
+        @try {
+            for (NSString *f in [fm contentsOfDirectoryAtPath:dir error:NULL]) {
+                NSString *n = f.lowercaseString;
+                if (![n hasSuffix:@".png"] && ![n hasSuffix:@".jpg"] && ![n hasSuffix:@".jpeg"]) continue;
+                NSString *base = [n stringByDeletingPathExtension];
+                while ([base hasSuffix:@"@3x"] || [base hasSuffix:@"@2x"] || [base hasSuffix:@"@1x"])
+                    base = [base stringByDeletingPathExtension];
+                if (base.length > 0) [set addObject:base];
+            }
+        } @catch (NSException *e) { (void)e; }
+    }
+    gAppToolsCustomBids = [set copy] ?: [NSSet set];
+    gAppToolsCustomBidStamp = now;
+}
+
+static BOOL LKTAppToolsHasCustomIconForBid(NSString *bid) {
+    if (![bid isKindOfClass:[NSString class]] || bid.length == 0) return NO;
+    if (!LKTAppToolsIsInstalled()) return NO;
+    LKTRefreshAppToolsCustomIconSet();
+    return [gAppToolsCustomBids containsObject:bid.lowercaseString];
+}
+
 // ---- 按 bundleID 取主题图标（带遮罩），未命中返回 nil ----
 static UIImage *LKTThemedIconForBid(NSString *bid) {
     if (gWeTypeExtProcess) return nil; // v1.7.101：微信输入法键盘扩展禁用
     if (gPanelBypass || !gEnabled) return nil;
+    // v1.7.104：AppTools 已给该 App 设置自定义图标时，主题让位，避免把自定义图标覆盖回主题图标
+    if (LKTAppToolsHasCustomIconForBid(bid)) {
+        LKTStat(@"icon.apptoolsCustomSkip:", YES);
+        return nil;
+    }
     UIImage *themed = LKTIconForBundle(bid);
     if (!themed) return nil;
     LKTStat(@"icon.themed", YES);
