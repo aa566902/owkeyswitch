@@ -33,7 +33,7 @@
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.54"
+#define LKT_VERSION           "1.7.55"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -139,6 +139,9 @@ static char gCrashExcPath[512] = "/var/jb/Library/LowKeyTheme/diag/crash_excepti
 // 大量图片加载+缩放+永久缓存会迅速触发 Jetsam 被系统杀掉（表现为点键盘功能后注销）。
 // 轻量进程里不再缩放/额外加载原图，并限制所有图片强引用缓存上限。
 static BOOL gLightProcess = NO;
+// v1.7.55：通话界面（InCallService 进程）参考插件按主题素材自然尺寸显示，
+// 主题图比系统原图大时不再缩小，避免通话按钮图标明显偏小。
+static BOOL gCallProcess = NO;
 static NSMutableArray<NSString *> *gKeepOrder = nil;
 
 // 设置面板进入/离开时调用：暂停/恢复主题 hook 替换（由 LKTRootController 通过 dlsym 调用）
@@ -2201,7 +2204,8 @@ static UIImage *LKTTemplateAwareResult(UIImage *themed, UIImage *orig) {
             // → 缩回系统尺寸，避免图标被画得巨大；只略大一点（≤1.6 倍）的保持主题自然尺寸，
             // 兼容参考插件里通话界面图标偏大的观感。
             BOOL tooSmall = (tw < ow - 0.5 && th < oh - 0.5);
-            BOOL tooBig = (rmax > 1.6 && rmin > 1.3);
+            // v1.7.55：通话界面保持主题素材自然尺寸（参考插件同款），不因比系统原图大而缩小
+            BOOL tooBig = (!gCallProcess && rmax > 1.6 && rmin > 1.3);
             if (tooSmall || tooBig) out = LKTScaleToFitSize(themed, orig.size);
         }
     }
@@ -2300,6 +2304,11 @@ static UIImage *LKTThemedUIImage(NSString *name, UIImage *themed, UIImage *orig)
 static UIImage *LKTThemedSymbolImage(NSString *name, UIImage *themed, UIImage *orig) {
     if (!themed) return nil;
     if (orig && ![orig isKindOfClass:[UIImage class]]) orig = nil;
+    if (gCallProcess) {
+        // v1.7.55：通话界面按主题素材自然尺寸显示（比系统原图小才放大，偏大保持原样）
+        UIImage *fit = LKTTemplateAwareResult(themed, orig);
+        return LKTMakeTemplateImage(fit);
+    }
     UIImage *out = themed;
     if (orig) {
         CGSize os = orig.size;
@@ -4812,6 +4821,11 @@ static void LKTScheduleIconEditHookRetry(int tries) {
         } @catch (NSException *e) { (void)e; }
         gLightProcess = (isExt && !isCore);
         gMainBid = [mainBid copy] ?: @"";
+        @try {
+            gCallProcess = ([gProcName rangeOfString:@"InCall"].location != NSNotFound ||
+                            [gProcName isEqualToString:@"MobilePhone"] ||
+                            [mainBid rangeOfString:@"InCall"].location != NSNotFound);
+        } @catch (NSException *e) { (void)e; }
         if (!isCore) LKTAllowSandboxPaths();
         @try {
             NSBundle *mb = [NSBundle mainBundle];
