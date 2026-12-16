@@ -33,7 +33,7 @@
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.42"
+#define LKT_VERSION           "1.7.43"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -2116,15 +2116,27 @@ static UIImage *LKTScaleToFitSize(UIImage *img, CGSize size) {
 // 系统按 tintColor（深色模式为白色）给它们着色。主题素材是带 alpha 的深色/白色字形 PNG，
 // 之前直接返回原图（renderingMode=Automatic/Original）导致系统不再着色，图标被按素材像素画成黑色
 // （参考插件/SnowBoard 显示为白色）。这里在缩放后继承系统原图的 renderingMode=AlwaysTemplate。
+static UIImage *LKTMakeTemplateImage(UIImage *img) {
+    if (!img) return nil;
+    @try {
+        UIImage *tpl = [img imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+        if (tpl) return tpl;
+    } @catch (NSException *e) { (void)e; }
+    return img;
+}
+
 static UIImage *LKTTemplateAwareResult(UIImage *themed, UIImage *orig) {
     if (!themed) return nil;
-    UIImage *out = orig ? LKTScaleToFitSize(themed, orig.size) : themed;
-    if (!out) return nil;
+    // v1.7.43：只在「主题素材比系统原图小」时放大到系统尺寸（修复电话/通话界面素材偏小）；
+    // 主题素材本身比系统原图大时保持主题自然尺寸，绝不再被系统原图尺寸反向缩小
+    // （参考插件/SnowBoard 直接按主题素材尺寸显示，所以通话界面按钮图标更大更清晰）。
+    UIImage *out = themed;
+    if (orig && themed.size.width < orig.size.width - 0.5 && themed.size.height < orig.size.height - 0.5) {
+        out = LKTScaleToFitSize(themed, orig.size);
+    }
+    if (!out) out = themed;
     if (orig && orig.renderingMode == UIImageRenderingModeAlwaysTemplate) {
-        @try {
-            UIImage *tpl = [out imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
-            if (tpl) out = tpl;
-        } @catch (NSException *e) { (void)e; }
+        out = LKTMakeTemplateImage(out);
     }
     return out;
 }
@@ -3336,7 +3348,7 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
     if (t) {
         if (gLightProcess) return t;
         UIImage *orig = %orig;
-        return LKTTemplateAwareResult(t, orig);
+        return LKTMakeTemplateImage(LKTTemplateAwareResult(t, orig));
     }
     return %orig;
 }
@@ -3347,9 +3359,9 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
     LKTStat(@"ui.systemImageNamed:", t != nil);
     LKTNoteUIReq(@"sym", name, t != nil);
     if (t) {
-        if (gLightProcess) return [t imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+        if (gLightProcess) return LKTMakeTemplateImage(t);
         UIImage *orig = %orig;
-        return LKTTemplateAwareResult(t, orig);
+        return LKTMakeTemplateImage(LKTTemplateAwareResult(t, orig));
     }
     return %orig;
 }
@@ -3360,9 +3372,9 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
     LKTStat(@"ui.systemImageNamedCfg:", t != nil);
     LKTNoteUIReq(@"symCfg", name, t != nil);
     if (t) {
-        if (gLightProcess) return [t imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+        if (gLightProcess) return LKTMakeTemplateImage(t);
         UIImage *orig = %orig;
-        return LKTTemplateAwareResult(t, orig);
+        return LKTMakeTemplateImage(LKTTemplateAwareResult(t, orig));
     }
     return %orig;
 }
@@ -3373,9 +3385,9 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
     LKTStat(@"ui.systemImageNamedTrait:", t != nil);
     LKTNoteUIReq(@"symTrait", name, t != nil);
     if (t) {
-        if (gLightProcess) return [t imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+        if (gLightProcess) return LKTMakeTemplateImage(t);
         UIImage *orig = %orig;
-        return LKTTemplateAwareResult(t, orig);
+        return LKTMakeTemplateImage(LKTTemplateAwareResult(t, orig));
     }
     return %orig;
 }
@@ -3386,9 +3398,9 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
     LKTStat(@"ui.systemImageNamedVar:", t != nil);
     LKTNoteUIReq(@"symVar", name, t != nil);
     if (t) {
-        if (gLightProcess) return [t imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+        if (gLightProcess) return LKTMakeTemplateImage(t);
         UIImage *orig = %orig;
-        return LKTTemplateAwareResult(t, orig);
+        return LKTMakeTemplateImage(LKTTemplateAwareResult(t, orig));
     }
     return %orig;
 }
