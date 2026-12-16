@@ -38,7 +38,7 @@ extern char **environ;
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.104"
+#define LKT_VERSION           "1.7.105"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -4011,6 +4011,53 @@ static NSString *LKTBundleIDForIcon(id icon) {
 + (UIImage *)_applicationIconImageForBundleIdentifier:(NSString *)identifier format:(int)format;
 @end
 
+// v1.7.105：系统原生图标不是普通圆角矩形，而是连续曲率超椭圆（squircle）。
+// 主题没带遮罩时若用 UIBezierPath 的普通圆角，四角被多切掉一块，看起来比旁边带遮罩的图标
+// 小一圈/形状不一致。这里用超椭圆 |x/a|^5 + |y/b|^5 = 1 渲染标准 squircle 遮罩图（缓存复用），
+// 再走和主题遮罩相同的 DestinationIn 合成，让无遮罩主题图标和系统/带遮罩图标视觉大小一致。
+static UIImage *LKTContinuousIconMask(CGSize size, CGFloat scale) {
+    if (size.width <= 0.5 || size.height <= 0.5) return nil;
+    if (scale <= 0) scale = 1.0;
+    NSString *key = [NSString stringWithFormat:@"stdmask:%.2fx%.2f@%.2f", size.width, size.height, scale];
+    @synchronized(gImageCache ?: (id)[NSNull class]) {
+        id c = [gImageCache objectForKey:key];
+        if (c) return [c isKindOfClass:[UIImage class]] ? c : nil;
+    }
+    UIImage *out = nil;
+    @try {
+        UIGraphicsBeginImageContextWithOptions(size, NO, scale);
+        CGContextRef ctx = UIGraphicsGetCurrentContext();
+        if (ctx) {
+            CGFloat cx = size.width * 0.5, cy = size.height * 0.5;
+            CGFloat hw = cx, hh = cy;
+            const NSInteger N = 180;
+            CGMutablePathRef path = CGPathCreateMutable();
+            for (NSInteger i = 0; i <= N; i++) {
+                CGFloat t = (CGFloat)(2.0 * M_PI * (double)i / (double)N);
+                CGFloat cs = cos(t), sn = sin(t);
+                // 超椭圆 x = a*sign(cos)*|cos|^(2/n), y = b*sign(sin)*|sin|^(2/n)，n=5 贴近 iOS squircle
+                CGFloat x = cs < 0 ? -pow(-cs, 0.4) : pow(cs, 0.4);
+                CGFloat y = sn < 0 ? -pow(-sn, 0.4) : pow(sn, 0.4);
+                CGPoint p = CGPointMake(cx + hw * x, cy + hh * y);
+                if (i == 0) CGPathMoveToPoint(path, NULL, p.x, p.y);
+                else CGPathAddLineToPoint(path, NULL, p.x, p.y);
+            }
+            CGPathCloseSubpath(path);
+            CGContextAddPath(ctx, path);
+            CGContextSetRGBFillColor(ctx, 0.0, 0.0, 0.0, 1.0);
+            CGContextFillPath(ctx);
+            CGPathRelease(path);
+            out = UIGraphicsGetImageFromCurrentImageContext();
+        }
+        UIGraphicsEndImageContext();
+        if (out) LKTKeepImage(key, out);
+    } @catch (NSException *e) { out = nil; }
+    @synchronized(gImageCache ?: (id)[NSNull class]) {
+        if (gImageCache) [gImageCache setObject:(out ?: (id)[NSNull null]) forKey:key];
+    }
+    return out;
+}
+
 // ---- 遮罩合成：把主题遮罩应用到图标图，返回新图（纯图片处理，不碰视图/layer）----
 static UIImage *LKTMaskedIcon(UIImage *img, NSString *bid) {
     if (!img) return img;
@@ -4028,12 +4075,19 @@ static UIImage *LKTMaskedIcon(UIImage *img, NSString *bid) {
             [mask drawInRect:r blendMode:kCGBlendModeDestinationIn alpha:1.0];
         } else {
             // v1.7.103：主题没带遮罩时内置圆角裁切，避免主题图标直接显示成方块。
-            // iOS 桌面图标圆角半径约为边长的 22.37%，透明底 PNG 输出保持原图色彩。
-            CGFloat side = MIN(size.width, size.height);
-            CGFloat radius = side * 0.2237;
-            UIBezierPath *path = [UIBezierPath bezierPathWithRoundedRect:r cornerRadius:radius];
-            [path addClip];
-            [img drawInRect:r];
+            // v1.7.105：改用系统 continuous 曲率的标准 squircle 遮罩，避免普通圆角切角过多
+            // 导致无遮罩图标看起来比带遮罩图标小一圈。
+            UIImage *stdMask = LKTContinuousIconMask(size, scale);
+            if (stdMask) {
+                [img drawInRect:r];
+                [stdMask drawInRect:r blendMode:kCGBlendModeDestinationIn alpha:1.0];
+            } else {
+                CGFloat side = MIN(size.width, size.height);
+                CGFloat radius = side * 0.2237;
+                UIBezierPath *path = [UIBezierPath bezierPathWithRoundedRect:r cornerRadius:radius];
+                [path addClip];
+                [img drawInRect:r];
+            }
         }
         UIImage *out = UIGraphicsGetImageFromCurrentImageContext();
         UIGraphicsEndImageContext();
