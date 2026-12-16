@@ -8,6 +8,9 @@
 #import <objc/runtime.h>
 #include <stdlib.h>
 #include <dlfcn.h>
+#include <sys/sysctl.h>
+#include <sys/wait.h>
+#include <signal.h>
 
 #import "LKTPrefs.h"
 #import "LKTCells.h"
@@ -569,6 +572,58 @@ static UIImage *LKTPreviewImageForTheme(NSString *name) {
     }];
 }
 
+// v1.7.60：通话常驻进程 InCallService 不会随“重启桌面”重启，一直是旧版本插件。
+// 在点击“重启桌面”时（与杀 splashboardd 相同的 posix_spawn(killall) 途径）一并结束它，
+// 并记录 killall 的 waitpid 退出状态；再用 sysctl 枚举直接 kill 兜底。
+static void LKTKillInCallOnRespring(NSMutableString *log) {
+    const char *name = "InCallService";
+    NSString *killPath = @"/var/jb/usr/bin/killall";
+    if (![LKTFileManager() fileExistsAtPath:killPath]) killPath = @"/usr/bin/killall";
+    if ([LKTFileManager() fileExistsAtPath:killPath]) {
+        char *args[] = {(char *)"killall", (char *)"-9", (char *)name, NULL};
+        pid_t cpid = 0;
+        errno = 0;
+        int rc = posix_spawn(&cpid, killPath.fileSystemRepresentation, NULL, NULL, args, environ);
+        [log appendFormat:@"InCallService killall spawn=%d cpid=%d errno=%d", rc, (int)cpid, errno];
+        if (rc == 0) {
+            int st = 0;
+            errno = 0;
+            pid_t w = waitpid(cpid, &st, 0);
+            if (w == cpid) {
+                if (WIFEXITED(st)) [log appendFormat:@" exit=%d", WEXITSTATUS(st)];
+                else if (WIFSIGNALED(st)) [log appendFormat:@" sig=%d", WTERMSIG(st)];
+                else [log appendFormat:@" st=%d", st];
+            } else {
+                [log appendFormat:@" wait=%d werr=%d", (int)w, errno];
+            }
+        }
+        [log appendString:@"\n"];
+    }
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0};
+    size_t sz = 0;
+    if (sysctl(mib, 4, NULL, &sz, NULL, 0) == 0 && sz > 0) {
+        struct kinfo_proc *procs = (struct kinfo_proc *)malloc(sz);
+        if (procs) {
+            if (sysctl(mib, 4, procs, &sz, NULL, 0) == 0) {
+                int n = (int)(sz / sizeof(struct kinfo_proc));
+                int found = 0;
+                for (int i = 0; i < n; i++) {
+                    const char *pn = procs[i].kp_proc.p_comm;
+                    if (pn && strncasecmp(pn, name, 16) == 0) {
+                        pid_t pid = procs[i].kp_proc.p_pid;
+                        errno = 0;
+                        int kr = kill(pid, SIGKILL);
+                        [log appendFormat:@"sysctl kill(%d)=%d errno=%d; ", (int)pid, kr, errno];
+                        found++;
+                    }
+                }
+                [log appendFormat:@"InCallService found=%d total=%d\n", found, n];
+            }
+            free(procs);
+        }
+    }
+}
+
 #pragma mark - 控制器
 
 @interface LKTRootController : PSViewController <UITableViewDataSource, UITableViewDelegate, UIDocumentPickerDelegate>
@@ -1001,6 +1056,7 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
         int searchRc = posix_spawn(&searchPid, searchKill.fileSystemRepresentation, NULL, NULL, searchArgs, environ);
         [log appendFormat:@"重启 splashboardd : rc=%d\n", searchRc];
     }
+    LKTKillInCallOnRespring(log);
     NSArray<NSArray *> *attempts = @[
         @[@"/var/jb/usr/bin/sbreload", @[@"sbreload"]],
         @[@"/usr/bin/sbreload",        @[@"sbreload"]],

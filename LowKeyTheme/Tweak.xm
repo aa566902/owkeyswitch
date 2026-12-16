@@ -16,6 +16,7 @@
 #include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <spawn.h>
+#include <sys/wait.h>
 extern char **environ;
 
 #define LKT_PREFS_ID   CFSTR("com.yg.lowkeytheme")
@@ -36,7 +37,7 @@ extern char **environ;
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.59"
+#define LKT_VERSION           "1.7.60"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -4829,13 +4830,25 @@ static void LKTScheduleIconEditHookRetry(int tries) {
     });
 }
 
-// v1.7.58/1.7.59：InCallService（通话界面）是常驻进程，安装新版后“重启桌面”不会让它
+// v1.7.58/1.7.59/1.7.60：InCallService（通话界面）是常驻进程，安装新版后“重启桌面”不会让它
 // 重新加载插件，导致通话界面一直停留在旧版本（如 1.7.51）。
-// v1.7.59：sysctl 直接 kill 在 SpringBoard 沙盒内可能受限，改为优先用与“重启桌面”
-// 相同的 posix_spawn(killall -9) 方式，并保留 sysctl 直杀兜底与诊断日志。
+// v1.7.60：1.7.59 诊断显示 spawn(killall)=0 但进程仍在：posix_spawn 返回 0 只代表子进程已创建，
+// 真正执行结果只能看 waitpid 退出状态；sysctl 用 p_comm 匹配也 found=0。
+// 本次补上：waitpid 记录 killall 退出状态、libproc(proc_listallpids/proc_pidpath) 按路径枚举、
+// 对所有匹配进程统一 kill(SIGKILL)，并把含 call 的进程名写进日志便于定位。
+static BOOL LKTCaselessContains(const char *hay, const char *needle) {
+    if (!hay || !needle || !*needle) return NO;
+    size_t nl = strlen(needle);
+    for (const char *p = hay; *p; p++) {
+        if (strncasecmp(p, needle, nl) == 0) return YES;
+    }
+    return NO;
+}
+
 static NSString *LKTKillProcessNamed(const char *name) {
     NSMutableString *log = [NSMutableString string];
-    // 方式一：posix_spawn killall -9 <name>
+    if (!name) return log;
+    // 方式一：posix_spawn killall -9 并等待退出状态
     const char *paths[] = {"/var/jb/usr/bin/killall", "/usr/bin/killall", NULL};
     for (int i = 0; paths[i]; i++) {
         if (access(paths[i], X_OK) != 0) {
@@ -4844,11 +4857,27 @@ static NSString *LKTKillProcessNamed(const char *name) {
         }
         pid_t cpid = 0;
         char *argv[] = {(char *)"killall", (char *)"-9", (char *)name, NULL};
+        errno = 0;
         int rc = posix_spawn(&cpid, paths[i], NULL, NULL, argv, environ);
-        [log appendFormat:@"spawn(%s)=%d cpid=%d errno=%d; ", paths[i], rc, (int)cpid, errno];
-        if (rc == 0) break;
+        [log appendFormat:@"spawn(%s)=%d cpid=%d errno=%d", paths[i], rc, (int)cpid, errno];
+        if (rc == 0) {
+            int st = 0;
+            errno = 0;
+            pid_t w = waitpid(cpid, &st, 0);
+            if (w == cpid) {
+                if (WIFEXITED(st)) [log appendFormat:@" exit=%d", WEXITSTATUS(st)];
+                else if (WIFSIGNALED(st)) [log appendFormat:@" sig=%d", WTERMSIG(st)];
+                else [log appendFormat:@" st=%d", st];
+            } else {
+                [log appendFormat:@" wait=%d werr=%d", (int)w, errno];
+            }
+            [log appendString:@"; "];
+            break;
+        }
+        [log appendString:@"; "];
     }
-    // 方式二：sysctl 枚举后直接 kill
+    NSMutableSet *targets = [NSMutableSet set];
+    // 方式二：sysctl 枚举 + 记录含 call 的进程名 + p_comm 匹配
     int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0};
     size_t sz = 0;
     errno = 0;
@@ -4862,12 +4891,14 @@ static NSString *LKTKillProcessNamed(const char *name) {
                 int found = 0;
                 for (int i = 0; i < n; i++) {
                     const char *pn = procs[i].kp_proc.p_comm;
-                    if (pn && strncasecmp(pn, name, 16) == 0) {
-                        pid_t pid = procs[i].kp_proc.p_pid;
+                    pid_t pid = procs[i].kp_proc.p_pid;
+                    if (!pn || pid <= 0) continue;
+                    if (strncasecmp(pn, name, 16) == 0) {
                         found++;
-                        errno = 0;
-                        int kr = kill(pid, SIGKILL);
-                        [log appendFormat:@"pid=%d kill=%d errno=%d; ", (int)pid, kr, errno];
+                        [targets addObject:@(pid)];
+                    }
+                    if (LKTCaselessContains(pn, "call")) {
+                        [log appendFormat:@"callproc[%d]=%s; ", (int)pid, pn];
                     }
                 }
                 [log appendFormat:@"found=%d total=%d; ", found, n];
@@ -4877,6 +4908,45 @@ static NSString *LKTKillProcessNamed(const char *name) {
             free(procs);
         }
     }
+    // 方式三：libproc 按可执行文件路径/进程名枚举（不依赖 kinfo_proc 结构布局）
+    typedef int (*fn_listall)(void *, int);
+    typedef int (*fn_pidpath)(int, void *, uint32_t);
+    typedef int (*fn_pname)(int, void *, int);
+    void *lp = dlopen("/usr/lib/libproc.dylib", RTLD_LAZY);
+    if (!lp) lp = dlopen("/var/jb/usr/lib/libproc.dylib", RTLD_LAZY);
+    fn_listall pListAll = lp ? (fn_listall)dlsym(lp, "proc_listallpids") : NULL;
+    fn_pidpath pPidPath = lp ? (fn_pidpath)dlsym(lp, "proc_pidpath") : NULL;
+    fn_pname pProcName = lp ? (fn_pname)dlsym(lp, "proc_name") : NULL;
+    [log appendFormat:@"libproc=%d; ", lp ? 1 : 0];
+    if (pListAll) {
+        int cap = 4096;
+        pid_t *pids = (pid_t *)malloc(sizeof(pid_t) * cap);
+        int cnt = pids ? pListAll(pids, (int)(sizeof(pid_t) * cap)) : 0;
+        [log appendFormat:@"lpCount=%d; ", cnt];
+        for (int i = 0; pids && i < cnt; i++) {
+            pid_t pid = pids[i];
+            if (pid <= 0) continue;
+            char path[1024] = {0}, nm[64] = {0};
+            if (pPidPath) pPidPath(pid, path, (uint32_t)sizeof(path));
+            if (pProcName) pProcName(pid, nm, sizeof(nm));
+            if (LKTCaselessContains(path, name) || LKTCaselessContains(nm, name)) {
+                [targets addObject:@(pid)];
+                [log appendFormat:@"lpMatch[%d]=%s(%s); ", (int)pid, nm, path];
+            }
+        }
+        if (pids) free(pids);
+    }
+    // 统一对全部目标进程 direct kill(SIGKILL)
+    int killed = 0;
+    for (NSNumber *num in targets) {
+        pid_t pid = (pid_t)num.intValue;
+        errno = 0;
+        int kr = kill(pid, SIGKILL);
+        [log appendFormat:@"kill(%d)=%d errno=%d; ", (int)pid, kr, errno];
+        if (kr == 0) killed++;
+    }
+    [log appendFormat:@"killed=%d targets=%lu; ", killed, (unsigned long)targets.count];
+    if (lp) dlclose(lp);
     return log;
 }
 
