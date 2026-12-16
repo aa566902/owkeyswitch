@@ -650,7 +650,8 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
 }
 
 - (void)loadView {
-    UITableView *table = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStyleInsetGrouped];
+    // v1.7.86：改用 Plain 列表样式，去掉系统分组列表自带的圆角卡片背景
+    UITableView *table = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStylePlain];
     table.dataSource = self;
     table.delegate = self;
     table.backgroundColor = [UIColor systemGroupedBackgroundColor];
@@ -704,6 +705,12 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
     }
     _activeThemes = active;
     _themeName = active.firstObject;
+    // v1.7.86：已启动的主题统一排在上方（按启动优先级顺序），未启动的主题统一排在下方
+    NSMutableArray<NSString *> *ordered = [NSMutableArray arrayWithArray:active];
+    for (NSString *name in _themes) {
+        if (![ordered containsObject:name]) [ordered addObject:name];
+    }
+    _themes = ordered;
 }
 
 - (NSInteger)themeCount {
@@ -738,7 +745,7 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
             return @"支持同时启动多个主题/资源包：图标、UI、遮罩会合并生效；后启动的同名资源覆盖先启动的。关闭总开关恢复系统原生外观。“运行诊断报告”默认关闭，关闭时自动删除诊断数据。";
         case LKTSectionThemes:
             if (_themes.count == 0) return @"还没有导入主题。点下方“从 ZIP 导入主题”即可添加并立即启动。";
-            return @"点“启动主题”加入当前组合，再点“停用”移除。可分别启动图标主题、遮罩包、系统 UI 包，它们会同时生效；无需注销。";
+            return @"已启动的主题统一排在上方，未启动的排在下方。点“启动主题”加入当前组合，再点“停用”移除。可分别启动图标主题、遮罩包、系统 UI 包，它们会同时生效；无需注销。";
         case LKTSectionActions:
             return @"主题 ZIP 可包含 theme.plist、Icons/、IconBundles/、UI/、UIImages/、Bundles/、Mask/、Masks/ 和 preview.png；纯遮罩或纯 UI 包也可以导入。";
         default: return nil;
@@ -789,7 +796,6 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
                     [_pendingMeta addObject:root];
                     NSString *nm = name;
                     NSString *rt = root;
-                    NSIndexPath *ip = [indexPath copy];
                     __weak typeof(self) weakSelf = self;
                     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
                         @autoreleasepool {
@@ -809,9 +815,10 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
                                 if (!strongSelf) return;
                                 if (pv) strongSelf->_previewCache[nm] = pv;
                                 [strongSelf->_pendingMeta removeObject:rt];
-                                NSInteger rows = (NSInteger)strongSelf->_themes.count;
-                                if (ip.section == LKTSectionThemes && ip.row < rows) {
-                                    [strongSelf->_table reloadRowsAtIndexPaths:@[ip]
+                                // v1.7.86：列表会因启停重排，按主题名定位当前行再刷新
+                                NSUInteger row = [strongSelf->_themes indexOfObject:nm];
+                                if (row != NSNotFound) {
+                                    [strongSelf->_table reloadRowsAtIndexPaths:@[[NSIndexPath indexPathForRow:(NSInteger)row inSection:LKTSectionThemes]]
                                                               withRowAnimation:UITableViewRowAnimationNone];
                                 }
                             });
