@@ -33,7 +33,7 @@
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.43"
+#define LKT_VERSION           "1.7.44"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -2125,6 +2125,18 @@ static UIImage *LKTMakeTemplateImage(UIImage *img) {
     return img;
 }
 
+// v1.7.44：chevron 系列（chevron.left / chevron.right / chevron.compact.* 等）是系统原生 SF Symbol 导航箭头，
+// SquidExtender 键盘工具栏等第三方插件的翻页按钮用 systemImageNamed: 加载它，按钮状态/点击行为依赖真正的
+// SF Symbol 图。之前被主题里的普通 PNG 替换后，箭头既失去 symbol 属性（被画成浅灰小图），按钮也随之失效
+// 无法点击。这里让 chevron 系列一律返回系统原生符号，与参考插件显示一致；其他符号仍按主题替换。
+static BOOL LKTSkipThemeForSymbolName(NSString *name) {
+    if (![name isKindOfClass:[NSString class]] || name.length == 0) return NO;
+    NSString *lo = name.lowercaseString;
+    if ([lo isEqualToString:@"chevron"]) return YES;
+    if ([lo hasPrefix:@"chevron."] || [lo hasPrefix:@"chevron.compact"]) return YES;
+    return NO;
+}
+
 static UIImage *LKTTemplateAwareResult(UIImage *themed, UIImage *orig) {
     if (!themed) return nil;
     // v1.7.43：只在「主题素材比系统原图小」时放大到系统尺寸（修复电话/通话界面素材偏小）；
@@ -3342,6 +3354,7 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
 + (UIImage *)_imageNamed:(NSString *)name withTrait:(id)trait {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
+    if (LKTSkipThemeForSymbolName(name)) return %orig;
     UIImage *t = LKTImageNamed(name);
     LKTStat(@"ui._imageNamedWithTrait:", t != nil);
     LKTNoteUIReq(@"privateNamed", name, t != nil);
@@ -3355,6 +3368,7 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
 + (UIImage *)systemImageNamed:(NSString *)name {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
+    if (LKTSkipThemeForSymbolName(name)) return %orig;
     UIImage *t = LKTImageNamed(name);
     LKTStat(@"ui.systemImageNamed:", t != nil);
     LKTNoteUIReq(@"sym", name, t != nil);
@@ -3368,6 +3382,7 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
 + (UIImage *)systemImageNamed:(NSString *)name withConfiguration:(id)configuration {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
+    if (LKTSkipThemeForSymbolName(name)) return %orig;
     UIImage *t = LKTImageNamed(name);
     LKTStat(@"ui.systemImageNamedCfg:", t != nil);
     LKTNoteUIReq(@"symCfg", name, t != nil);
@@ -3381,6 +3396,7 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
 + (UIImage *)systemImageNamed:(NSString *)name compatibleWithTraitCollection:(id)trait {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
+    if (LKTSkipThemeForSymbolName(name)) return %orig;
     UIImage *t = LKTImageNamed(name);
     LKTStat(@"ui.systemImageNamedTrait:", t != nil);
     LKTNoteUIReq(@"symTrait", name, t != nil);
@@ -3394,6 +3410,7 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
 + (UIImage *)systemImageNamed:(NSString *)name variableValue:(double)value withConfiguration:(id)configuration {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
+    if (LKTSkipThemeForSymbolName(name)) return %orig;
     UIImage *t = LKTImageNamed(name);
     LKTStat(@"ui.systemImageNamedVar:", t != nil);
     LKTNoteUIReq(@"symVar", name, t != nil);
