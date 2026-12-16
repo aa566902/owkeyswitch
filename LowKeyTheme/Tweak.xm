@@ -4016,16 +4016,25 @@ static UIImage *LKTMaskedIcon(UIImage *img, NSString *bid) {
     if (!img) return img;
     UIImage *mask = LKTIconMaskForBundle(bid);
     if (!mask) mask = LKTIconMaskForBundle(@"*");
-    if (!mask) return img;
     @try {
         CGSize size = img.size;
         if (size.width <= 0 || size.height <= 0) return img;
         CGFloat scale = img.scale > 0 ? img.scale : 1.0;
         UIGraphicsBeginImageContextWithOptions(size, NO, scale);
         CGRect r = CGRectMake(0, 0, size.width, size.height);
-        [img drawInRect:r];
-        // DestinationIn：保留图标像素、仅按遮罩 alpha 裁切（普通叠加会把遮罩白色画在图标上）
-        [mask drawInRect:r blendMode:kCGBlendModeDestinationIn alpha:1.0];
+        if (mask) {
+            [img drawInRect:r];
+            // DestinationIn：保留图标像素、仅按遮罩 alpha 裁切（普通叠加会把遮罩白色画在图标上）
+            [mask drawInRect:r blendMode:kCGBlendModeDestinationIn alpha:1.0];
+        } else {
+            // v1.7.103：主题没带遮罩时内置圆角裁切，避免主题图标直接显示成方块。
+            // iOS 桌面图标圆角半径约为边长的 22.37%，透明底 PNG 输出保持原图色彩。
+            CGFloat side = MIN(size.width, size.height);
+            CGFloat radius = side * 0.2237;
+            UIBezierPath *path = [UIBezierPath bezierPathWithRoundedRect:r cornerRadius:radius];
+            [path addClip];
+            [img drawInRect:r];
+        }
         UIImage *out = UIGraphicsGetImageFromCurrentImageContext();
         UIGraphicsEndImageContext();
         return out ?: img;
