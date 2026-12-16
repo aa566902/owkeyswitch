@@ -15,6 +15,8 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
+#include <spawn.h>
+extern char **environ;
 
 #define LKT_PREFS_ID   CFSTR("com.yg.lowkeytheme")
 #define LKT_STATE_NAME        "com.yg.lowkeytheme.state"
@@ -34,7 +36,7 @@
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.58"
+#define LKT_VERSION           "1.7.59"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -4827,26 +4829,72 @@ static void LKTScheduleIconEditHookRetry(int tries) {
     });
 }
 
-// v1.7.58：InCallService（通话界面）是常驻进程，安装新版后“重启桌面”不会让它重新加载
-// 插件，导致通话界面一直停留在旧版本（如 1.7.51）。这里在 SpringBoard 启动时检测到插件
-// 版本变化，主动结束旧的 InCallService，让它按需重启并加载新版。
-static void LKTKillProcessNamed(const char *name) {
+// v1.7.58/1.7.59：InCallService（通话界面）是常驻进程，安装新版后“重启桌面”不会让它
+// 重新加载插件，导致通话界面一直停留在旧版本（如 1.7.51）。
+// v1.7.59：sysctl 直接 kill 在 SpringBoard 沙盒内可能受限，改为优先用与“重启桌面”
+// 相同的 posix_spawn(killall -9) 方式，并保留 sysctl 直杀兜底与诊断日志。
+static NSString *LKTKillProcessNamed(const char *name) {
+    NSMutableString *log = [NSMutableString string];
+    // 方式一：posix_spawn killall -9 <name>
+    const char *paths[] = {"/var/jb/usr/bin/killall", "/usr/bin/killall", NULL};
+    for (int i = 0; paths[i]; i++) {
+        if (access(paths[i], X_OK) != 0) {
+            [log appendFormat:@"@%s 不可执行(%d); ", paths[i], errno];
+            continue;
+        }
+        pid_t cpid = 0;
+        char *argv[] = {(char *)"killall", (char *)"-9", (char *)name, NULL};
+        int rc = posix_spawn(&cpid, paths[i], NULL, NULL, argv, environ);
+        [log appendFormat:@"spawn(%s)=%d cpid=%d errno=%d; ", paths[i], rc, (int)cpid, errno];
+        if (rc == 0) break;
+    }
+    // 方式二：sysctl 枚举后直接 kill
     int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0};
     size_t sz = 0;
-    if (sysctl(mib, 4, NULL, &sz, NULL, 0) != 0 || sz == 0) return;
-    struct kinfo_proc *procs = (struct kinfo_proc *)malloc(sz);
-    if (!procs) return;
-    if (sysctl(mib, 4, procs, &sz, NULL, 0) == 0) {
-        int n = (int)(sz / sizeof(struct kinfo_proc));
-        for (int i = 0; i < n; i++) {
-            const char *pn = procs[i].kp_proc.p_comm;
-            if (pn && strcmp(pn, name) == 0) {
-                pid_t pid = procs[i].kp_proc.p_pid;
-                if (pid > 1 && pid != getpid()) kill(pid, SIGKILL);
+    errno = 0;
+    int rc1 = sysctl(mib, 4, NULL, &sz, NULL, 0);
+    [log appendFormat:@"sysctl0=%d errno=%d sz=%zu; ", rc1, errno, sz];
+    if (rc1 == 0 && sz > 0) {
+        struct kinfo_proc *procs = (struct kinfo_proc *)malloc(sz);
+        if (procs) {
+            if (sysctl(mib, 4, procs, &sz, NULL, 0) == 0) {
+                int n = (int)(sz / sizeof(struct kinfo_proc));
+                int found = 0;
+                for (int i = 0; i < n; i++) {
+                    const char *pn = procs[i].kp_proc.p_comm;
+                    if (pn && strncasecmp(pn, name, 16) == 0) {
+                        pid_t pid = procs[i].kp_proc.p_pid;
+                        found++;
+                        errno = 0;
+                        int kr = kill(pid, SIGKILL);
+                        [log appendFormat:@"pid=%d kill=%d errno=%d; ", (int)pid, kr, errno];
+                    }
+                }
+                [log appendFormat:@"found=%d total=%d; ", found, n];
+            } else {
+                [log appendFormat:@"sysctl2 errno=%d; ", errno];
             }
+            free(procs);
         }
     }
-    free(procs);
+    return log;
+}
+
+static void LKTWriteKillLog(NSString *log) {
+    @try {
+        NSString *dir = @"/var/jb/Library/LowKeyTheme/diag";
+        [[NSFileManager defaultManager] createDirectoryAtPath:dir
+            withIntermediateDirectories:YES attributes:nil error:NULL];
+        [log writeToFile:[dir stringByAppendingPathComponent:@"zz_kill.txt"]
+              atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    } @catch (NSException *e) { (void)e; }
+}
+
+static void LKTRestartInCallService(const char *tag) {
+    NSString *log = LKTKillProcessNamed("InCallService");
+    NSString *full = [NSString stringWithFormat:@"tag=%s\nver=%s\n%@\n",
+                      tag ?: "", LKT_VERSION, log ?: @""];
+    LKTWriteKillLog(full);
 }
 
 %ctor {
@@ -4974,15 +5022,13 @@ static void LKTKillProcessNamed(const char *name) {
         if ([gProcName isEqualToString:@"SpringBoard"]) {
             @try {
                 if (gEnabled) {
-                    NSString *vf = @"/var/jb/Library/LowKeyTheme/.applied_version";
-                    NSString *old = [NSString stringWithContentsOfFile:vf
-                                                              encoding:NSUTF8StringEncoding error:NULL];
-                    old = [old stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-                    if (!old || ![old isEqualToString:@LKT_VERSION]) {
-                        LKTKillProcessNamed("InCallService");
-                    }
-                    [[NSString stringWithFormat:@"%s", LKT_VERSION] writeToFile:vf
-                        atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+                    // 每次 SpringBoard 启动（respring）都结束可能残留的旧 InCallService，
+                    // 让它按需重启并加载当前版本插件；1.5 秒后再补一次，确保沙盒就绪。
+                    LKTRestartInCallService("ctor");
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
+                                   dispatch_get_main_queue(), ^{
+                        LKTRestartInCallService("retry");
+                    });
                 }
             } @catch (NSException *e) { (void)e; }
             LKTInstallMirrorServer();
