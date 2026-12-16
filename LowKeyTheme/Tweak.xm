@@ -1,6 +1,7 @@
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
+#include <substrate.h>
 #import <objc/message.h>
 #import <CoreFoundation/CoreFoundation.h>
 #include <notify.h>
@@ -37,7 +38,7 @@ extern char **environ;
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.82"
+#define LKT_VERSION           "1.7.83"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -108,6 +109,8 @@ static BOOL          gCoreUIHooksInited = NO;
 static BOOL          gPrefsVCHooksInited = NO;
 static BOOL          gIconEditHooksInited = NO;
 static BOOL          gBBSectionIconHooksInited = NO; // v1.7.81：通知图标（BBSectionIcon）hook 是否已安装
+static BOOL          gNCIconHookInited = NO; // v1.7.83：通知图标 C 函数 NCIconImageForApplicationIdentifierWithFormat hook
+static UIImage *(*gOrigNCIconFn)(NSString *bid, long long format, long long style) = NULL;
 static BOOL          gExtraUIKitHooksInited = NO;
 static BOOL          gEditControlHooksInited = NO;
 static BOOL          gShareUIHooksInited = NO;
@@ -759,8 +762,8 @@ static void LKTWriteDiag(void) {
          gExtraUIKitHooksInited ? 1 : 0, gShareUIHooksInited ? 1 : 0,
          objc_getClass("UISwitchModernVisualElement") != NULL,
          objc_getClass("UISlider") != NULL, objc_getClass("UIActivity") != NULL];
-        [text appendFormat:@"bbSec=%d | clsBBSec=%d clsISBI=%d clsISB=%d\n",
-         gBBSectionIconHooksInited ? 1 : 0,
+        [text appendFormat:@"bbSec=%d ncHook=%d | clsBBSec=%d clsISBI=%d clsISB=%d\n",
+         gBBSectionIconHooksInited ? 1 : 0, gNCIconHookInited ? 1 : 0,
          objc_getClass("BBSectionIcon") != NULL,
          objc_getClass("ISBundleIdentifierIcon") != NULL,
          objc_getClass("ISBundleIcon") != NULL];
@@ -5228,6 +5231,51 @@ static id LKTBestVariantForSectionIcon(id selfObj, long long format) {
     return nil;
 }
 
+// v1.7.83：通知/锁屏通知图标最终由 UserNotificationsUIKit 的导出 C 函数
+// NCIconImageForApplicationIdentifierWithFormat(identifier, format, style) 生成
+// （1.7.81 崩溃堆栈已证实此路径）。直接 hook 它按 bundleID 返回主题图标，
+// 不再依赖 BBSectionIcon.variants 私有结构，也不构造 IFImage，后台线程安全。
+static UIImage *LKTNCIconImageHook(NSString *bid, long long format, long long style) {
+    if (tLKTInHook) return gOrigNCIconFn ? gOrigNCIconFn(bid, format, style) : nil;
+    LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
+    UIImage *themed = nil;
+    if (gEnabled && !tLKTLoading && !gPanelBypass && [bid isKindOfClass:[NSString class]] && bid.length > 0) {
+        @try {
+            themed = LKTThemedIconForBid(bid);
+        } @catch (NSException *e) { (void)e; }
+    }
+    LKTStat(@"ui.ncIcon:", themed != nil);
+    if (themed) {
+        UIImage *orig = nil;
+        if (gOrigNCIconFn) {
+            @try { orig = gOrigNCIconFn(bid, format, style); } @catch (NSException *e) { (void)e; }
+        }
+        if (orig && orig.size.width > 0.5 && orig.size.height > 0.5) {
+            UIImage *sc = LKTScaleToFitSize(themed, orig.size);
+            if (sc) return sc;
+        }
+        return themed;
+    }
+    return gOrigNCIconFn ? gOrigNCIconFn(bid, format, style) : nil;
+}
+
+static void LKTInstallNCIconHook(void) {
+    if (gNCIconHookInited) return;
+    if (![gProcName isEqualToString:@"SpringBoard"]) return;
+    static void *sNCIconSym = NULL;
+    if (!sNCIconSym) {
+        void *h = dlopen("/System/Library/PrivateFrameworks/UserNotificationsUIKit.framework/UserNotificationsUIKit",
+                         RTLD_NOW | RTLD_LOCAL);
+        if (h) sNCIconSym = dlsym(h, "NCIconImageForApplicationIdentifierWithFormat");
+        if (!sNCIconSym) sNCIconSym = dlsym(RTLD_DEFAULT, "NCIconImageForApplicationIdentifierWithFormat");
+    }
+    if (sNCIconSym) {
+        MSHookFunction(sNCIconSym, (void *)LKTNCIconImageHook, (void **)&gOrigNCIconFn);
+        gNCIconHookInited = (gOrigNCIconFn != NULL);
+    }
+}
+
 %group BBSectionIconHooks
 %hook BBSectionIcon
 // iOS 16 通知横幅 / 锁屏 / 通知中心图标统一从这里取：format 为图标格式，返回系统 UIImage
@@ -5872,6 +5920,7 @@ static void LKTInstallIconEditHooks(void) {
 // 后台线程取通知图标时 SpringBoard SIGSEGV 注销，已彻底移除。
 static void LKTInstallSpringBoardIconHooks(void) {
     if (![gProcName isEqualToString:@"SpringBoard"]) return;
+    LKTInstallNCIconHook();
     if (!gBBSectionIconHooksInited) {
         Class c = objc_getClass("BBSectionIcon");
         if (c && class_getInstanceMethod(c, sel_registerName("nc_imageForFormat:scale:")) != NULL) {
@@ -5883,11 +5932,11 @@ static void LKTInstallSpringBoardIconHooks(void) {
 
 static void LKTScheduleSpringBoardIconHookRetry(int tries) {
     if (tries <= 0 || ![gProcName isEqualToString:@"SpringBoard"]) return;
-    if (gBBSectionIconHooksInited) return;
+    if (gBBSectionIconHooksInited && gNCIconHookInited) return;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         LKTInstallSpringBoardIconHooks();
-        if (!gBBSectionIconHooksInited) {
+        if (!(gBBSectionIconHooksInited && gNCIconHookInited)) {
             LKTScheduleSpringBoardIconHookRetry(tries - 1);
         }
     });
@@ -6178,7 +6227,7 @@ static void LKTRestartInCallService(const char *tag) {
             LKTInstallIconEditHooks();
             if (!gIconEditHooksInited) LKTScheduleIconEditHookRetry(40);
             LKTInstallSpringBoardIconHooks();
-            if (!gBBSectionIconHooksInited) LKTScheduleSpringBoardIconHookRetry(300);
+            if (!(gBBSectionIconHooksInited && gNCIconHookInited)) LKTScheduleSpringBoardIconHookRetry(300);
         }
         if (!gCoreProc && LKTAppContainerRoot().length > 0) {
             CFNotificationCenterRef m_nc = CFNotificationCenterGetDarwinNotifyCenter();
