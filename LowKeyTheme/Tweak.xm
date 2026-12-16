@@ -33,7 +33,7 @@
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.44"
+#define LKT_VERSION           "1.7.45"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -2147,9 +2147,41 @@ static UIImage *LKTTemplateAwareResult(UIImage *themed, UIImage *orig) {
         out = LKTScaleToFitSize(themed, orig.size);
     }
     if (!out) out = themed;
-    if (orig && orig.renderingMode == UIImageRenderingModeAlwaysTemplate) {
-        out = LKTMakeTemplateImage(out);
+    BOOL origTemplate = NO;
+    if (orig) {
+        if (orig.renderingMode == UIImageRenderingModeAlwaysTemplate) origTemplate = YES;
+        else {
+            @try {
+                if ([orig respondsToSelector:@selector(isSymbolImage)] && orig.isSymbolImage) origTemplate = YES;
+            } @catch (NSException *e) { (void)e; }
+        }
     }
+    if (origTemplate) out = LKTMakeTemplateImage(out);
+    return out;
+}
+
+// v1.7.45：CoreGlyphs（SF Symbol 单色字形库）里的图标在系统里一律按模板图（tintColor）着色。
+// 控制中心顶部的闹钟、方向锁等模块图标走 CoreUI/CUINamedImage 或系统符号路径加载，拿到的原图
+// orig 可能不是 AlwaysTemplate 或为 nil，1.7.41 只按 orig.renderingMode 判断会漏掉，主题 PNG 被按
+// 黑色像素直接绘制（深色圆底上几乎看不见）。这里按资源名识别 CoreGlyphs 符号并强制 AlwaysTemplate。
+static BOOL LKTIsCoreGlyphsSymbolName(NSString *name) {
+    if (![name isKindOfClass:[NSString class]] || name.length == 0) return NO;
+    NSString *key = LKTNormalizeIconName(name);
+    if (key.length == 0) return NO;
+    for (NSString *b in @[@"com.apple.coreglyphs", @"com.apple.coreglyphsprivate"]) {
+        NSDictionary *m = gUIBundleIndex[b];
+        if (!m) continue;
+        if (m[key]) return YES;
+        NSString *alt = [@"~" stringByAppendingString:LKTStripSep(key)];
+        if (m[alt]) return YES;
+    }
+    return NO;
+}
+
+static UIImage *LKTThemedUIImage(NSString *name, UIImage *themed, UIImage *orig) {
+    if (!themed) return nil;
+    UIImage *out = LKTTemplateAwareResult(themed, orig);
+    if (LKTIsCoreGlyphsSymbolName(name)) out = LKTMakeTemplateImage(out);
     return out;
 }
 
@@ -3266,9 +3298,9 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
     LKTStat(@"ui.imageNamed:", t != nil);
     LKTNoteUIReq(@"named", name, t != nil);
     if (t) {
-        if (gLightProcess) return t;
+        if (gLightProcess) return LKTIsCoreGlyphsSymbolName(name) ? LKTMakeTemplateImage(t) : t;
         UIImage *orig = %orig;
-        return LKTTemplateAwareResult(t, orig);
+        return LKTThemedUIImage(name, t, orig);
     }
     LKTNoteUIMiss(name, nil);
     return %orig;
@@ -3282,9 +3314,9 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
     LKTStat(@"ui.imageNamedInBundle:", t != nil);
     LKTNoteUIReq(@"bundle", name, t != nil);
     if (t) {
-        if (gLightProcess) return t;
+        if (gLightProcess) return LKTIsCoreGlyphsSymbolName(name) ? LKTMakeTemplateImage(t) : t;
         UIImage *orig = %orig;
-        return LKTTemplateAwareResult(t, orig);
+        return LKTThemedUIImage(name, t, orig);
     }
     LKTNoteUIMiss(name, bid);
     return %orig;
@@ -3298,9 +3330,9 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
     LKTStat(@"ui.imageNamedInBundle:", t != nil);
     LKTNoteUIReq(@"bundle", name, t != nil);
     if (t) {
-        if (gLightProcess) return t;
+        if (gLightProcess) return LKTIsCoreGlyphsSymbolName(name) ? LKTMakeTemplateImage(t) : t;
         UIImage *orig = %orig;
-        return LKTTemplateAwareResult(t, orig);
+        return LKTThemedUIImage(name, t, orig);
     }
     LKTNoteUIMiss(name, bid);
     return %orig;
@@ -3314,9 +3346,9 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
     LKTStat(@"ui.imageNamedInBundleCfg:", t != nil);
     LKTNoteUIReq(@"bundleCfg", name, t != nil);
     if (t) {
-        if (gLightProcess) return t;
+        if (gLightProcess) return LKTIsCoreGlyphsSymbolName(name) ? LKTMakeTemplateImage(t) : t;
         UIImage *orig = %orig;
-        return LKTTemplateAwareResult(t, orig);
+        return LKTThemedUIImage(name, t, orig);
     }
     LKTNoteUIMiss(name, bid);
     return %orig;
@@ -3330,9 +3362,9 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
     LKTStat(@"ui.imageNamedInBundleVar:", t != nil);
     LKTNoteUIReq(@"bundleVar", name, t != nil);
     if (t) {
-        if (gLightProcess) return t;
+        if (gLightProcess) return LKTIsCoreGlyphsSymbolName(name) ? LKTMakeTemplateImage(t) : t;
         UIImage *orig = %orig;
-        return LKTTemplateAwareResult(t, orig);
+        return LKTThemedUIImage(name, t, orig);
     }
     LKTNoteUIMiss(name, bid);
     return %orig;
@@ -3344,9 +3376,9 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
     LKTStat(@"ui.imageNamedInBundleId:", t != nil);
     LKTNoteUIReq(@"bundleId", name, t != nil);
     if (t) {
-        if (gLightProcess) return t;
+        if (gLightProcess) return LKTIsCoreGlyphsSymbolName(name) ? LKTMakeTemplateImage(t) : t;
         UIImage *orig = %orig;
-        return LKTTemplateAwareResult(t, orig);
+        return LKTThemedUIImage(name, t, orig);
     }
     LKTNoteUIMiss(name, inBid);
     return %orig;
@@ -3359,9 +3391,9 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
     LKTStat(@"ui._imageNamedWithTrait:", t != nil);
     LKTNoteUIReq(@"privateNamed", name, t != nil);
     if (t) {
-        if (gLightProcess) return t;
+        if (gLightProcess) return LKTIsCoreGlyphsSymbolName(name) ? LKTMakeTemplateImage(t) : t;
         UIImage *orig = %orig;
-        return LKTMakeTemplateImage(LKTTemplateAwareResult(t, orig));
+        return LKTMakeTemplateImage(LKTThemedUIImage(name, t, orig));
     }
     return %orig;
 }
@@ -3375,7 +3407,7 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
     if (t) {
         if (gLightProcess) return LKTMakeTemplateImage(t);
         UIImage *orig = %orig;
-        return LKTMakeTemplateImage(LKTTemplateAwareResult(t, orig));
+        return LKTMakeTemplateImage(LKTThemedUIImage(name, t, orig));
     }
     return %orig;
 }
@@ -3389,7 +3421,7 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
     if (t) {
         if (gLightProcess) return LKTMakeTemplateImage(t);
         UIImage *orig = %orig;
-        return LKTMakeTemplateImage(LKTTemplateAwareResult(t, orig));
+        return LKTMakeTemplateImage(LKTThemedUIImage(name, t, orig));
     }
     return %orig;
 }
@@ -3403,7 +3435,7 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
     if (t) {
         if (gLightProcess) return LKTMakeTemplateImage(t);
         UIImage *orig = %orig;
-        return LKTMakeTemplateImage(LKTTemplateAwareResult(t, orig));
+        return LKTMakeTemplateImage(LKTThemedUIImage(name, t, orig));
     }
     return %orig;
 }
@@ -3417,7 +3449,7 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
     if (t) {
         if (gLightProcess) return LKTMakeTemplateImage(t);
         UIImage *orig = %orig;
-        return LKTMakeTemplateImage(LKTTemplateAwareResult(t, orig));
+        return LKTMakeTemplateImage(LKTThemedUIImage(name, t, orig));
     }
     return %orig;
 }
@@ -3431,11 +3463,11 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
         LKTNoteUIPath(path, t != nil, @"file");
         if (t) {
             // v1.7.39：扩展进程直接返回主题图，不额外加载系统原图（大图会瞬间占几十 MB 触发 Jetsam）
-            if (gLightProcess) return t;
+            if (gLightProcess) return LKTIsCoreGlyphsSymbolName(path.lastPathComponent) ? LKTMakeTemplateImage(t) : t;
             // v1.7.38：按系统原图大小缩放（电话/通话界面等直接读文件路径的 UI 素材之前没缩放，
             // 主题图自带的 point 尺寸偏小时显示就会比原界面小一圈）。
             UIImage *orig = %orig;
-            return LKTTemplateAwareResult(t, orig);
+            return LKTThemedUIImage(path.lastPathComponent, t, orig);
         }
     }
     return %orig;
@@ -3449,9 +3481,9 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
         LKTNoteUIReq(@"atPath", path.lastPathComponent, t != nil);
         LKTNoteUIPath(path, t != nil, @"atPath");
         if (t) {
-            if (gLightProcess) return t;
+            if (gLightProcess) return LKTIsCoreGlyphsSymbolName(path.lastPathComponent) ? LKTMakeTemplateImage(t) : t;
             UIImage *orig = %orig;
-            return LKTTemplateAwareResult(t, orig);
+            return LKTThemedUIImage(path.lastPathComponent, t, orig);
         }
     }
     return %orig;
@@ -3594,9 +3626,9 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
     LKTStat(@"ui.assetManager:", t != nil);
     LKTNoteUIReq(@"asset", name.length ? name : @"(nil)", t != nil);
     if (t) {
-        if (gLightProcess) return t;
+        if (gLightProcess) return LKTIsCoreGlyphsSymbolName(name) ? LKTMakeTemplateImage(t) : t;
         UIImage *orig = %orig;
-        return LKTTemplateAwareResult(t, orig);
+        return LKTThemedUIImage(name, t, orig);
     }
     LKTNoteUIMiss(name, @"<asset>");
     return %orig;
@@ -3608,9 +3640,9 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
     LKTStat(@"ui.assetManagerCfg:", t != nil);
     LKTNoteUIReq(@"assetCfg", name, t != nil);
     if (t) {
-        if (gLightProcess) return t;
+        if (gLightProcess) return LKTIsCoreGlyphsSymbolName(name) ? LKTMakeTemplateImage(t) : t;
         UIImage *orig = %orig;
-        return LKTTemplateAwareResult(t, orig);
+        return LKTThemedUIImage(name, t, orig);
     }
     return %orig;
 }
@@ -3621,9 +3653,9 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
     LKTStat(@"ui.assetManagerSimple:", t != nil);
     LKTNoteUIReq(@"assetSimple", name, t != nil);
     if (t) {
-        if (gLightProcess) return t;
+        if (gLightProcess) return LKTIsCoreGlyphsSymbolName(name) ? LKTMakeTemplateImage(t) : t;
         UIImage *orig = %orig;
-        return LKTTemplateAwareResult(t, orig);
+        return LKTThemedUIImage(name, t, orig);
     }
     return %orig;
 }
@@ -3652,6 +3684,13 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
     if (gEnabled && !tLKTLoading) {
         NSString *nm = LKTRenditionName(self);
         if (nm.length > 0) {
+            // v1.7.45：CoreGlyphs 是 SF Symbol 单色字形，rendition 直接返回 CGImage 无法携带模板渲染模式，
+            // 会被按素材黑色像素绘制（控制中心闹钟/方向锁发黑）。这一层跳过替换，交给系统原图（按
+            // tintColor 自动着色）；上层 CUINamedImage/_UIAssetManager 命中主题图时再强制 AlwaysTemplate。
+            if (LKTIsCoreGlyphsSymbolName(nm)) {
+                LKTStat(@"ui.renditionSymbolSkip:", YES);
+                return %orig;
+            }
             NSString *path = LKTUIPathForNameInBundleOpt(nm, nil, NO);
             BOOL hit = (path != nil);
             LKTStat(@"ui.rendition:", hit);
@@ -3701,7 +3740,7 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
         LKTNoteUIReq(@"cui", nm, t != nil);
         if (t) {
             UIImage *orig = %orig;
-            return LKTTemplateAwareResult(t, orig);
+            return LKTThemedUIImage(nm, t, orig);
         }
         if (nm.length > 0) LKTNoteUIMiss(nm, nil);
     }
@@ -3717,7 +3756,7 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
         LKTNoteUIReq(@"cuiImg", nm, t != nil);
         if (t) {
             UIImage *orig = %orig;
-            return LKTTemplateAwareResult(t, orig);
+            return LKTThemedUIImage(nm, t, orig);
         }
         if (nm.length > 0) LKTNoteUIMiss(nm, nil);
     }
@@ -3732,7 +3771,7 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
         LKTStat(@"ui.CUINamedImage.croppedImage:", t != nil);
         if (t) {
             UIImage *orig = %orig;
-            return LKTTemplateAwareResult(t, orig);
+            return LKTThemedUIImage(nm, t, orig);
         }
     }
     return %orig;
