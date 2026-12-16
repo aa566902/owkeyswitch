@@ -38,7 +38,7 @@ extern char **environ;
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.99"
+#define LKT_VERSION           "1.7.100"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -5038,9 +5038,18 @@ static NSString *LKTBundleIDFromAppIconPath(NSString *path) {
     return bid;
 }
 
+// v1.7.100：v1.7.98 的锁屏 App 图标路径兜底曾覆盖所有进程，结果第三方 App / 输入法扩展
+// （如微信输入法）里名为 icon*.png 的键盘素材被误认成 App 图标并替换成主题图标。
+// 锁屏 / 通知 / 灵动岛图标都在 SpringBoard 渲染，这里严格限定只在 SpringBoard 生效。
+static BOOL LKTAllowsLockAppIconPathFallback(void) {
+    if (!gEnabled) return NO;
+    if (gLightProcess || gCallProcess) return NO;
+    return [gProcName isEqualToString:@"SpringBoard"];
+}
+
 // 按 App bundle 内图标文件路径取主题图标（锁屏/通知/灵动岛底层出口）
 static UIImage *LKTThemedIconForAppIconPath(NSString *path) {
-    if (!gEnabled || gPanelBypass || tLKTLoading) return nil;
+    if (!LKTAllowsLockAppIconPathFallback() || gPanelBypass || tLKTLoading) return nil;
     if (!LKTIsAppIconResourceName(path)) return nil;
     NSString *bid = LKTBundleIDFromAppIconPath(path);
     if (bid.length == 0) return nil;
@@ -5052,7 +5061,7 @@ static UIImage *LKTThemedIconForAppIconPath(NSString *path) {
 
 // 按资源名 + bundleID 取主题 App 图标「路径」（NSBundle pathForResource 出口，SnowBoard 主路）
 static NSString *LKTThemeIconPathForAppIconName(NSString *name, NSString *bid) {
-    if (!gEnabled || gPanelBypass) return nil;
+    if (!LKTAllowsLockAppIconPathFallback() || gPanelBypass) return nil;
     if (!LKTIsAppIconResourceName(name)) return nil;
     if (![bid isKindOfClass:[NSString class]] || bid.length == 0) return nil;
     NSString *p = gIconIndex[bid.lowercaseString];
