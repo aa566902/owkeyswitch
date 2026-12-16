@@ -38,7 +38,7 @@ extern char **environ;
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.113"
+#define LKT_VERSION           "1.7.114"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -5615,6 +5615,11 @@ static BOOL LKTAllowsLockAppIconPathFallback(void) {
     if (gWeTypeExtProcess) return NO; // v1.7.101：微信输入法键盘扩展禁用
     if (!gEnabled) return NO;
     if (gPanelBypass || tLKTLoading) return NO;
+    // v1.7.114：设置 App 进程不需要分享面板 App 图标兜底；1.7.113 在此进程放开
+    // AppIcon 路径替换后，点击设置里的“低调系统主题”闪退（Preferences 创建
+    // LKTRootController 时 PSListController controllerForSpecifier: 转发异常）。
+    // 这里让 Preferences 恢复 1.7.112 的保守行为（该进程内不做 App 图标路径替换）。
+    if ([gProcName isEqualToString:@"Preferences"]) return NO;
     return YES;
 }
 
@@ -7029,24 +7034,6 @@ static void LKTStopShareBurstTimer(void);
     }
     return r;
 }
-- (instancetype)initWithActivityItemsConfiguration:(id)configuration {
-    if (gEnabled) LKTInstallShareHooksAllProcess();
-    id r = %orig;
-    if (gEnabled) {
-        LKTInstallShareHooksAllProcess();
-        LKTStartShareBurstTimer();
-    }
-    return r;
-}
-- (instancetype)initWithNibName:(NSString *)nibNameOrNil bundle:(NSBundle *)nibBundleOrNil {
-    if (gEnabled) LKTInstallShareHooksAllProcess();
-    id r = %orig;
-    if (gEnabled) {
-        LKTInstallShareHooksAllProcess();
-        LKTStartShareBurstTimer();
-    }
-    return r;
-}
 - (void)viewDidLoad {
     if (gEnabled) LKTInstallShareHooksAllProcess();
     %orig;
@@ -7064,33 +7051,6 @@ static void LKTStopShareBurstTimer(void);
 }
 %end
 
-%end
-
-// v1.7.113：App 常驻后首次打开分享面板时，ShareSheet 私有类可能刚加载；
-// 在 UIViewController present 阶段强制补装 hook（必要时 dlopen ShareSheet.framework 让类立即注册）。
-// 该组在 ctor 无条件安装（UIViewController 始终存在），不依赖懒加载的 UIActivityViewController。
-%group ShareTriggerHooks
-%hook UIViewController
-- (void)presentViewController:(UIViewController *)viewControllerToPresent animated:(BOOL)flag completion:(void (^)(void))completion {
-    if (gEnabled && viewControllerToPresent) {
-        @try {
-            Class avc = objc_getClass("UIActivityViewController");
-            NSString *cn = NSStringFromClass([viewControllerToPresent class]) ?: @"";
-            if ((avc && [viewControllerToPresent isKindOfClass:avc]) ||
-                [cn rangeOfString:@"ActivityViewController"].location != NSNotFound ||
-                [cn rangeOfString:@"ShareSheet"].location != NSNotFound) {
-                static dispatch_once_t sOnce;
-                dispatch_once(&sOnce, ^{
-                    dlopen("/System/Library/PrivateFrameworks/ShareSheet.framework/ShareSheet", RTLD_LAZY);
-                });
-                LKTInstallShareHooksAllProcess();
-                LKTStartShareBurstTimer();
-            }
-        } @catch (NSException *e) { (void)e; }
-    }
-    %orig;
-}
-%end
 %end
 
 %group AppProxyHooks
@@ -7190,6 +7150,9 @@ static void LKTInstallSettingsHooks(void) {
 // 这些懒加载类的 hook 从未安装 → 分享面板全是原生图标。这里对所有进程延迟重试安装，
 // 类一出现立即 hook；全部装齐或超时后停止定时器，避免常驻轮询开销。
 static void LKTInstallShareHooksAllProcess(void) {
+    // v1.7.114：设置 App 进程完全不安装分享面板相关 hook（1.7.113 在此进程 hook
+    // UIViewController 后点击“低调系统主题”闪退）；恢复 Preferences 原有的保守状态。
+    if ([gProcName isEqualToString:@"Preferences"]) return;
     // UIActivity 是 UIKit 常驻类，ctor 即可安装（不再依赖 UISwitchModernVisualElement）
     if (!gShareActivityHooksInited && objc_getClass("UIActivity") != NULL) {
         %init(ShareActivityHooks);
@@ -7568,7 +7531,6 @@ static void LKTRestartInCallService(const char *tag) {
         gSetIconTitleCache = [NSMutableDictionary dictionary];
         gPathCache = [NSMutableDictionary dictionary];
         %init(_ungrouped);
-        if (objc_getClass("UIViewController") != NULL) %init(ShareTriggerHooks);
         // v1.7.97：分享面板图标 hook 在所有进程安装（UIActivity 立即装，ShareUI 懒加载类延迟重试）。
         // 之前仅在此处无条件 %init ShareUIActivityConfigHooks/AppProxyHooks（类未加载时静默失败），
         // 且 UIActivity hook 被绑在 ExtraUIKitHooks 里从不安装 → 分享面板全是原生图标。
