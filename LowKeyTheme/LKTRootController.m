@@ -639,6 +639,32 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
 
 #pragma mark - 控制器
 
+// v1.7.110：Plain 样式下 UITableView 会把段落标题吸顶（上滑时浮在内容上），
+// 这里把标题视图的纵坐标拉回它的自然位置，让标题随列表一起滚走。
+@interface LKTPlainTableView : UITableView
+- (void)unstickSectionHeaders;
+@end
+
+@implementation LKTPlainTableView
+- (void)unstickSectionHeaders {
+    NSInteger n = [self numberOfSections];
+    for (NSInteger s = 0; s < n; s++) {
+        UIView *hv = [self headerViewForSection:s];
+        if (!hv) continue;
+        CGRect natural = [self rectForHeaderInSection:s];
+        CGRect f = hv.frame;
+        if (fabs(f.origin.y - natural.origin.y) > 0.5) {
+            f.origin.y = natural.origin.y;
+            hv.frame = f;
+        }
+    }
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    [self unstickSectionHeaders];
+}
+@end
+
 @interface LKTRootController : PSViewController <UITableViewDataSource, UITableViewDelegate, UIDocumentPickerDelegate>
 @end
 
@@ -661,7 +687,7 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
     container.backgroundColor = [UIColor clearColor];
 
     // Plain 列表 + 全透明背景/无分隔线，去掉圆角卡片与白色底，让主题壁纸透出来
-    UITableView *table = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStylePlain];
+    LKTPlainTableView *table = [[LKTPlainTableView alloc] initWithFrame:CGRectZero style:UITableViewStylePlain];
     table.dataSource = self;
     table.delegate = self;
     table.backgroundColor = [UIColor clearColor];
@@ -729,6 +755,10 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
     UILabel *slogan = (UILabel *)[_bottomBar viewWithTag:8802];
     author.frame = CGRectMake(16.0, 10.0, w - 32.0, 20.0);
     slogan.frame = CGRectMake(16.0, 32.0, w - 32.0, 18.0);
+}
+
+- (void)scrollViewDidScroll:(UIScrollView *)scrollView {
+    if (scrollView == _table) [(LKTPlainTableView *)_table unstickSectionHeaders];
 }
 
 - (void)viewWillDisappear:(BOOL)animated {
