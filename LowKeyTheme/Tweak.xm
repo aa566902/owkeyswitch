@@ -38,7 +38,7 @@ extern char **environ;
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.97"
+#define LKT_VERSION           "1.7.98"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -56,6 +56,10 @@ static NSString     *gThemeRoot  = nil;
 static NSArray<NSString *> *gThemeRoots = nil;
 static NSDictionary *gColors     = nil;
 static NSDictionary *gIconIndex  = nil;
+// v1.7.98：锁屏/实时活动/灵动岛 App 图标底层出口替换（SnowBoard 同款，不构造 IFImage）
+static NSMutableDictionary<NSString *, id> *gAppIconPathCache = nil; // App 图标文件路径 -> UIImage/NSNull
+// v1.7.98：照搬 SnowBoard 双击换图标——某 App 在主题里的所有可用图标变体
+static NSMutableDictionary<NSString *, NSArray<NSString *> *> *gAltIconCache = nil; // bundleID -> 图标路径数组
 static NSCache      *gColorCache = nil;
 static NSCache      *gImageCache = nil;
 static NSUInteger    gReloadCount = 0;
@@ -775,6 +779,18 @@ static void LKTWriteDiag(void) {
          objc_getClass("BBSectionIcon") != NULL,
          objc_getClass("ISBundleIdentifierIcon") != NULL,
          objc_getClass("ISBundleIcon") != NULL];
+        // v1.7.98：锁屏图标资源出口命中统计（App bundle pathForResource / imageWithContentsOfFile）
+        {
+            NSUInteger lockIconHit = 0, lockPathHit = 0;
+            @synchronized(gStats ?: (id)[NSNull class]) {
+                for (NSString *k in gStats) {
+                    if ([k isEqualToString:@"ui.lockAppIcon:"]) lockIconHit += [gStats[k] count];
+                    if ([k isEqualToString:@"ui.lockIconPath:"]) lockPathHit += [gStats[k] count];
+                }
+            }
+            [text appendFormat:@"lockIconImg=%lu lockIconPath=%lu (v1.7.98 SnowBoard出口)\n",
+             (unsigned long)lockIconHit, (unsigned long)lockPathHit];
+        }
         if (gDiagMaskFiles.length) [text appendFormat:@"maskFiles=%@\n", gDiagMaskFiles];
         if (gDiagSbhDump.length) [text appendFormat:@"sbhDump=%@\n", gDiagSbhDump];
         if (gDiagIVDump.length) [text appendFormat:@"ivDump=%@\n", gDiagIVDump];
@@ -2495,6 +2511,76 @@ static UIImage *LKTIconForBundle(NSString *bundleID) {
     return img;
 }
 
+// ================= v1.7.98：照搬 SnowBoard 双击换图标——扫描某 App 在主题里的所有可用图标变体 =================
+// SnowBoard 的 alt icon picker 会把主题 Icons/ + IconBundles/ 里所有匹配该 App 的图标
+// （bundleID 命名、本地化显示名命名、以及 -alt/-2/-3 等变体）列成一个网格供用户选择。
+// 这里照搬该行为：返回去重后的图标文件路径数组（首个为主图标）。
+static NSArray<NSString *> *LKTAltIconPathsForBundle(NSString *bundleID) {
+    if (![bundleID isKindOfClass:[NSString class]] || bundleID.length == 0) return @[];
+    @synchronized([NSValue class]) {
+        NSArray *c = gAltIconCache[bundleID.lowercaseString];
+        if (c) return c;
+    }
+    NSMutableArray<NSString *> *result = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    @try {
+        // 收集候选文件名键：bundleID、App 显示名（本地化名/短名）
+        NSMutableSet<NSString *> *keys = [NSMutableSet set];
+        [keys addObject:bundleID.lowercaseString];
+        [keys addObject:[bundleID stringByDeletingPathExtension].lowercaseString];
+        Class LSCls = NSClassFromString(@"LSApplicationProxy");
+        if (LSCls) {
+            id proxy = nil;
+            SEL sp = NSSelectorFromString(@"applicationProxyForIdentifier:");
+            if ([LSCls respondsToSelector:sp]) {
+                proxy = ((id (*)(id, SEL, id))objc_msgSend)((id)LSCls, sp, bundleID);
+            }
+            for (NSString *sn in @[@"localizedShortName", @"localizedName", @"bundleIdentifier"]) {
+                if (!proxy || ![proxy respondsToSelector:NSSelectorFromString(sn)]) continue;
+                id v = ((id (*)(id, SEL))objc_msgSend)(proxy, NSSelectorFromString(sn));
+                if ([v isKindOfClass:[NSString class]] && ((NSString *)v).length > 0) {
+                    NSString *nk = LKTNormalizeIconName((NSString *)v);
+                    if (nk.length) [keys addObject:nk.lowercaseString];
+                }
+            }
+        }
+        NSFileManager *fm = [NSFileManager defaultManager];
+        // gIconIndex 里精确匹配的放第一个（当前正在用的主图标）
+        NSString *primary = gIconIndex[bundleID.lowercaseString];
+        if (primary && ![seen containsObject:primary]) { [result addObject:primary]; [seen addObject:primary]; }
+        // 遍历主题 Icons / IconBundles 目录，收集所有变体
+        for (NSString *root in gThemeRoots) {
+            for (NSString *sub in @[@"IconBundles", @"Icons"]) {
+                NSString *dir = [root stringByAppendingPathComponent:sub];
+                NSArray<NSString *> *files = [fm contentsOfDirectoryAtPath:dir error:NULL];
+                for (NSString *f in files) {
+                    NSString *full = [dir stringByAppendingPathComponent:f];
+                    BOOL isDir = NO;
+                    if (![fm fileExistsAtPath:full isDirectory:&isDir] || isDir) continue;
+                    NSString *ext = f.pathExtension.lowercaseString;
+                    if (![ext isEqualToString:@"png"] && ![ext isEqualToString:@"jpg"] && ![ext isEqualToString:@"jpeg"]) continue;
+                    if (LKTIsGenericMaskName(f)) continue;
+                    NSString *base = LKTNormalizeIconName(f).lowercaseString;
+                    if (base.length == 0) continue;
+                    BOOL match = NO;
+                    for (NSString *k in keys) {
+                        if (k.length && ([base isEqualToString:k] || [base hasPrefix:[k stringByAppendingString:@"-"]] ||
+                                         [base hasPrefix:[k stringByAppendingString:@"_"]] ||
+                                         [base hasPrefix:[k stringByAppendingString:@" "]])) { match = YES; break; }
+                    }
+                    if (match && ![seen containsObject:full]) { [result addObject:full]; [seen addObject:full]; }
+                }
+            }
+        }
+    } @catch (NSException *e) { /* 失败返回已收集到的 */ }
+    NSArray *out = [result copy];
+    @synchronized([NSValue class]) {
+        if (!gAltIconCache) gAltIconCache = [NSMutableDictionary dictionary];
+        gAltIconCache[bundleID.lowercaseString] = out;
+    }
+    return out ?: @[];
+}
+
 // ---------- 主题 UI 图片按名称查找 ----------
 // ================= 设置主列表图标（照搬 SnowBoardSettingsIconsSB 逻辑） =================
 // SnowBoard 在 Preferences 进程里单独 hook：
@@ -4064,10 +4150,13 @@ static UIImage *LKTSquareIconImage(UIImage *src, CGFloat side) {
     return out;
 }
 
-@interface LKTIconEditHelper : NSObject <UIGestureRecognizerDelegate>
+@interface LKTIconEditHelper : NSObject <UIGestureRecognizerDelegate, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout>
 @property (nonatomic, copy) NSString *pendingBundleID;
+@property (nonatomic, copy) NSArray<NSString *> *altIconPaths;
+@property (nonatomic, strong) UIViewController *altPickerVC;
 + (instancetype)shared;
 - (void)handleDoubleTap:(UITapGestureRecognizer *)gr;
+- (void)presentAltIconPickerForBundle:(NSString *)bid;
 @end
 
 @implementation LKTIconEditHelper
@@ -4116,10 +4205,18 @@ static UIImage *LKTSquareIconImage(UIImage *src, CGFloat side) {
     NSString *topCls = NSStringFromClass([top class]);
     if ([topCls hasPrefix:@"AT"] || [topCls.lowercaseString rangeOfString:@"apptool"].location != NSNotFound) return;
     BOOL hasCustom = (LKTCustomIconPathForBundle(bid) != nil);
-    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"更换图标"
+    NSArray<NSString *> *alts = LKTAltIconPathsForBundle(bid);
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"自定义图标"
                                                                    message:bid
                                                             preferredStyle:UIAlertControllerStyleActionSheet];
     __weak typeof(self) weakSelf = self;
+    // v1.7.98：照搬 SnowBoard——首选列出当前主题里该 App 的可用图标（alt icon picker）
+    if (alts.count > 0) {
+        [sheet addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"从主题图标选择 (%lu)", (unsigned long)alts.count]
+                                                  style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            [weakSelf presentAltIconPickerForBundle:bid];
+        }]];
+    }
     [sheet addAction:[UIAlertAction actionWithTitle:@"从相册选择图标" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
         [weakSelf presentPickerForBundle:bid];
     }]];
@@ -4132,6 +4229,110 @@ static UIImage *LKTSquareIconImage(UIImage *src, CGFloat side) {
     sheet.popoverPresentationController.sourceView = v;
     sheet.popoverPresentationController.sourceRect = v.bounds;
     @try { [top presentViewController:sheet animated:YES completion:nil]; } @catch (NSException *e) { (void)e; }
+}
+
+// v1.7.98：照搬 SnowBoard 的「自定义图标」网格面板——列出主题里该 App 的所有图标变体
+- (void)presentAltIconPickerForBundle:(NSString *)bid {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!bid.length) return;
+        UIViewController *top = LKTIconEditTopViewController();
+        if (!top) return;
+        NSArray *paths = LKTAltIconPathsForBundle(bid);
+        if (paths.count == 0) {
+            [self showAlertTitle:@"无可用主题图标" message:@"当前主题里没有这个 App 的图标"];
+            return;
+        }
+        @try {
+            self.pendingBundleID = bid;
+            self.altIconPaths = paths;
+
+            UIViewController *vc = [[UIViewController alloc] init];
+            vc.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
+            vc.title = @"自定义图标";
+            vc.navigationItem.title = @"自定义图标";
+
+            CGFloat w = [UIScreen mainScreen].bounds.size.width;
+            UICollectionViewFlowLayout *layout = [[UICollectionViewFlowLayout alloc] init];
+            CGFloat cell = floor((w - 40 - 3 * 12) / 4.0);
+            layout.itemSize = CGSizeMake(cell, cell + 26);
+            layout.minimumLineSpacing = 14;
+            layout.minimumInteritemSpacing = 12;
+            layout.sectionInset = UIEdgeInsetsMake(16, 20, 16, 20);
+            UICollectionView *cv = [[UICollectionView alloc] initWithFrame:CGRectZero collectionViewLayout:layout];
+            cv.translatesAutoresizingMaskIntoConstraints = NO;
+            cv.backgroundColor = [UIColor clearColor];
+            cv.dataSource = self;
+            cv.delegate = self;
+            [cv registerClass:[UICollectionViewCell class] forCellWithReuseIdentifier:@"LKTAltIconCell"];
+            [vc.view addSubview:cv];
+            [NSLayoutConstraint activateConstraints:@[
+                [cv.topAnchor constraintEqualToAnchor:vc.view.topAnchor],
+                [cv.bottomAnchor constraintEqualToAnchor:vc.view.bottomAnchor],
+                [cv.leadingAnchor constraintEqualToAnchor:vc.view.leadingAnchor],
+                [cv.trailingAnchor constraintEqualToAnchor:vc.view.trailingAnchor],
+            ]];
+
+            // 取消按钮
+            UIBarButtonItem *cancel = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemCancel
+                                                                                    target:self action:@selector(dismissAltPicker)];
+            vc.navigationItem.leftBarButtonItem = cancel;
+
+            UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
+            self.altPickerVC = nav;
+            [top presentViewController:nav animated:YES completion:nil];
+        } @catch (NSException *e) {
+            [self showAlertTitle:@"打开图标面板失败" message:e.reason ?: @"未知错误"];
+        }
+    });
+}
+
+- (void)dismissAltPicker {
+    @try {
+        [self.altPickerVC dismissViewControllerAnimated:YES completion:nil];
+    } @catch (NSException *e) { (void)e; }
+    self.altPickerVC = nil;
+}
+
+- (NSInteger)collectionView:(UICollectionView *)collectionView numberOfItemsInSection:(NSInteger)section {
+    return self.altIconPaths.count;
+}
+
+- (UICollectionViewCell *)collectionView:(UICollectionView *)cv cellForItemAtIndexPath:(NSIndexPath *)indexPath {
+    UICollectionViewCell *cell = [cv dequeueReusableCellWithReuseIdentifier:@"LKTAltIconCell" forIndexPath:indexPath];
+    @try {
+        for (UIView *v in cell.contentView.subviews) [v removeFromSuperview];
+        NSString *p = self.altIconPaths[indexPath.item];
+        UIImage *img = LKTLoadImageAtPath(p, YES);
+        UIImageView *iv = [[UIImageView alloc] initWithImage:img];
+        iv.contentMode = UIViewContentModeScaleAspectFit;
+        iv.frame = CGRectMake(0, 0, cell.contentView.bounds.size.width, cell.contentView.bounds.size.width);
+        iv.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+        iv.layer.cornerRadius = 12;
+        iv.layer.masksToBounds = YES;
+        [cell.contentView addSubview:iv];
+        UILabel *name = [[UILabel alloc] initWithFrame:CGRectMake(0, cell.contentView.bounds.size.width,
+                                                                   cell.contentView.bounds.size.width, 24)];
+        name.text = p.lastPathComponent.stringByDeletingPathExtension;
+        name.font = [UIFont systemFontOfSize:10];
+        name.textAlignment = NSTextAlignmentCenter;
+        name.textColor = [UIColor labelColor];
+        name.lineBreakMode = NSLineBreakByTruncatingTail;
+        name.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+        [cell.contentView addSubview:name];
+    } @catch (NSException *e) { (void)e; }
+    return cell;
+}
+
+- (void)collectionView:(UICollectionView *)cv didSelectItemAtIndexPath:(NSIndexPath *)indexPath {
+    NSString *p = nil;
+    @try { p = self.altIconPaths[indexPath.item]; } @catch (NSException *e) { (void)e; }
+    NSString *bid = self.pendingBundleID;
+    [self dismissAltPicker];
+    if (!p || !bid.length) return;
+    UIImage *img = LKTLoadImageAtPath(p, YES);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self saveIconImage:img forBundle:bid];
+    });
 }
 
 - (void)presentPickerForBundle:(NSString *)bid {
@@ -4749,12 +4950,92 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
     }
     return %orig;
 }
+
+// ================= v1.7.98：锁屏 / 实时活动 / 灵动岛 App 图标（SnowBoard 底层资源出口方案） =================
+// 为什么参考插件能实现、我们却注销：
+//   SnowBoard 的 aaaSnowBoardUISB.dylib 只 hook「底层图片 / 资源出口」
+//   （NSBundle pathForResource:、UIImage imageWithContentsOfFile:/initWithContentsOfFile:、
+//    _UIAssetManager、CUINamedImage、LSApplicationProxy _applicationIconImageForFormat:），
+//   按 bundleID 把图标资源替换成主题图片，IFImage / IconServices 图标对象始终由系统自己构造。
+//   之前的 ISIconHooks 直接 class_createInstance(IFImage)+initWithCGImage: 构造私有对象，
+//   在后台队列取图标（微信点拍摄 -> CCUIIconImageForApplicationIdentifier）时 SIGSEGV 注销。
+// 本方案严格不构造 IFImage、不碰 IconServices 私有对象，只返回「图片路径 / 普通 UIImage」，
+// 让系统按原流程自己加载并构造图标，因此既能覆盖锁屏图标，又不会注销。
+
+// 判断文件名是否为 App 图标资源名（AppIcon60x60@2x / Icon@2x / icon 等）
+static BOOL LKTIsAppIconResourceName(NSString *file) {
+    if (![file isKindOfClass:[NSString class]] || file.length == 0) return NO;
+    NSString *stem = [[file lastPathComponent] stringByDeletingPathExtension];
+    NSString *low = stem.lowercaseString;
+    return [low hasPrefix:@"appicon"] || [low isEqualToString:@"icon"] ||
+           [low hasPrefix:@"icon-"] || [low hasPrefix:@"icon@"] ||
+           [low hasPrefix:@"icon_"];
+}
+
+// 从 App bundle 内图标文件路径解析 CFBundleIdentifier（读 .app/Info.plist，路径级缓存）
+static NSString *LKTBundleIDFromAppIconPath(NSString *path) {
+    if (![path isKindOfClass:[NSString class]] || path.length == 0) return nil;
+    id cached = nil;
+    @synchronized([NSValue class]) { cached = gAppIconPathCache[path]; }
+    if (cached) return [cached isKindOfClass:[NSString class]] ? cached : nil;
+    NSString *bid = nil;
+    @try {
+        NSArray *parts = [path pathComponents];
+        NSString *appName = nil;
+        for (NSString *p in parts) {
+            if ([p hasSuffix:@".app"]) { appName = p; break; }
+        }
+        if (appName.length) {
+            NSRange r = [path rangeOfString:appName options:NSBackwardsSearch];
+            if (r.location != NSNotFound) {
+                NSString *appDir = [path substringToIndex:r.location + r.length];
+                NSString *infoPath = [appDir stringByAppendingPathComponent:@"Info.plist"];
+                NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:infoPath];
+                id b = info[@"CFBundleIdentifier"];
+                if ([b isKindOfClass:[NSString class]] && [(NSString *)b length] > 0) bid = (NSString *)b;
+            }
+        }
+    } @catch (NSException *e) { bid = nil; }
+    @synchronized([NSValue class]) {
+        if (!gAppIconPathCache) gAppIconPathCache = [NSMutableDictionary dictionary];
+        if (gAppIconPathCache.count > 600) [gAppIconPathCache removeAllObjects];
+        gAppIconPathCache[path] = bid ?: (id)[NSNull null];
+    }
+    return bid;
+}
+
+// 按 App bundle 内图标文件路径取主题图标（锁屏/通知/灵动岛底层出口）
+static UIImage *LKTThemedIconForAppIconPath(NSString *path) {
+    if (!gEnabled || gPanelBypass || tLKTLoading) return nil;
+    if (!LKTIsAppIconResourceName(path)) return nil;
+    NSString *bid = LKTBundleIDFromAppIconPath(path);
+    if (bid.length == 0) return nil;
+    UIImage *t = nil;
+    @try { t = LKTThemedIconForBid(bid); } @catch (NSException *e) { t = nil; }
+    LKTStat(@"ui.lockAppIcon:", t != nil);
+    return t;
+}
+
+// 按资源名 + bundleID 取主题 App 图标「路径」（NSBundle pathForResource 出口，SnowBoard 主路）
+static NSString *LKTThemeIconPathForAppIconName(NSString *name, NSString *bid) {
+    if (!gEnabled || gPanelBypass) return nil;
+    if (!LKTIsAppIconResourceName(name)) return nil;
+    if (![bid isKindOfClass:[NSString class]] || bid.length == 0) return nil;
+    NSString *p = gIconIndex[bid.lowercaseString];
+    if (!p) return nil;
+    LKTStat(@"ui.lockIconPath:", YES);
+    return p;
+}
+
 + (UIImage *)imageWithContentsOfFile:(NSString *)path {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
     LKTNoProbeGuard _lktNoProbe;
     if (!tLKTLoading) {
         UIImage *t = LKTSystemImageForPath(path);
+        // v1.7.98：锁屏/通知/灵动岛 App 图标走 App bundle 内文件路径，系统路径索引查不到，
+        // 这里按 bundleID 从主题图标索引兜底（返回普通 UIImage，系统自己构造图标，不注销）
+        if (!t) t = LKTThemedIconForAppIconPath(path);
         LKTStat(@"ui.imageWithContentsOfFile:", t != nil);
         LKTNoteUIReq(@"file", path.lastPathComponent, t != nil);
         LKTNoteUIPath(path, t != nil, @"file");
@@ -4778,6 +5059,7 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
     LKTNoProbeGuard _lktNoProbe;
     if (!tLKTLoading) {
         UIImage *t = LKTSystemImageForPath(path);
+        if (!t) t = LKTThemedIconForAppIconPath(path);
         LKTStat(@"ui.imageAtPath:", t != nil);
         LKTNoteUIReq(@"atPath", path.lastPathComponent, t != nil);
         LKTNoteUIPath(path, t != nil, @"atPath");
@@ -4804,6 +5086,7 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
     LKTNoProbeGuard _lktNoProbe;
     if (!tLKTLoading) {
         UIImage *t = LKTSystemImageForPath(path);
+        if (!t) t = LKTThemedIconForAppIconPath(path);
         LKTStat(@"ui.initWithContentsOfFile:", t != nil);
         LKTNoteUIPath(path, t != nil, @"init");
         if (t) {
@@ -4882,6 +5165,10 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
     if (gEnabled) {
         NSString *bid = nil;
         @try { bid = self.bundleIdentifier; } @catch (NSException *e) { (void)e; }
+        // v1.7.98：锁屏/通知/灵动岛 App 图标——App bundle 用 pathForResource 找 AppIcon*.png，
+        // 直接返回主题图标路径（SnowBoard 主路），由系统按该路径加载并构造图标，不注销。
+        NSString *appIconPath = LKTThemeIconPathForAppIconName(name, bid);
+        if (appIconPath) return appIconPath;
         if (LKTShouldLookupThemedResource(name, ext)) {
             NSString *p = LKTThemedBundleResourcePath(name, ext, bid);
             LKTStat(@"ui.pathForResource:", p != nil);
@@ -4898,13 +5185,17 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
     LKTNoProbeGuard _lktNoProbe;
-    if (gEnabled && LKTShouldLookupThemedResource(name, ext)) {
+    if (gEnabled) {
         NSString *bid = nil;
         @try { bid = self.bundleIdentifier; } @catch (NSException *e) { (void)e; }
-        NSString *p = LKTThemedBundleResourcePath(name, ext, bid);
-        LKTStat(@"ui.pathForResourceInDir:", p != nil);
-        LKTNoteUIReq(@"resDir", LKTResourceReqLabel(bid, name, ext), p != nil);
-        if (p) return p;
+        NSString *appIconPath = LKTThemeIconPathForAppIconName(name, bid);
+        if (appIconPath) return appIconPath;
+        if (LKTShouldLookupThemedResource(name, ext)) {
+            NSString *p = LKTThemedBundleResourcePath(name, ext, bid);
+            LKTStat(@"ui.pathForResourceInDir:", p != nil);
+            LKTNoteUIReq(@"resDir", LKTResourceReqLabel(bid, name, ext), p != nil);
+            if (p) return p;
+        }
     }
     return %orig;
 }
@@ -4915,6 +5206,8 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
     if (gEnabled) {
         NSString *bid = nil;
         @try { bid = self.bundleIdentifier; } @catch (NSException *e) { (void)e; }
+        NSString *appIconPath = LKTThemeIconPathForAppIconName(name, bid);
+        if (appIconPath) return [NSURL fileURLWithPath:appIconPath];
         if (LKTShouldLookupThemedResource(name, ext)) {
             NSString *p = LKTThemedBundleResourcePath(name, ext, bid);
             LKTStat(@"ui.URLForResource:", p != nil);
