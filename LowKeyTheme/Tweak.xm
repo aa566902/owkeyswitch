@@ -37,7 +37,7 @@ extern char **environ;
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.73"
+#define LKT_VERSION           "1.7.74"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -491,7 +491,11 @@ static NSArray<NSString *> *LKTThemeDirectoryList(void) {
     if (mb.length) {
         NSString *md = [mb stringByAppendingPathComponent:@"Themes"];
         BOOL isDir = NO;
-        if ([fm fileExistsAtPath:md isDirectory:&isDir] && isDir) [dirs addObject:md];
+        if ([fm fileExistsAtPath:md isDirectory:&isDir] && isDir) {
+            // v1.7.74：沙盒 App 始终优先使用自己容器内的镜像主题（一定可读、且与预热的索引缓存路径一致）
+            if (!gCoreProc) [dirs insertObject:md atIndex:0];
+            else [dirs addObject:md];
+        }
     }
     return dirs;
 }
@@ -1133,6 +1137,203 @@ static UIImage *LKTLoadImageAtPath(NSString *path, BOOL isIcon) {
     return out;
 }
 
+// ---------- v1.7.74：主题索引磁盘缓存（修复打开电话/设置/其它 App 白屏闪一下） ----------
+// 旧版每个进程启动时（%ctor 内、main 之前，主线程同步）都会把 4 个主题目录完整的
+// 递归扫描一遍（1500+ UI 图、1000+ 图标、200+ bundle、mask 等，逐文件 stat），
+// 冷启动耗时约 1 秒，App 只能停在白色 LaunchScreen —— 表现为打开任何 App 都闪白屏。
+// 现在：SpringBoard 构建索引后把结果写成二进制 plist 缓存，并把路径重映射后预热到
+// 已镜像过的各个 App 容器；App 启动时直接读缓存（1 次文件读取），签名一致就完全跳过扫描。
+#define LKT_INDEX_CACHE_NAME @"uiindex.cache.plist"
+static NSString *LKTIndexCacheFilePath(void) {
+    if (!gCoreProc) {
+        NSString *mb = LKTMirrorBaseDir();
+        if (mb.length) return [mb stringByAppendingPathComponent:LKT_INDEX_CACHE_NAME];
+    }
+    return [@"/var/jb/Library/LowKeyTheme" stringByAppendingPathComponent:LKT_INDEX_CACHE_NAME];
+}
+
+static NSString *LKTIndexCacheSignature(NSArray<NSString *> *roots) {
+    NSMutableArray<NSString *> *parts = [NSMutableArray arrayWithObject:@"lkt-uiindex-v1"];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSArray<NSString *> *subs = @[@"theme.plist", @"UI", @"UIImages", @"Bundles", @"Folders",
+                                  @"IconBundles", @"Icons", @"Mask", @"Masks", @"IconMask", @"MaskImages"];
+    for (NSString *root in roots) {
+        NSDictionary *ra = [fm attributesOfItemAtPath:root error:NULL];
+        NSDate *rm = [ra isKindOfClass:[NSDictionary class]] ? ra[NSFileModificationDate] : nil;
+        [parts addObject:[NSString stringWithFormat:@"%@@%.0f", root ?: @"",
+                          (double)(rm ? [rm timeIntervalSince1970] : 0.0)]];
+        for (NSString *sub in subs) {
+            NSDictionary *a = [fm attributesOfItemAtPath:[root stringByAppendingPathComponent:sub] error:NULL];
+            if ([a isKindOfClass:[NSDictionary class]]) {
+                NSDate *m = a[NSFileModificationDate];
+                unsigned long long sz = [a[NSFileSize] unsignedLongLongValue];
+                [parts addObject:[NSString stringWithFormat:@"%@=%.0f:%llu", sub,
+                                  (double)(m ? [m timeIntervalSince1970] : 0.0), sz]];
+            } else {
+                [parts addObject:[sub stringByAppendingString:@"=-"]];
+            }
+        }
+    }
+    return [parts componentsJoinedByString:@"|"];
+}
+
+static NSDictionary *LKTIndexCacheLoad(NSArray<NSString *> *roots, NSString **outSig) {
+    @try {
+        NSString *sig = LKTIndexCacheSignature(roots);
+        if (outSig) *outSig = sig;
+        NSData *data = [NSData dataWithContentsOfFile:LKTIndexCacheFilePath()
+                                             options:NSDataReadingMappedIfSafe error:NULL];
+        if (!data || data.length < 64) return nil;
+        id pl = [NSPropertyListSerialization propertyListWithData:data
+                                                         options:NSPropertyListImmutable
+                                                           format:NULL error:NULL];
+        if (![pl isKindOfClass:[NSDictionary class]]) return nil;
+        NSDictionary *d = (NSDictionary *)pl;
+        if (![d[@"sig"] isKindOfClass:[NSString class]] ||
+            ![(NSString *)d[@"sig"] isEqualToString:sig]) return nil;
+        if (![d[@"roots"] isKindOfClass:[NSArray class]] ||
+            ![(NSArray *)d[@"roots"] isEqualToArray:roots]) return nil;
+        for (NSString *k in @[@"icon", @"uiGlobal", @"uiBundles", @"uiFolders", @"masks"]) {
+            if (![d[k] isKindOfClass:[NSDictionary class]]) return nil;
+        }
+        return d;
+    } @catch (NSException *e) { return nil; }
+}
+
+static void LKTIndexCacheSave(NSDictionary *cache) {
+    @try {
+        if (![cache isKindOfClass:[NSDictionary class]]) return;
+        NSString *path = LKTIndexCacheFilePath();
+        if (path.length == 0) return;
+        [[NSFileManager defaultManager] createDirectoryAtPath:[path stringByDeletingLastPathComponent]
+                                  withIntermediateDirectories:YES attributes:nil error:NULL];
+        NSData *data = [NSPropertyListSerialization dataWithPropertyList:cache
+                                                                  format:NSPropertyListBinaryFormat_v1_0
+                                                                 options:0 error:NULL];
+        if (data.length > 0) [data writeToFile:path options:NSDataWritingAtomic error:NULL];
+    } @catch (NSException *e) { (void)e; }
+}
+
+static NSDictionary *LKTCurrentIndexCacheDict(NSString *sig, NSArray<NSString *> *roots) {
+    return @{ @"sig": sig ?: @"",
+              @"roots": roots ?: @[],
+              @"icon": gIconIndex ?: @{},
+              @"uiGlobal": gUIGlobalIndex ?: @{},
+              @"uiBundles": gUIBundleIndex ?: @{},
+              @"uiFolders": gUIFoldersIndex ?: @{},
+              @"masks": gMaskIndex ?: @{} };
+}
+
+static void LKTApplyCachedIndex(NSDictionary *d) {
+    gIconIndex = [d[@"icon"] copy];
+    gUIGlobalIndex = [d[@"uiGlobal"] copy];
+    gUIBundleIndex = [d[@"uiBundles"] copy];
+    gUIFoldersIndex = [d[@"uiFolders"] copy];
+    gMaskIndex = [d[@"masks"] copy];
+    NSMutableDictionary<NSString *, NSString *> *bn = [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSString *, NSString *> *fn = [NSMutableDictionary dictionary];
+    for (NSString *k in gUIBundleIndex) {
+        NSString *n1 = LKTAppNorm(k);
+        if (n1.length && !bn[n1]) bn[n1] = k;
+        NSString *base = k;
+        for (NSString *suf in @[@".app", @".bundle", @".framework"]) {
+            if ([base hasSuffix:suf]) { base = [base substringToIndex:base.length - suf.length]; break; }
+        }
+        NSString *n2 = LKTAppNorm(base);
+        if (n2.length && !bn[n2]) bn[n2] = k;
+    }
+    for (NSString *k in gUIFoldersIndex) {
+        NSString *n1 = LKTAppNorm(k);
+        if (n1.length && !fn[n1]) fn[n1] = k;
+        NSString *base = k;
+        for (NSString *suf in @[@".app", @".bundle", @".framework"]) {
+            if ([base hasSuffix:suf]) { base = [base substringToIndex:base.length - suf.length]; break; }
+        }
+        NSString *n2 = LKTAppNorm(base);
+        if (n2.length && !fn[n2]) fn[n2] = k;
+    }
+    gBundleNormMap = [bn copy];
+    gFolderNormMap = [fn copy];
+    if (gAppKeyCache) { @synchronized(gAppKeyCache) { [gAppKeyCache removeAllObjects]; } }
+    gSortedBundleIDs = [[[gUIBundleIndex allKeys] sortedArrayUsingSelector:@selector(compare:)] copy];
+    @synchronized([NSValue class]) { [gPathCache removeAllObjects]; }
+    gDiagMaskFiles = gMaskIndex.count
+        ? [[[gMaskIndex allValues] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@" | "]
+        : nil;
+}
+
+// SpringBoard 专用：把当前已构建好的索引路径重映射到某个 App 容器镜像目录并写缓存，
+// 让该 App 下次冷启动直接命中缓存，不必自己扫描主题目录。
+static void LKTWriteMirrorIndexCacheForContainer(NSString *container) {
+    if (![gProcName isEqualToString:@"SpringBoard"]) return;
+    if (gThemeRoots.count == 0 || !gIconIndex) return;
+    @try {
+        NSString *mb = [container stringByAppendingPathComponent:@"Library/Caches/LowKeyTheme"];
+        NSString *themesDir = [mb stringByAppendingPathComponent:@"Themes"];
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSMutableArray<NSString *> *mRoots = [NSMutableArray array];
+        NSMutableArray<NSArray<NSString *> *> *pairs = [NSMutableArray array];
+        for (NSString *root in gThemeRoots) {
+            NSString *mr = [themesDir stringByAppendingPathComponent:root.lastPathComponent];
+            BOOL isDir = NO;
+            if (![fm fileExistsAtPath:mr isDirectory:&isDir] || !isDir) return;
+            [mRoots addObject:mr];
+            [pairs addObject:@[root, mr]];
+        }
+        NSString *sig = LKTIndexCacheSignature(mRoots);
+        NSDictionary *(^remap)(NSDictionary *) = ^NSDictionary *(NSDictionary *src) {
+            if (![src isKindOfClass:[NSDictionary class]]) return @{};
+            NSMutableDictionary *out = [NSMutableDictionary dictionaryWithCapacity:src.count];
+            for (id k in src) {
+                id v = src[k];
+                if ([v isKindOfClass:[NSString class]]) {
+                    NSString *str = v;
+                    for (NSArray<NSString *> *p in pairs) {
+                        NSString *from = p[0], *to = p[1];
+                        if ([str hasPrefix:from]) {
+                            str = [to stringByAppendingString:[str substringFromIndex:from.length]];
+                            break;
+                        }
+                    }
+                    out[k] = str;
+                } else if ([v isKindOfClass:[NSDictionary class]]) {
+                    NSMutableDictionary *sub = [NSMutableDictionary dictionary];
+                    for (id k2 in (NSDictionary *)v) {
+                        id v2 = ((NSDictionary *)v)[k2];
+                        if ([v2 isKindOfClass:[NSString class]]) {
+                            NSString *str = v2;
+                            for (NSArray<NSString *> *p in pairs) {
+                                if ([str hasPrefix:p[0]]) {
+                                    str = [p[1] stringByAppendingString:[str substringFromIndex:p[0].length]];
+                                    break;
+                                }
+                            }
+                            sub[k2] = str;
+                        } else if (v2) sub[k2] = v2;
+                    }
+                    out[k] = sub;
+                } else if (v) out[k] = v;
+            }
+            return out;
+        };
+        NSDictionary *cache = @{ @"sig": sig,
+                                 @"roots": mRoots,
+                                 @"icon": remap(gIconIndex),
+                                 @"uiGlobal": remap(gUIGlobalIndex),
+                                 @"uiBundles": remap(gUIBundleIndex),
+                                 @"uiFolders": remap(gUIFoldersIndex),
+                                 @"masks": remap(gMaskIndex ?: @{}) };
+        NSData *data = [NSPropertyListSerialization dataWithPropertyList:cache
+                                                                  format:NSPropertyListBinaryFormat_v1_0
+                                                                 options:0 error:NULL];
+        if (data.length > 0) {
+            [fm createDirectoryAtPath:mb withIntermediateDirectories:YES attributes:nil error:NULL];
+            [data writeToFile:[mb stringByAppendingPathComponent:LKT_INDEX_CACHE_NAME]
+                      options:NSDataWritingAtomic error:NULL];
+        }
+    } @catch (NSException *e) { (void)e; }
+}
+
 // ---------- 配置加载 ----------
 static void LKTLoadConfig(void) {
     gDiagEnabled = LKTReadBool(CFSTR("Diagnostics")) && gCoreProc;
@@ -1210,6 +1411,12 @@ static void LKTLoadConfig(void) {
     gColors = mergedColors.count ? mergedColors : nil;
     gEnabled = roots.count > 0;
 
+    // v1.7.74：命中去重索引缓存则直接恢复索引，跳过下面整套目录递归扫描（修复冷启动白屏）。
+    NSString *idxSig = nil;
+    NSDictionary *idxCache = roots.count ? LKTIndexCacheLoad(roots, &idxSig) : nil;
+    if (idxCache) {
+        LKTApplyCachedIndex(idxCache);
+    } else {
     // 合并所有已启动主题/资源包：后启动的同名资源覆盖先启动的。
     NSMutableDictionary<NSString *, NSString *> *paths = [NSMutableDictionary dictionary];
     NSMutableDictionary<NSString *, NSString *> *uiGlobal = [NSMutableDictionary dictionary];
@@ -1330,6 +1537,9 @@ static void LKTLoadConfig(void) {
     gDiagMaskFiles = gMaskIndex.count
         ? [[[gMaskIndex allValues] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@" | "]
         : nil;
+    // 扫描完成后写入二进制索引缓存（下次启动直接命中）
+    if (roots.count) LKTIndexCacheSave(LKTCurrentIndexCacheDict(idxSig, roots));
+    }
 
     gDiagClock = nil;
     gReloadCount++;
@@ -1517,6 +1727,7 @@ static void LKTRefreshMirrors(BOOL onlyRequested) {
         NSFileManager *fm = [NSFileManager defaultManager];
         for (NSString *c in containers) {
             LKTMirrorContainer(c, roots, sig);
+            LKTWriteMirrorIndexCacheForContainer(c);
             if (onlyRequested) {
                 NSString *base = [c stringByAppendingPathComponent:@"Library/Caches/LowKeyTheme"];
                 [fm removeItemAtPath:[base stringByAppendingPathComponent:@".need_mirror"] error:NULL];
@@ -1542,6 +1753,14 @@ static void LKTInstallMirrorServer(void) {
     CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
         LKTMirrorReqNotification, CFSTR(LKT_MIRROR_REQ_NAME), NULL,
         CFNotificationSuspensionBehaviorDeliverImmediately);
+    // v1.7.74：SpringBoard 刚构建完索引就立刻把缓存预热到所有已镜像过的 App 容器，
+    // 这样升级后第一次打开 App 也能直接命中缓存（不用等 3 秒后的完整镜像刷新）。
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        @autoreleasepool {
+            NSArray<NSString *> *cs = LKTMirrorContainers(NO);
+            for (NSString *c in cs) LKTWriteMirrorIndexCacheForContainer(c);
+        }
+    });
     // 启动稳定后同步之前已经镜像过的 App 容器（主题/版本可能已更新）
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)),
                    dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW, 0), ^{
