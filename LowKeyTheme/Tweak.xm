@@ -33,7 +33,7 @@
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.45"
+#define LKT_VERSION           "1.7.46"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -2164,6 +2164,41 @@ static UIImage *LKTTemplateAwareResult(UIImage *themed, UIImage *orig) {
 // 控制中心顶部的闹钟、方向锁等模块图标走 CoreUI/CUINamedImage 或系统符号路径加载，拿到的原图
 // orig 可能不是 AlwaysTemplate 或为 nil，1.7.41 只按 orig.renderingMode 判断会漏掉，主题 PNG 被按
 // 黑色像素直接绘制（深色圆底上几乎看不见）。这里按资源名识别 CoreGlyphs 符号并强制 AlwaysTemplate。
+// v1.7.46：上一版只查主题 Bundles/com.apple.coreglyphs 的索引，但主题把 alarm/lock.rotation 放在
+// 全局 UIImages 目录（不在 coreglyphs 子目录），导致 1.7.45 的符号判定漏掉这两个图标，仍然被当成
+// 普通 PNG 画成深色。这里补充：① 系统级状态栏占位符号名白名单；② 运行时用 systemImageNamed:
+// 探测该名字是否是 SF Symbol（SF Symbol 在系统里一律是模板图），结果缓存避免重复开销。
+// 调用点都在 hook 内（tLKTInHook 已置位），嵌套调用 systemImageNamed: 会直接走 %orig 不会递归。
+static BOOL LKTNameIsSystemSymbol(NSString *name) {
+    if (![name isKindOfClass:[NSString class]] || name.length == 0) return NO;
+    NSString *lo = name.lowercaseString;
+    static NSMutableDictionary<NSString *, NSNumber *> *cache = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{ cache = [NSMutableDictionary dictionary]; });
+    @synchronized(cache) {
+        NSNumber *v = cache[lo];
+        if (v) return v.boolValue;
+    }
+    BOOL isSym = NO;
+    if ([lo isEqualToString:@"alarm"] || [lo isEqualToString:@"alarm.fill"] ||
+        [lo hasPrefix:@"alarm."] || [lo hasPrefix:@"lock.rotation"] ||
+        [lo hasPrefix:@"baralarm"] || [lo hasPrefix:@"barrotat"] ||
+        [lo hasPrefix:@"rotationlock"]) {
+        isSym = YES;
+    } else if (tLKTInHook) {
+        @try {
+            if ([UIImage respondsToSelector:@selector(systemImageNamed:)]) {
+                if ([UIImage systemImageNamed:name]) isSym = YES;
+            }
+        } @catch (NSException *e) { (void)e; }
+    }
+    @synchronized(cache) {
+        if (cache.count > 4000) [cache removeAllObjects];
+        cache[lo] = @(isSym);
+    }
+    return isSym;
+}
+
 static BOOL LKTIsCoreGlyphsSymbolName(NSString *name) {
     if (![name isKindOfClass:[NSString class]] || name.length == 0) return NO;
     NSString *key = LKTNormalizeIconName(name);
@@ -2175,6 +2210,11 @@ static BOOL LKTIsCoreGlyphsSymbolName(NSString *name) {
         NSString *alt = [@"~" stringByAppendingString:LKTStripSep(key)];
         if (m[alt]) return YES;
     }
+    // 主题全局 UIImages 里的系统符号：索引里能命中 + 运行时确认是 SF Symbol（或状态栏白名单）
+    if (gUIGlobalIndex[key] || gUIGlobalIndex[[@"~" stringByAppendingString:LKTStripSep(key)]]) {
+        if (LKTNameIsSystemSymbol(name)) return YES;
+    }
+    if (LKTNameIsSystemSymbol(name)) return YES;
     return NO;
 }
 
