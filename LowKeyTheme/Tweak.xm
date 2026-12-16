@@ -37,7 +37,7 @@ extern char **environ;
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.62"
+#define LKT_VERSION           "1.7.63"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -2264,7 +2264,9 @@ static UIImage *LKTTemplateAwareResultOpt(UIImage *themed, UIImage *orig, BOOL k
             // 兼容参考插件里通话界面图标偏大的观感。
             // v1.7.61：keepNatural（通话/InCallService）时任何方向都不缩放，完全按主题素材自然尺寸，
             // 与参考插件/SnowBoard 直接显示主题素材一致。
-            BOOL tooSmall = (!keepNatural && tw < ow - 0.5 && th < oh - 0.5);
+            // v1.7.63：即使 keepNatural（通话），主题素材比系统原图小时仍放大到原图尺寸
+            // （如 circle.fill 主题 22.7pt vs 系统 28.7pt），比系统原图大的保持主题自然尺寸不缩小。
+            BOOL tooSmall = (tw < ow - 0.5 && th < oh - 0.5);
             // v1.7.55：通话界面保持主题素材自然尺寸（参考插件同款），不因比系统原图大而缩小
             BOOL tooBig = (!keepNatural && !gCallProcess && rmax > 1.6 && rmin > 1.3);
             if (tooSmall || tooBig) out = LKTScaleToFitSize(themed, orig.size);
@@ -2387,6 +2389,37 @@ static BOOL LKTIsCoreGlyphsSymbolName(NSString *name) {
     return NO;
 }
 
+#include <objc/runtime.h>
+static const char kLKTSymOrigKey = 0;
+static const char kLKTSymNameKey = 0;
+static BOOL LKTIsPureInCallProcess(void) {
+    if ([gProcName rangeOfString:@"InCall"].location != NSNotFound) return YES;
+    if ([gMainBid rangeOfString:@"InCall"].location != NSNotFound) return YES;
+    return NO;
+}
+static UIImage *LKTTagSymbolResult(UIImage *img, UIImage *origSym, NSString *name) {
+    if (!img || !origSym) return img;
+    if (!LKTIsPureInCallProcess()) return img;
+    @try {
+        if (![origSym respondsToSelector:@selector(isSymbolImage)] || !origSym.isSymbolImage) return img;
+        UIImage *uniq = img;
+        if (img.CGImage) {
+            UIImage *copy = [UIImage imageWithCGImage:img.CGImage scale:img.scale orientation:img.imageOrientation];
+            if (copy) {
+                if (img.renderingMode == UIImageRenderingModeAlwaysTemplate) {
+                    UIImage *tpl = [copy imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+                    if (tpl) copy = tpl;
+                }
+                uniq = copy;
+            }
+        }
+        objc_setAssociatedObject(uniq, &kLKTSymOrigKey, origSym, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (name.length > 0) objc_setAssociatedObject(uniq, &kLKTSymNameKey, name, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return uniq;
+    } @catch (NSException *e) { (void)e; }
+    return img;
+}
+
 static UIImage *LKTThemedUIImage(NSString *name, UIImage *themed, UIImage *orig) {
     if (!themed) return nil;
     if (orig && ![orig isKindOfClass:[UIImage class]]) orig = nil;
@@ -2399,6 +2432,7 @@ static UIImage *LKTThemedUIImage(NSString *name, UIImage *themed, UIImage *orig)
         } @catch (NSException *e) { (void)e; }
     }
     if (origSymbol || LKTIsCoreGlyphsSymbolName(name)) out = LKTMakeTemplateImage(out);
+    if (origSymbol) out = LKTTagSymbolResult(out, orig, name);
     LKTLogCallIcon(@"themedUI", name, themed, orig, out);
     return out;
 }
@@ -2413,6 +2447,7 @@ static UIImage *LKTThemedSymbolImage(NSString *name, UIImage *themed, UIImage *o
         // v1.7.55/1.7.56：通话界面按主题素材自然尺寸显示（比系统原图小才放大，偏大保持原样）
         UIImage *fit = LKTTemplateAwareResultOpt(themed, orig, YES);
         UIImage *r = LKTMakeTemplateImage(fit);
+        r = LKTTagSymbolResult(r, orig, name);
         LKTLogCallIcon(@"themedSym", name, themed, orig, r);
         return r;
     }
@@ -2426,10 +2461,17 @@ static UIImage *LKTThemedSymbolImage(NSString *name, UIImage *themed, UIImage *o
     }
     if (!out) out = themed;
     UIImage *r = LKTMakeTemplateImage(out);
+    r = LKTTagSymbolResult(r, orig, name);
     LKTLogCallIcon(@"themedSym2", name, themed, orig, r);
     return r;
 }
 
+// v1.7.63：InCallService 里的按钮图标是 SF Symbol（systemImageNamed:/imageNamed: 得到的是
+// 带 symbol 元数据的图，天然尺寸仅 17x20 之类）。UIKit 之后会按按钮的 symbol configuration
+// （pointSize/weight）再渲染放大；我们把主题素材换成普通位图后不再响应 symbol configuration，
+// 于是画出来只有 17x20，看起来比参考插件小。这里给主题结果打上「原始 SF Symbol」标记，
+// 并在 UIImage -imageByApplyingSymbolConfiguration: 被调用时，按系统符号配置后的尺寸等比缩放
+// 主题位图，从而与参考插件显示大小一致。仅对 InCallService 进程启用，避免影响键盘工具栏等。
 // v1.7.51：扩展进程（light process）专用收尾：只在主题图比系统原图大时缩回原图尺寸（小图标），
 // 保持原有内存保护；符号仍强制模板渲染。
 static BOOL LKTAllowLightOrigLookup(CGSize sz) {
@@ -3603,6 +3645,37 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
 
 // ================= 图标：UIKit 图片层（SnowBoard Snowboard.dylib 同款） =================
 %hook UIImage
+// v1.7.63：主题位图响应 SF Symbol configuration（仅 InCallService 内打了标记的图）。
+- (UIImage *)imageByApplyingSymbolConfiguration:(id)configuration {
+    if (tLKTInHook) return %orig;
+    UIImage *origSym = objc_getAssociatedObject(self, &kLKTSymOrigKey);
+    if (!origSym) return %orig;
+    LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
+    UIImage *out = self;
+    CGSize target = CGSizeZero;
+    @try {
+        UIImage *cfgSym = nil;
+        if (configuration) cfgSym = [origSym imageByApplyingSymbolConfiguration:configuration];
+        else cfgSym = origSym;
+        if (cfgSym && [cfgSym isKindOfClass:[UIImage class]]) target = cfgSym.size;
+        if (target.width > 1.0 && target.height > 1.0 &&
+            (fabs(self.size.width - target.width) > 0.5 || fabs(self.size.height - target.height) > 0.5)) {
+            UIImage *scaled = LKTScaleToFitSize(self, target);
+            if (scaled && scaled != self) {
+                NSString *nm = objc_getAssociatedObject(self, &kLKTSymNameKey);
+                UIImage *retagged = LKTTagSymbolResult(scaled, origSym, nm);
+                if (retagged) scaled = retagged;
+                out = scaled;
+            }
+        }
+    } @catch (NSException *e) { (void)e; }
+    if (out != self) {
+        NSString *nm = objc_getAssociatedObject(self, &kLKTSymNameKey);
+        LKTLogCallIconSizes(@"symApply", nm ?: @"(nil)", self.size, target, out.size);
+    }
+    return out;
+}
 // v1.7.40：UIKit 内部构造系统预置图标时会走 _initWithFilledSystemImageNamed:fillColor:symbolColor:withName:
 // （例如 +[UIImage checkmarkImage]，Filza 多选全选、键盘剪贴板面板都会触发）。
 // 它内部会再调用 systemImageNamed:/imageNamed: 取 SF Symbol 底层素材；如果这些调用被我们的
