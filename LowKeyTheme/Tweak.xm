@@ -14,6 +14,7 @@
 #include <execinfo.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 
 #define LKT_PREFS_ID   CFSTR("com.yg.lowkeytheme")
 #define LKT_STATE_NAME        "com.yg.lowkeytheme.state"
@@ -33,7 +34,7 @@
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.57"
+#define LKT_VERSION           "1.7.58"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -2207,6 +2208,10 @@ static BOOL LKTIsCallUISymbolName(NSString *name) {
     if ([lo hasPrefix:@"person.crop.circle"]) return YES;
     if ([lo hasPrefix:@"phone"]) return YES;
     if ([lo hasPrefix:@"plus.circle"]) return YES;
+    if ([lo isEqualToString:@"plus"] || [lo hasPrefix:@"plus."]) return YES;
+    if ([lo isEqualToString:@"video"] || [lo hasPrefix:@"video."]) return YES;
+    if ([lo hasPrefix:@"waveform"]) return YES;
+    if ([lo hasPrefix:@"person.badge.plus"]) return YES;
     if ([lo hasPrefix:@"record"]) return YES;
     if ([lo hasPrefix:@"smallcircle.fill.circle"]) return YES;
     return NO;
@@ -2217,6 +2222,9 @@ static BOOL LKTIsCallUISymbolName(NSString *name) {
 // 也识别为通话素材，在 SpringBoard/InCallService 中保持自然尺寸。
 static BOOL LKTIsCallRelatedThemeName(NSString *name) {
     if (!LKTInCallProcess()) return NO;
+    // 通话界面进程本身（InCallService）全部按主题自然尺寸显示，与参考插件一致
+    if (gCallProcess && ([gProcName rangeOfString:@"InCall"].location != NSNotFound ||
+                         [gMainBid rangeOfString:@"InCall"].location != NSNotFound)) return YES;
     if (LKTIsCallUISymbolName(name)) return YES;
     NSString *k = LKTNormalizeIconName(name);
     if (k.length == 0) return NO;
@@ -4819,6 +4827,28 @@ static void LKTScheduleIconEditHookRetry(int tries) {
     });
 }
 
+// v1.7.58：InCallService（通话界面）是常驻进程，安装新版后“重启桌面”不会让它重新加载
+// 插件，导致通话界面一直停留在旧版本（如 1.7.51）。这里在 SpringBoard 启动时检测到插件
+// 版本变化，主动结束旧的 InCallService，让它按需重启并加载新版。
+static void LKTKillProcessNamed(const char *name) {
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0};
+    size_t sz = 0;
+    if (sysctl(mib, 4, NULL, &sz, NULL, 0) != 0 || sz == 0) return;
+    struct kinfo_proc *procs = (struct kinfo_proc *)malloc(sz);
+    if (!procs) return;
+    if (sysctl(mib, 4, procs, &sz, NULL, 0) == 0) {
+        int n = (int)(sz / sizeof(struct kinfo_proc));
+        for (int i = 0; i < n; i++) {
+            const char *pn = procs[i].kp_proc.p_comm;
+            if (pn && strcmp(pn, name) == 0) {
+                pid_t pid = procs[i].kp_proc.p_pid;
+                if (pid > 1 && pid != getpid()) kill(pid, SIGKILL);
+            }
+        }
+    }
+    free(procs);
+}
+
 %ctor {
     @autoreleasepool {
         gProcName = [[NSProcessInfo processInfo] processName] ?: @"unknown";
@@ -4942,6 +4972,19 @@ static void LKTScheduleIconEditHookRetry(int tries) {
         }
         LKTLoadConfig();
         if ([gProcName isEqualToString:@"SpringBoard"]) {
+            @try {
+                if (gEnabled) {
+                    NSString *vf = @"/var/jb/Library/LowKeyTheme/.applied_version";
+                    NSString *old = [NSString stringWithContentsOfFile:vf
+                                                              encoding:NSUTF8StringEncoding error:NULL];
+                    old = [old stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+                    if (!old || ![old isEqualToString:@LKT_VERSION]) {
+                        LKTKillProcessNamed("InCallService");
+                    }
+                    [[NSString stringWithFormat:@"%s", LKT_VERSION] writeToFile:vf
+                        atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+                }
+            } @catch (NSException *e) { (void)e; }
             LKTInstallMirrorServer();
             LKTInstallIconEditHooks();
             if (!gIconEditHooksInited) LKTScheduleIconEditHookRetry(40);
