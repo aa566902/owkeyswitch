@@ -37,7 +37,7 @@ extern char **environ;
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.76"
+#define LKT_VERSION           "1.7.77"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -6002,13 +6002,13 @@ static void LKTRestartInCallService(const char *tag) {
             LKTRequestAppMirror();
         }
         if (gDiagEnabled && !gDiagTimer) {
-            // 诊断开启时每 2 秒在主队列刷新一次诊断文件，避免统计长期停留在启动早期
+            // v1.7.77：诊断刷新间隔由 2 秒放宽到 6 秒，降低 SpringBoard/设置进程常驻 CPU 占用
             dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
                                                              dispatch_get_main_queue());
             if (timer) {
                 dispatch_source_set_timer(timer,
-                    dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
-                    (uint64_t)(2.0 * NSEC_PER_SEC), (uint64_t)(0.5 * NSEC_PER_SEC));
+                    dispatch_time(DISPATCH_TIME_NOW, (int64_t)(6.0 * NSEC_PER_SEC)),
+                    (uint64_t)(6.0 * NSEC_PER_SEC), (uint64_t)(0.5 * NSEC_PER_SEC));
                 dispatch_source_set_event_handler(timer, ^{
                     LKTWriteDiag();
                 });
