@@ -38,7 +38,7 @@ extern char **environ;
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.101"
+#define LKT_VERSION           "1.7.102"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -3108,12 +3108,26 @@ static BOOL LKTIsStatusTinyIconName(NSString *name) {
     return NO;
 }
 
+static BOOL LKTIsRotationLockTinyIconName(NSString *name) {
+    NSString *k = LKTNormalizeIconName(name);
+    if (k.length == 0) k = name.lowercaseString;
+    return ([k isEqualToString:@"lock.rotation"] || [k hasPrefix:@"lock.rotation."] ||
+            [k hasPrefix:@"rotationlock"]);
+}
+
 static UIImage *LKTShrinkStatusTinyIcon(UIImage *img, NSString *name) {
     if (!img || !LKTIsStatusTinyIconName(name)) return img;
     CGSize sz = img.size;
     if (sz.width < 1.0 || sz.height < 1.0 || sz.width > 200.0 || sz.height > 200.0) return img;
+    // v1.7.102：状态栏里方向锁素材本身比闹钟大一圈（同样 0.85 后仍大 25%），
+    // 仅对状态栏的小尺寸方向锁再收一档到 0.675，使其视觉尺寸与闹钟一致；
+    // 控制中心磁贴用的是更大的那份素材（>24pt），保持 0.85 不变。
+    CGFloat factor = 0.85;
+    if (LKTIsRotationLockTinyIconName(name) && MAX(sz.width, sz.height) <= 24.0) {
+        factor = 0.675;
+    }
     BOOL wasTpl = (img.renderingMode == UIImageRenderingModeAlwaysTemplate);
-    UIImage *sc = LKTScaleToFitSize(img, CGSizeMake(sz.width * 0.85, sz.height * 0.85));
+    UIImage *sc = LKTScaleToFitSize(img, CGSizeMake(sz.width * factor, sz.height * factor));
     if (!sc || sc == img) return img;
     if (wasTpl && sc.renderingMode != UIImageRenderingModeAlwaysTemplate) {
         UIImage *tpl = [sc imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
