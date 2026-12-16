@@ -38,7 +38,7 @@ extern char **environ;
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.96"
+#define LKT_VERSION           "1.7.97"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -115,11 +115,11 @@ static UIImage *(*gOrigNCIconFn)(NSString *bid, long long format, long long styl
 static BOOL          gExtraUIKitHooksInited = NO;
 static BOOL          gEditControlHooksInited = NO;
 static BOOL          gShareUIHooksInited = NO;
-static BOOL          gShareActivityHooksInited = NO; // v1.7.96：UIActivity 分享面板图标 hook（独立组，所有进程安装）
-static BOOL          gShareCfgHooksInited = NO;      // v1.7.96：_UIActivityBundleImageConfiguration hook
-static BOOL          gAppProxyHooksInited = NO;      // v1.7.96：LSApplicationProxy 图标 hook
-static BOOL          gAPWUtilHooksInited = NO;       // v1.7.96：APWUtil 分享面板/预测 App 图标 hook
-static dispatch_source_t gShareHookTimer = NULL;     // v1.7.96：分享面板 hook 延迟安装定时器（所有进程）
+static BOOL          gShareActivityHooksInited = NO; // v1.7.97：UIActivity 分享面板图标 hook（独立组，所有进程安装）
+static BOOL          gShareCfgHooksInited = NO;      // v1.7.97：_UIActivityBundleImageConfiguration hook
+static BOOL          gAppProxyHooksInited = NO;      // v1.7.97：LSApplicationProxy 图标 hook
+static BOOL          gAPWUtilHooksInited = NO;       // v1.7.97：APWUtil 分享面板/预测 App 图标 hook
+static dispatch_source_t gShareHookTimer = NULL;     // v1.7.97：分享面板 hook 延迟安装定时器（所有进程）
 static volatile int  gPKEnterCount = 0;   // PKIconImageCache imageForKey: 进入次数（诊断 hook 是否生效）
 static volatile int  gTCEnterCount = 0;   // PSTableCell setIcon: 进入次数
 static volatile int  gTCNilCount = 0;     // setIcon 传入 nil 次数
@@ -2817,7 +2817,7 @@ static BOOL LKTNameIsSystemSymbol(NSString *name) {
         [lo hasPrefix:@"rotationlock"]) {
         isSym = YES;
     } else {
-        // v1.7.96：彻底移除运行时 [UIImage systemImageNamed:] 探测。
+        // v1.7.97：彻底移除运行时 [UIImage systemImageNamed:] 探测。
         // 该探测会重入 _UIAssetManager imageNamed:configuration: 并抢占 UIKit 内部资源锁，
         // 触发 _os_unfair_lock_recursive_abort（signal=5 注销，诊断已在 Filza 复现）。
         // SF Symbol 判定改用：白名单 + 主题 UIImages/coreglyphs 索引（LKTIsCoreGlyphsSymbolName
@@ -3967,7 +3967,7 @@ static NSArray<NSString *> *LKTActivityIdentifierCandidates(id obj) {
                 for (NSString *ik in @[@"bundleIdentifier", @"activityType", @"activityIdentifier"]) {
                     @try { add([inner valueForKey:ik]); } @catch (NSException *e) { (void)e; }
                 }
-                // v1.7.96：iOS 16 ShareUI 通过该方法返回分享目标的 bundleID
+                // v1.7.97：iOS 16 ShareUI 通过该方法返回分享目标的 bundleID
                 SEL bs = NSSelectorFromString(@"_bundleIdentifierForActivityImageCreation");
                 if ([inner respondsToSelector:bs]) {
                     @try { add(((id (*)(id, SEL))objc_msgSend)(inner, bs)); } @catch (NSException *e) { (void)e; }
@@ -3975,7 +3975,7 @@ static NSArray<NSString *> *LKTActivityIdentifierCandidates(id obj) {
             }
         } @catch (NSException *e) { (void)e; }
     }
-    // v1.7.96：iOS 16 相册/分享面板 activity 自身也用该方法提供 bundleID（SnowBoard 同款）
+    // v1.7.97：iOS 16 相册/分享面板 activity 自身也用该方法提供 bundleID（SnowBoard 同款）
     SEL selfBs = NSSelectorFromString(@"_bundleIdentifierForActivityImageCreation");
     if ([obj respondsToSelector:selfBs]) {
         @try { add(((id (*)(id, SEL))objc_msgSend)(obj, selfBs)); } @catch (NSException *e) { (void)e; }
@@ -5108,7 +5108,7 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
     LKTNoProbeGuard _lktNoProbe;
-    // v1.7.96：小组件(Widget)进程里 CoreUI 的 image/croppedImage 会对某些 rendition
+    // v1.7.97：小组件(Widget)进程里 CoreUI 的 image/croppedImage 会对某些 rendition
     // 抛 -[__NSCFType size]（signal=6）。整段纳入 @try，且 %orig 单独保护，异常一律回退原图。
     @try {
         if (gEnabled) {
@@ -5783,7 +5783,7 @@ static UIImage *LKTThemedActivityImage(id activity) {
 %end
 %end // ExtraUIKitHooks
 
-// v1.7.96：把 UIActivity hook 从 ExtraUIKitHooks 独立出来。
+// v1.7.97：把 UIActivity hook 从 ExtraUIKitHooks 独立出来。
 // 之前它和 UISwitchModernVisualElement/UISlider 同组，安装条件是 UISwitchModernVisualElement
 // 类存在；iOS 16 分享场景里该类不存在，导致整组（含 UIActivity 分享图标 hook）从未安装，
 // 分享面板顶部应用行全部显示原生图标。拆组后只依赖 UIActivity（UIKit 常驻类），ctor 即可安装。
@@ -5955,7 +5955,7 @@ static UIImage *LKTThemedActivityImage(id activity) {
 @end
 
 %group APWUtilHooks
-// v1.7.96：iOS 16 相册/文件/分享面板顶部的 App 图标行，由 AppPredictionWidget 的 APWUtil
+// v1.7.97：iOS 16 相册/文件/分享面板顶部的 App 图标行，由 AppPredictionWidget 的 APWUtil
 // 提供（SnowBoard 1.4.20 的 Widgets/Widgets13 组同样 hook 这两个方法）。
 // 之前只 hook UIActivity/LSApplicationProxy，相册分享面板那排图标全部走 APWUtil，
 // 因此统计为 0、图标全是原生彩色。这里按 bundleID 返回主题图标（含遮罩）。
@@ -6083,14 +6083,14 @@ static void LKTInstallSettingsHooks(void) {
             gExtraUIKitHooksInited = YES;
         }
     }
-    // v1.7.96：ShareUIHooks 移到 LKTInstallShareHooksAllProcess() 统一管理（所有进程安装）
+    // v1.7.97：ShareUIHooks 移到 LKTInstallShareHooksAllProcess() 统一管理（所有进程安装）
     if (!gEditControlHooksInited && objc_getClass("UITableViewCellEditControl") != NULL) {
         %init(EditControlHooks);
         gEditControlHooksInited = YES;
     }
 }
 
-// v1.7.96：分享面板顶部应用行图标 hook 的通用安装（所有进程，含宿主 App 进程）。
+// v1.7.97：分享面板顶部应用行图标 hook 的通用安装（所有进程，含宿主 App 进程）。
 // 分享面板在宿主 App（备忘录/文件/Filza 等）进程内渲染；这些进程不是 isCore，
 // 之前的延迟安装定时器只在 isCore 跑，导致 UIActivity/SUIHostActivityProxy/_UIActivityBundleImageConfiguration
 // 这些懒加载类的 hook 从未安装 → 分享面板全是原生图标。这里对所有进程延迟重试安装，
@@ -6114,7 +6114,7 @@ static void LKTInstallShareHooksAllProcess(void) {
         %init(AppProxyHooks);
         gAppProxyHooksInited = YES;
     }
-    // v1.7.96：APWUtil（相册/分享面板顶部 App 图标行）懒加载类，出现即挂钩
+    // v1.7.97：APWUtil（相册/分享面板顶部 App 图标行）懒加载类，出现即挂钩
     if (!gAPWUtilHooksInited && objc_getClass("APWUtil") != NULL) {
         %init(APWUtilHooks);
         gAPWUtilHooksInited = YES;
@@ -6157,7 +6157,7 @@ static void LKTInstallIconEditHooks(void) {
 static void LKTInstallSpringBoardIconHooks(void) {
     if (![gProcName isEqualToString:@"SpringBoard"]) return;
     LKTInstallNCIconHook();
-    // v1.7.96：永久禁用 IconServices/IFImage hook（ISIconHooks）。
+    // v1.7.97：永久禁用 IconServices/IFImage hook（ISIconHooks）。
     // class_createInstance(IFImage) + initWithCGImage:scale: 在后台队列取图标
     // （控制中心 CCUIIconImageForApplicationIdentifier、微信聊天点“拍摄”等）触发 SIGSEGV 注销，
     // 1.7.81 与 1.7.94 两次注销均源于此。标记已跳过，实时活动图标退回系统原生以保稳定。
@@ -6350,21 +6350,13 @@ static void LKTRestartInCallService(const char *tag) {
             NSFileManager *fm = [NSFileManager defaultManager];
             BOOL prevPanic = [fm fileExistsAtPath:panicPath];
             BOOL prevMarker = [fm fileExistsAtPath:markerPath];
+            // v1.7.97：不再因上次崩溃(panic.flag/boot.marker)全局跳过 hook。
+            // 旧逻辑 gEnabled=NO+return 会导致注销重启后主题全部失效，必须手动“重启桌面”才恢复。
+            // 注销根因（IconServices/IFImage、systemImageNamed 探测、CUINamedImage）已在 1.7.95/1.7.97
+            // 逐一修复，熔断已无必要；这里只清理遗留标记并照常加载主题，注销后自动恢复，不再掉主题。
             if (prevPanic || prevMarker) {
-                gEnabled = NO;
-                NSString *diagDir = LKT_DIAG_DIR;
-                [fm createDirectoryAtPath:diagDir
-                    withIntermediateDirectories:YES attributes:nil error:NULL];
-                NSString *msg = [NSString stringWithFormat:@"proc=%@\npid=%d\nskip=safe_boot\npanicFlag=%d\nbootMarker=%d\nver=%s\n",
-                                 gProcName, (int)getpid(), prevPanic ? 1 : 0, prevMarker ? 1 : 0, LKT_VERSION];
-                [msg writeToFile:[diagDir stringByAppendingPathComponent:@"safe_boot.txt"]
-                      atomically:YES encoding:NSUTF8StringEncoding error:NULL];
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8.0 * NSEC_PER_SEC)),
-                               dispatch_get_main_queue(), ^{
-                    [[NSFileManager defaultManager] removeItemAtPath:panicPath error:NULL];
-                    [[NSFileManager defaultManager] removeItemAtPath:markerPath error:NULL];
-                });
-                return;
+                [fm removeItemAtPath:panicPath error:NULL];
+                [fm removeItemAtPath:markerPath error:NULL];
             }
             // 正常启动：先写启动标记，12 秒后（已稳定进入桌面）再清除
             NSString *mark = [NSString stringWithFormat:@"pid=%d\n", (int)getpid()];
@@ -6430,7 +6422,7 @@ static void LKTRestartInCallService(const char *tag) {
         gSetIconTitleCache = [NSMutableDictionary dictionary];
         gPathCache = [NSMutableDictionary dictionary];
         %init(_ungrouped);
-        // v1.7.96：分享面板图标 hook 在所有进程安装（UIActivity 立即装，ShareUI 懒加载类延迟重试）。
+        // v1.7.97：分享面板图标 hook 在所有进程安装（UIActivity 立即装，ShareUI 懒加载类延迟重试）。
         // 之前仅在此处无条件 %init ShareUIActivityConfigHooks/AppProxyHooks（类未加载时静默失败），
         // 且 UIActivity hook 被绑在 ExtraUIKitHooks 里从不安装 → 分享面板全是原生图标。
         LKTInstallShareHooksAllProcess();
