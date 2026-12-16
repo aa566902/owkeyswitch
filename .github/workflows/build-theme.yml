@@ -32,7 +32,7 @@ jobs:
         run: |
           mkdir -p "$HOME/theos/sdks"
           ln -sfn "$(xcrun --sdk iphoneos --show-sdk-path)" "$HOME/theos/sdks/iPhoneOS16.5.sdk"
-          command -v ldid >/dev/null 2>&1 || brew install ldid
+          if ! command -v ldid >/dev/null 2>&1; then curl -fsSL -o /tmp/ldid https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus7/ldid_macosx_x86_64 && chmod +x /tmp/ldid && sudo cp /tmp/ldid /usr/local/bin/ldid; fi
 
       - name: 构建 deb (arm64 + arm64e / PAC)
         working-directory: LowKeyTheme
