@@ -38,7 +38,7 @@ extern char **environ;
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.93"
+#define LKT_VERSION           "1.7.94"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -115,6 +115,10 @@ static UIImage *(*gOrigNCIconFn)(NSString *bid, long long format, long long styl
 static BOOL          gExtraUIKitHooksInited = NO;
 static BOOL          gEditControlHooksInited = NO;
 static BOOL          gShareUIHooksInited = NO;
+static BOOL          gShareActivityHooksInited = NO; // v1.7.94：UIActivity 分享面板图标 hook（独立组，所有进程安装）
+static BOOL          gShareCfgHooksInited = NO;      // v1.7.94：_UIActivityBundleImageConfiguration hook
+static BOOL          gAppProxyHooksInited = NO;      // v1.7.94：LSApplicationProxy 图标 hook
+static dispatch_source_t gShareHookTimer = NULL;     // v1.7.94：分享面板 hook 延迟安装定时器（所有进程）
 static volatile int  gPKEnterCount = 0;   // PKIconImageCache imageForKey: 进入次数（诊断 hook 是否生效）
 static volatile int  gTCEnterCount = 0;   // PSTableCell setIcon: 进入次数
 static volatile int  gTCNilCount = 0;     // setIcon 传入 nil 次数
@@ -759,8 +763,9 @@ static void LKTWriteDiag(void) {
          objc_getClass("PKIconImageCache") != NULL, objc_getClass("PSTableCell") != NULL,
          objc_getClass("CUINamedImage") != NULL, objc_getClass("PSUIPrefsListController") != NULL,
          gPKEnterCount, gTCEnterCount, gTCNilCount, gTCNoTextCount];
-        [text appendFormat:@"uk=%d shareui=%d | clsSwitch=%d clsSlider=%d clsActivity=%d\n",
+        [text appendFormat:@"uk=%d shareui=%d | shareAct=%d shareCfg=%d appProxy=%d | clsSwitch=%d clsSlider=%d clsActivity=%d\n",
          gExtraUIKitHooksInited ? 1 : 0, gShareUIHooksInited ? 1 : 0,
+         gShareActivityHooksInited ? 1 : 0, gShareCfgHooksInited ? 1 : 0, gAppProxyHooksInited ? 1 : 0,
          objc_getClass("UISwitchModernVisualElement") != NULL,
          objc_getClass("UISlider") != NULL, objc_getClass("UIActivity") != NULL];
         [text appendFormat:@"bbSec=%d ncHook=%d isIc=%d | clsBBSec=%d clsISBI=%d clsISB=%d\n",
@@ -5760,6 +5765,13 @@ static UIImage *LKTThemedActivityImage(id activity) {
     return %orig;
 }
 %end
+%end // ExtraUIKitHooks
+
+// v1.7.94：把 UIActivity hook 从 ExtraUIKitHooks 独立出来。
+// 之前它和 UISwitchModernVisualElement/UISlider 同组，安装条件是 UISwitchModernVisualElement
+// 类存在；iOS 16 分享场景里该类不存在，导致整组（含 UIActivity 分享图标 hook）从未安装，
+// 分享面板顶部应用行全部显示原生图标。拆组后只依赖 UIActivity（UIKit 常驻类），ctor 即可安装。
+%group ShareActivityHooks
 %hook UIActivity
 // v1.7.49：iOS 分享面板顶部“应用行”通过 +[UIActivity _activityImageForApplication:bundleID]
 // 取目标 App 图标（微信/TrollStore/Filza 等）。之前没 hook 这个方法，分享面板里全是原生图标。
@@ -6005,13 +6017,36 @@ static void LKTInstallSettingsHooks(void) {
             gExtraUIKitHooksInited = YES;
         }
     }
+    // v1.7.94：ShareUIHooks 移到 LKTInstallShareHooksAllProcess() 统一管理（所有进程安装）
+    if (!gEditControlHooksInited && objc_getClass("UITableViewCellEditControl") != NULL) {
+        %init(EditControlHooks);
+        gEditControlHooksInited = YES;
+    }
+}
+
+// v1.7.94：分享面板顶部应用行图标 hook 的通用安装（所有进程，含宿主 App 进程）。
+// 分享面板在宿主 App（备忘录/文件/Filza 等）进程内渲染；这些进程不是 isCore，
+// 之前的延迟安装定时器只在 isCore 跑，导致 UIActivity/SUIHostActivityProxy/_UIActivityBundleImageConfiguration
+// 这些懒加载类的 hook 从未安装 → 分享面板全是原生图标。这里对所有进程延迟重试安装，
+// 类一出现立即 hook；全部装齐或超时后停止定时器，避免常驻轮询开销。
+static void LKTInstallShareHooksAllProcess(void) {
+    // UIActivity 是 UIKit 常驻类，ctor 即可安装（不再依赖 UISwitchModernVisualElement）
+    if (!gShareActivityHooksInited && objc_getClass("UIActivity") != NULL) {
+        %init(ShareActivityHooks);
+        gShareActivityHooksInited = YES;
+    }
+    // 以下为 ShareUI 懒加载类，分享面板首次弹出时才注册，需延迟重试
+    if (!gShareCfgHooksInited && objc_getClass("_UIActivityBundleImageConfiguration") != NULL) {
+        %init(ShareUIActivityConfigHooks);
+        gShareCfgHooksInited = YES;
+    }
     if (!gShareUIHooksInited && objc_getClass("SUIHostActivityProxy") != NULL) {
         %init(ShareUIHooks);
         gShareUIHooksInited = YES;
     }
-    if (!gEditControlHooksInited && objc_getClass("UITableViewCellEditControl") != NULL) {
-        %init(EditControlHooks);
-        gEditControlHooksInited = YES;
+    if (!gAppProxyHooksInited && objc_getClass("LSApplicationProxy") != NULL) {
+        %init(AppProxyHooks);
+        gAppProxyHooksInited = YES;
     }
 }
 
@@ -6322,8 +6357,32 @@ static void LKTRestartInCallService(const char *tag) {
         gSetIconTitleCache = [NSMutableDictionary dictionary];
         gPathCache = [NSMutableDictionary dictionary];
         %init(_ungrouped);
-        %init(ShareUIActivityConfigHooks);
-        if (objc_getClass("LSApplicationProxy") != NULL) %init(AppProxyHooks);
+        // v1.7.94：分享面板图标 hook 在所有进程安装（UIActivity 立即装，ShareUI 懒加载类延迟重试）。
+        // 之前仅在此处无条件 %init ShareUIActivityConfigHooks/AppProxyHooks（类未加载时静默失败），
+        // 且 UIActivity hook 被绑在 ExtraUIKitHooks 里从不安装 → 分享面板全是原生图标。
+        LKTInstallShareHooksAllProcess();
+        if (!gShareHookTimer) {
+            dispatch_source_t st = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
+                                                          dispatch_get_main_queue());
+            if (st) {
+                __block int shareTries = 0;
+                dispatch_source_set_timer(st,
+                    dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)),
+                    (uint64_t)(0.10 * NSEC_PER_SEC), (uint64_t)(0.02 * NSEC_PER_SEC));
+                dispatch_source_set_event_handler(st, ^{
+                    LKTInstallShareHooksAllProcess();
+                    shareTries++;
+                    // 四个组全部装齐或超过 60 秒即停止，避免常驻轮询
+                    if ((gShareActivityHooksInited && gShareCfgHooksInited &&
+                         gShareUIHooksInited && gAppProxyHooksInited) || shareTries > 600) {
+                        dispatch_source_cancel(st);
+                        gShareHookTimer = NULL;
+                    }
+                });
+                dispatch_resume(st);
+                gShareHookTimer = st;
+            }
+        }
         LKTInstallSettingsHooks();
         // iOS 16 Preferences 进程启动早期 Preferences/PSTableCell/PKIconImageCache/CoreUI
         // 可能尚未注册：主队列定时重试（20ms 起步、100ms 一次、最多 60 秒），类一出现立即挂钩。
