@@ -37,7 +37,7 @@ extern char **environ;
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.75"
+#define LKT_VERSION           "1.7.76"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -1325,16 +1325,29 @@ static BOOL LKTFastBootCacheLoad(void) {
     @try {
         if (gReloadCount > 0) return NO;
         if (!gCoreProc) {
+            // v1.7.76：不再要求容器里必须先有 SpringBoard 镜像的 config.plist。
+            // 1.7.75 诊断显示绝大多数 App（电话/设置外所有 App）从未请求过镜像
+            // （因为沙盒放行后它们能直接读 /var/jb，gThemeRoots 非空就不发镜像请求），
+            // 结果自己全量扫描后写下的快照因缺 config.plist 永远不被采用，每次冷启动仍要 250ms 扫描。
+            // 现在直接用 App 自己容器里的快照 + current.plist 的修改戳校验配置是否变化：
+            //   - 配置/主题被面板改动 → current.plist 变化 → 戳不匹配 → 走一次全量并重写快照；
+            //   - 有镜像 config.plist 且 Enabled=0 → 不启用；
+            //   - 其余情况一次读盘直接恢复索引，零扫描。
             NSString *base = LKTMirrorBaseDir();
             if (base.length == 0) return NO;
-            if (![[NSFileManager defaultManager] fileExistsAtPath:
-                  [base stringByAppendingPathComponent:@"config.plist"]]) return NO;
             NSArray<NSString *> *roots = nil;
             NSDictionary *d = LKTLoadIndexCacheDirect([base stringByAppendingPathComponent:LKT_INDEX_CACHE_NAME], &roots);
             if (!d) return NO;
             if ([d[@"fmt"] integerValue] < 2 || ![d[@"enabled"] boolValue]) return NO;
             id colors = d[@"colors"];
             if (colors && ![colors isKindOfClass:[NSDictionary class]]) return NO;
+            NSDictionary *mcfg = [NSDictionary dictionaryWithContentsOfFile:
+                                  [base stringByAppendingPathComponent:@"config.plist"]];
+            if ([mcfg isKindOfClass:[NSDictionary class]] && ![mcfg[@"Enabled"] boolValue]) return NO;
+            NSString *curStamp = LKTCurrentPlistStamp();
+            id stamp = d[@"prefsStamp"];
+            if ([stamp isKindOfClass:[NSString class]] && ![curStamp isEqualToString:@"-"] &&
+                ![stamp isEqualToString:curStamp]) return NO;
             if (roots.count == 0) return NO;
             gThemeRoots = [roots copy];
             gThemeRoot = gThemeRoots.firstObject;
