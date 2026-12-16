@@ -650,11 +650,12 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
 }
 
 - (void)loadView {
-    // v1.7.86：改用 Plain 列表样式，去掉系统分组列表自带的圆角卡片背景
+    // v1.7.87：Plain 列表 + 全透明背景/无分隔线，彻底去掉圆角卡片与白色底，让主题壁纸透出来
     UITableView *table = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStylePlain];
     table.dataSource = self;
     table.delegate = self;
-    table.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    table.backgroundColor = [UIColor clearColor];
+    table.separatorStyle = UITableViewCellSeparatorStyleNone;
     table.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
     table.sectionHeaderTopPadding = 22.0;
     self.view = table;
@@ -739,17 +740,9 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
     }
 }
 
+// v1.7.87：去掉所有段落下方的说明文字，避免文字遮挡主题列表
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    switch (section) {
-        case LKTSectionMaster:
-            return @"支持同时启动多个主题/资源包：图标、UI、遮罩会合并生效；后启动的同名资源覆盖先启动的。关闭总开关恢复系统原生外观。“运行诊断报告”默认关闭，关闭时自动删除诊断数据。";
-        case LKTSectionThemes:
-            if (_themes.count == 0) return @"还没有导入主题。点下方“从 ZIP 导入主题”即可添加并立即启动。";
-            return @"已启动的主题统一排在上方，未启动的排在下方。点“启动主题”加入当前组合，再点“停用”移除。可分别启动图标主题、遮罩包、系统 UI 包，它们会同时生效；无需注销。";
-        case LKTSectionActions:
-            return @"主题 ZIP 可包含 theme.plist、Icons/、IconBundles/、UI/、UIImages/、Bundles/、Mask/、Masks/ 和 preview.png；纯遮罩或纯 UI 包也可以导入。";
-        default: return nil;
-    }
+    return nil;
 }
 
 - (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -864,6 +857,15 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
         [cell configureTitle:@"查看诊断报告" accent:[UIColor systemBlueColor]];
     }
     return cell;
+}
+
+// v1.7.87：单元格透明，去掉白色卡片填充
+- (void)tableView:(UITableView *)tableView willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)indexPath {
+    cell.backgroundColor = [UIColor clearColor];
+    cell.contentView.backgroundColor = [UIColor clearColor];
+    if (cell.backgroundView) cell.backgroundView.backgroundColor = [UIColor clearColor];
+    cell.layer.cornerRadius = 0;
+    cell.clipsToBounds = NO;
 }
 
 - (UITableViewCell *)reusableCellOfClass:(Class)cls identifier:(NSString *)identifier {
