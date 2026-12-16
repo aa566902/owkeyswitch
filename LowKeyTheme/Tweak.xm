@@ -38,7 +38,7 @@ extern char **environ;
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.111"
+#define LKT_VERSION           "1.7.112"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -4975,8 +4975,83 @@ static UIImage *LKTAppToolsFolderFirstIcon(id icon, UIImage *orig) {
 }
 %end
 
+// v1.7.112：主屏搜索胶囊里的放大镜图标在主题替换为普通位图后，不再具备 SF Symbol 的
+// 基线度量，UIButton 会按文字基线把图片下沿贴到 baseline，导致图标整体偏上（不在胶囊中线）。
+// 这里在 SpringBoard 里识别“含搜索文字的胶囊容器”内的小图标视图，把图标垂直中心校正到
+// 容器中心（用 transform 做纯视觉平移，不改布局几何，避免引发父视图反复 layout）。
+static BOOL LKTIsSearchPillLabelText(NSString *t) {
+    if (![t isKindOfClass:[NSString class]]) return NO;
+    NSString *s = [t stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (s.length == 0 || s.length > 12) return NO;
+    static NSSet<NSString *> *set = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        set = [NSSet setWithArray:@[@"搜索", @"搜尋", @"Search", @"search", @"検索",
+                                    @"검색", @"Поиск", @"Rechercher", @"Buscar", @"Suchen", @"Cerca"]];
+    });
+    return [set containsObject:s];
+}
+
+static BOOL LKTSearchPillSubtreeHasLabel(UIView *v, int depth) {
+    if (!v || depth > 5) return NO;
+    if ([v isKindOfClass:[UILabel class]]) {
+        if (LKTIsSearchPillLabelText(((UILabel *)v).text)) return YES;
+    }
+    if ([v isKindOfClass:[UIButton class]]) {
+        UIButton *b = (UIButton *)v;
+        if (LKTIsSearchPillLabelText(b.currentTitle) || LKTIsSearchPillLabelText(b.titleLabel.text)) return YES;
+    }
+    NSArray<UIView *> *subs = v.subviews;
+    NSUInteger n = subs.count;
+    if (n == 0 || n > 24) return NO;
+    for (NSUInteger i = 0; i < n; i++) {
+        if (LKTSearchPillSubtreeHasLabel(subs[i], depth + 1)) return YES;
+    }
+    return NO;
+}
+
+static void LKTFixSearchPillIcon(UIImageView *iv) {
+    if (!iv || !iv.image) return;
+    CGSize bs = iv.bounds.size;
+    // 搜索胶囊里的图标很小（约 16~22pt），过大/过小的视图直接跳过，控制开销
+    if (bs.width < 6.0 || bs.width > 34.0 || bs.height < 6.0 || bs.height > 34.0) return;
+    if (bs.width > 0.01 && bs.height > 0.01) {
+        CGFloat ratio = bs.width / bs.height;
+        if (ratio < 0.6 || ratio > 1.6) return;
+    }
+    UIView *anc = iv.superview;
+    UIView *pill = nil;
+    for (int d = 0; d < 4 && anc; d++) {
+        CGSize hs = anc.bounds.size;
+        if (hs.width >= 46.0 && hs.width <= 240.0 && hs.height >= 20.0 && hs.height <= 64.0) {
+            if (LKTSearchPillSubtreeHasLabel(anc, 0)) pill = anc;
+        }
+        anc = anc.superview;
+    }
+    if (!pill || !iv.superview) return;
+    CGPoint target = [pill convertPoint:CGPointMake(CGRectGetMidX(pill.bounds), CGRectGetMidY(pill.bounds))
+                                 toView:iv.superview];
+    CGFloat dy = target.y - iv.center.y;
+    if (dy > 12.0 || dy < -12.0) return; // 偏移异常时不处理，避免动到无关视图
+    CGAffineTransform t = iv.transform;
+    if (fabs(dy) < 0.5) {
+        if (fabs(t.tx) > 0.01 || fabs(t.ty) > 0.01)
+            iv.transform = CGAffineTransformMake(t.a, t.b, t.c, t.d, 0, 0);
+        return;
+    }
+    if (fabs(t.ty - dy) < 0.05) return;
+    iv.transform = CGAffineTransformMake(t.a, t.b, t.c, t.d, t.tx, dy);
+}
+
 // ================= 图标：UIKit 图片层（SnowBoard Snowboard.dylib 同款） =================
 %hook UIImageView
+// v1.7.112：布局完成后校正主屏搜索胶囊图标垂直居中（修复主题位图按文字基线贴齐导致偏上）
+- (void)layoutSubviews {
+    %orig;
+    if (!gEnabled || tLKTInHook || gPanelBypass || gLightProcess) return;
+    if (![gProcName isEqualToString:@"SpringBoard"]) return;
+    @try { LKTFixSearchPillIcon(self); } @catch (NSException *e) { (void)e; }
+}
 // v1.7.64/1.7.65：图片视图设置图片或 symbol 配置时，把打了符号标记的主题位图缩放到配置后的尺寸；
 // 同时记录 InCallService 里所有图片视图的类名/是否有配置/是否命中标记，便于定位真实渲染路径。
 - (void)setImage:(UIImage *)image {
@@ -5018,7 +5093,26 @@ static UIImage *LKTAppToolsFolderFirstIcon(id icon, UIImage *orig) {
 }
 %end
 
+static void LKTFixSearchPillIconsInView(UIView *v, int depth) {
+    if (!v || depth > 2) return;
+    if ([v isKindOfClass:[UIImageView class]]) LKTFixSearchPillIcon((UIImageView *)v);
+    NSArray<UIView *> *subs = v.subviews;
+    if (subs.count > 24) return;
+    for (UIView *sub in subs) LKTFixSearchPillIconsInView(sub, depth + 1);
+}
+
 %hook UIButton
+// v1.7.112：UIButton 内部图片视图可能是 _UIButtonImageView（不一定回调 UIImageView 的 layout），
+// 在按钮自身布局完成后再校正一次搜索胶囊图标位置。
+- (void)layoutSubviews {
+    %orig;
+    if (!gEnabled || tLKTInHook || gPanelBypass || gLightProcess) return;
+    if (![gProcName isEqualToString:@"SpringBoard"]) return;
+    @try {
+        if (self.imageView) LKTFixSearchPillIcon(self.imageView);
+        LKTFixSearchPillIconsInView(self, 0);
+    } @catch (NSException *e) { (void)e; }
+}
 - (void)setImage:(UIImage *)image forState:(unsigned long long)state {
     if (!tLKTInHook && image && LKTIsPureInCallProcess()) {
         LKTReentryGuard _lktGuard;
