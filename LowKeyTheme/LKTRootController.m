@@ -1021,7 +1021,7 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
     return (name != nil && !isGroup);
 }
 
-// v1.7.108：左滑操作——已启用主题左滑「禁用主题使用」，未启用主题左滑「启动使用主题」
+// v1.7.109：左滑操作按钮精简为「禁用」/「启动」
 - (UISwipeActionsConfiguration *)tableView:(UITableView *)tableView
     trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath {
     if (indexPath.section != LKTSectionThemes || _themes.count == 0) return nil;
@@ -1032,7 +1032,7 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
     __weak typeof(self) weakSelf = self;
     UIContextualAction *action = [UIContextualAction
         contextualActionWithStyle:(active ? UIContextualActionStyleDestructive : UIContextualActionStyleNormal)
-                            title:(active ? @"禁用主题使用" : @"启动使用主题")
+                            title:(active ? @"禁用" : @"启动")
                           handler:^(UIContextualAction *a, UIView *sourceView, void (^completionHandler)(BOOL)) {
         __strong typeof(weakSelf) strongSelf = weakSelf;
         if (!strongSelf) {
