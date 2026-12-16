@@ -33,7 +33,7 @@
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.41"
+#define LKT_VERSION           "1.7.42"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -1673,10 +1673,23 @@ static NSDictionary<NSString *, NSString *> *LKTFindBundleUIMap(NSString *bid) {
     return nil;
 }
 
+// v1.7.42：适配 AppTools（aReo）——它的桌面长按功能菜单、菜单图标与设置页资源都通过
+// 自身 bundle（com.flex2areo.apptools / AppTools.bundle）的 imageNamed:inBundle: / pathForResource 加载。
+// 之前核心进程（SpringBoard/Preferences）默认拦截非 Apple bundle，导致 AppTools 菜单图标与设置页
+// 完全吃不到主题素材；这里把 AppTools 系列 bundle 加入白名单，让它和系统 bundle 一样按主题
+// 全局 UIImages / Bundles 索引匹配（主题没有对应素材时自然保持原图，不会误替换）。
+static BOOL LKTIsAppToolsBundle(NSString *bid) {
+    if (![bid isKindOfClass:[NSString class]] || bid.length == 0) return NO;
+    NSString *lb = bid.lowercaseString;
+    return [lb rangeOfString:@"apptools"].location != NSNotFound ||
+           [lb rangeOfString:@"flex2areo.apptools"].location != NSNotFound;
+}
+
 static BOOL LKTAllowsNonAppleBundle(NSString *bid) {
     if (![bid isKindOfClass:[NSString class]] || bid.length == 0) return YES;
     NSString *lb = bid.lowercaseString;
     if ([lb hasPrefix:@"com.apple."]) return YES;
+    if (LKTIsAppToolsBundle(lb)) return YES;
     // 当前进程主 App / 键盘扩展自身 bundle：允许按资源名去主题全局 UIImages 匹配。
     // （SquidExtender 等键盘工具栏插件用 imageNamed:inBundle: 从自身/宿主 bundle 取 SF Symbol）
     NSString *mb = gMainBid.length ? gMainBid.lowercaseString : @"";
@@ -3096,6 +3109,9 @@ static UIImage *LKTSquareIconImage(UIImage *src, CGFloat side) {
 static char kLKTIconDoubleTapKey;
 static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
     if (!iconViewObj) return;
+    // v1.7.42：兼容 AppTools 长按菜单：主题未启用时不挂任何手势；仅在抖动/编辑态启用，
+    // 且手势 cancelsTouchesInView=NO + 允许同时识别，不抢占 AppTools 的点击/长按。
+    if (!gEnabled) editing = NO;
     UIView *iconView = (UIView *)iconViewObj;
     UITapGestureRecognizer *gr = objc_getAssociatedObject(iconView, &kLKTIconDoubleTapKey);
     if (!gr) {
