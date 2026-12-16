@@ -652,6 +652,7 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
     NSArray<NSString *> *_themes;
     NSMutableDictionary<NSString *, UIImage *> *_previewCache;
     NSMutableSet<NSString *> *_pendingMeta;
+    BOOL         _inactiveExpanded;
 }
 
 - (void)loadView {
@@ -766,6 +767,56 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
     return (NSInteger)_themes.count;
 }
 
+// v1.7.108：未启用的主题归类到二级菜单（可展开/收起）
+- (NSArray<NSString *> *)inactiveThemeNames {
+    NSMutableArray<NSString *> *inactive = [NSMutableArray array];
+    for (NSString *name in _themes) {
+        if (![_activeThemes containsObject:name]) [inactive addObject:name];
+    }
+    return inactive;
+}
+
+- (NSInteger)themeRowCount {
+    if (_themes.count == 0) return 1;
+    NSInteger activeCount = (NSInteger)_activeThemes.count;
+    NSInteger inactiveCount = (NSInteger)_themes.count - activeCount;
+    if (inactiveCount < 0) inactiveCount = 0;
+    if (inactiveCount == 0) return MAX(activeCount, 1);
+    NSInteger rows = activeCount + 1; // 二级菜单行
+    if (_inactiveExpanded) rows += inactiveCount;
+    return rows;
+}
+
+// 返回某行对应的主题名；isGroupRow 为 YES 表示这是「未启用的主题」二级菜单行
+- (NSString *)themeNameForRow:(NSInteger)row isGroupRow:(BOOL *)outGroup {
+    if (outGroup) *outGroup = NO;
+    if (_themes.count == 0) return nil;
+    NSInteger activeCount = (NSInteger)_activeThemes.count;
+    if (row < activeCount) return _activeThemes[(NSUInteger)row];
+    NSArray<NSString *> *inactive = [self inactiveThemeNames];
+    if (row == activeCount && inactive.count > 0) {
+        if (outGroup) *outGroup = YES;
+        return nil;
+    }
+    if (_inactiveExpanded && inactive.count > 0) {
+        NSInteger idx = row - activeCount - 1;
+        if (idx >= 0 && idx < (NSInteger)inactive.count) return inactive[(NSUInteger)idx];
+    }
+    return nil;
+}
+
+- (NSInteger)rowForThemeName:(NSString *)name {
+    if (!name) return NSNotFound;
+    NSUInteger a = [_activeThemes indexOfObject:name];
+    if (a != NSNotFound) return (NSInteger)a;
+    NSArray<NSString *> *inactive = [self inactiveThemeNames];
+    NSUInteger i = [inactive indexOfObject:name];
+    if (i != NSNotFound && _inactiveExpanded) {
+        return (NSInteger)_activeThemes.count + 1 + (NSInteger)i;
+    }
+    return NSNotFound;
+}
+
 #pragma mark 数据源
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
@@ -774,7 +825,7 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     if (section == LKTSectionMaster) return 2;
-    if (section == LKTSectionThemes) return MAX((NSInteger)_themes.count, 1);
+    if (section == LKTSectionThemes) return [self themeRowCount];
     if (section == LKTSectionActions) return 2 + (_diagnostics ? 1 : 0);
     return 0;
 }
@@ -782,7 +833,7 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     switch (section) {
         case LKTSectionMaster: return @"主题开关";
-        case LKTSectionThemes: return @"主题与资源包（可同时启动多个）";
+        case LKTSectionThemes: return @"主题（左滑启用 / 禁用）";
         case LKTSectionActions: return @"操作";
         default: return nil;
     }
@@ -795,7 +846,12 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
 
 - (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
     if (indexPath.section == LKTSectionMaster) return 60.0;
-    if (indexPath.section == LKTSectionThemes) return _themes.count ? 86.0 : 74.0;
+    if (indexPath.section == LKTSectionThemes) {
+        if (_themes.count == 0) return 74.0;
+        BOOL isGroup = NO;
+        [self themeNameForRow:indexPath.row isGroupRow:&isGroup];
+        return isGroup ? 58.0 : 86.0;
+    }
     return 48.0;
 }
 
@@ -817,14 +873,26 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
         return cell;
     }
     if (indexPath.section == LKTSectionThemes) {
-        LKTThemeCell *cell = (LKTThemeCell *)[self reusableCellOfClass:[LKTThemeCell class] identifier:@"theme"];
         if (_themes.count == 0) {
+            LKTThemeCell *cell = (LKTThemeCell *)[self reusableCellOfClass:[LKTThemeCell class] identifier:@"theme"];
             [cell configureTitle:@"暂无主题" subtitle:@"请先导入主题" preview:nil selected:NO];
             cell.selectionStyle = UITableViewCellSelectionStyleNone;
             return cell;
         }
-        cell.selectionStyle = UITableViewCellSelectionStyleDefault;
-        NSString *name = _themes[(NSUInteger)indexPath.row];
+        BOOL isGroup = NO;
+        NSString *name = [self themeNameForRow:indexPath.row isGroupRow:&isGroup];
+        if (isGroup) {
+            LKTGroupCell *gcell = (LKTGroupCell *)[self reusableCellOfClass:[LKTGroupCell class] identifier:@"themeGroup"];
+            NSArray<NSString *> *inactive = [self inactiveThemeNames];
+            NSString *sub = [NSString stringWithFormat:@"共 %ld 个 · %@",
+                             (long)inactive.count, _inactiveExpanded ? @"点击收起" : @"点击展开选择"];
+            [gcell configureTitle:@"未启用的主题" subtitle:sub expanded:_inactiveExpanded];
+            gcell.selectionStyle = UITableViewCellSelectionStyleDefault;
+            return gcell;
+        }
+        LKTThemeCell *cell = (LKTThemeCell *)[self reusableCellOfClass:[LKTThemeCell class] identifier:@"theme"];
+        BOOL isActiveRow = (name != nil && [_activeThemes containsObject:name]);
+        cell.selectionStyle = isActiveRow ? UITableViewCellSelectionStyleNone : UITableViewCellSelectionStyleDefault;
         @try {
             NSDictionary *plist = LKTThemePlistForName(name) ?: @{};
             NSString *display = [plist[@"DisplayName"] isKindOfClass:[NSString class]] ? plist[@"DisplayName"] : name;
@@ -856,10 +924,10 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
                                 if (!strongSelf) return;
                                 if (pv) strongSelf->_previewCache[nm] = pv;
                                 [strongSelf->_pendingMeta removeObject:rt];
-                                // v1.7.86：列表会因启停重排，按主题名定位当前行再刷新
-                                NSUInteger row = [strongSelf->_themes indexOfObject:nm];
+                                // v1.7.108：主题可能位于已启用列表或二级菜单中，按主题名定位当前行再刷新
+                                NSInteger row = [strongSelf rowForThemeName:nm];
                                 if (row != NSNotFound) {
-                                    [strongSelf->_table reloadRowsAtIndexPaths:@[[NSIndexPath indexPathForRow:(NSInteger)row inSection:LKTSectionThemes]]
+                                    [strongSelf->_table reloadRowsAtIndexPaths:@[[NSIndexPath indexPathForRow:row inSection:LKTSectionThemes]]
                                                               withRowAnimation:UITableViewRowAnimationNone];
                                 }
                             });
@@ -883,16 +951,11 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
                 if (hasMask) [subtitle appendString:@" · 含遮罩"];
             }
             UIImage *preview = _previewCache[name];
-            BOOL selected = [_activeThemes containsObject:name];
+            BOOL selected = isActiveRow;
             [cell configureTitle:display subtitle:subtitle preview:preview selected:selected];
-            __weak typeof(self) weakSelf = self;
-            cell.onStart = ^{
-                if (!weakSelf) return;
-                [weakSelf toggleTheme:name];
-            };
         } @catch (NSException *e) {
-            [cell configureTitle:name subtitle:@"资源包信息读取失败" preview:nil
-                        selected:[_activeThemes containsObject:name]];
+            [cell configureTitle:name ?: @"未知主题" subtitle:@"资源包信息读取失败" preview:nil
+                        selected:(name != nil && [_activeThemes containsObject:name])];
         }
         return cell;
     }
@@ -928,7 +991,18 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     if (indexPath.section == LKTSectionThemes) {
         if (_themes.count == 0) return;
-        [self toggleTheme:_themes[(NSUInteger)indexPath.row]];
+        BOOL isGroup = NO;
+        NSString *name = [self themeNameForRow:indexPath.row isGroupRow:&isGroup];
+        if (isGroup) {
+            // 点击二级菜单：展开/收起未启用的主题
+            _inactiveExpanded = !_inactiveExpanded;
+            [_table reloadSections:[NSIndexSet indexSetWithIndex:LKTSectionThemes]
+                  withRowAnimation:UITableViewRowAnimationAutomatic];
+            return;
+        }
+        if (!name) return;
+        // 点击已启用主题不处理（禁用走左滑）；点击二级菜单里的主题则启用
+        if (![_activeThemes containsObject:name]) [self activateTheme:name];
     } else if (indexPath.section == LKTSectionActions) {
         if (indexPath.row == 0) {
             [self presentImportPicker];
@@ -938,6 +1012,46 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
             [self showDiagnosticsReport];
         }
     }
+}
+
+- (BOOL)tableView:(UITableView *)tableView canEditRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (indexPath.section != LKTSectionThemes || _themes.count == 0) return NO;
+    BOOL isGroup = NO;
+    NSString *name = [self themeNameForRow:indexPath.row isGroupRow:&isGroup];
+    return (name != nil && !isGroup);
+}
+
+// v1.7.108：左滑操作——已启用主题左滑「禁用主题使用」，未启用主题左滑「启动使用主题」
+- (UISwipeActionsConfiguration *)tableView:(UITableView *)tableView
+    trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (indexPath.section != LKTSectionThemes || _themes.count == 0) return nil;
+    BOOL isGroup = NO;
+    NSString *name = [self themeNameForRow:indexPath.row isGroupRow:&isGroup];
+    if (isGroup || !name) return nil;
+    BOOL active = [_activeThemes containsObject:name];
+    __weak typeof(self) weakSelf = self;
+    UIContextualAction *action = [UIContextualAction
+        contextualActionWithStyle:(active ? UIContextualActionStyleDestructive : UIContextualActionStyleNormal)
+                            title:(active ? @"禁用主题使用" : @"启动使用主题")
+                          handler:^(UIContextualAction *a, UIView *sourceView, void (^completionHandler)(BOOL)) {
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) {
+            completionHandler(NO);
+            return;
+        }
+        // 先结束侧滑动画，再刷新列表，避免在侧滑会话内直接 reloadData 引发列表异常
+        completionHandler(YES);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) self2 = weakSelf;
+            if (!self2) return;
+            if (active) [self2 deactivateTheme:name];
+            else [self2 activateTheme:name];
+        });
+    }];
+    action.backgroundColor = active ? [UIColor systemRedColor] : [UIColor systemGreenColor];
+    UISwipeActionsConfiguration *cfg = [UISwipeActionsConfiguration configurationWithActions:@[action]];
+    cfg.performsFirstActionWithFullSwipe = NO;
+    return cfg;
 }
 
 - (void)handleEnabledChanged:(BOOL)on {
@@ -990,15 +1104,28 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
     [self presentViewController:alert animated:YES completion:nil];
 }
 
-- (void)toggleTheme:(NSString *)name {
+- (void)activateTheme:(NSString *)name {
     if (!name || ![_themes containsObject:name]) return;
-    NSMutableArray<NSString *> *active = [_activeThemes mutableCopy];
-    if ([active containsObject:name]) {
-        [active removeObject:name];
-    } else {
-        // 后启动的资源包优先级更高，因此追加到末尾。
-        [active addObject:name];
-    }
+    if ([_activeThemes containsObject:name]) return;
+    NSMutableArray<NSString *> *active = [_activeThemes mutableCopy] ?: [NSMutableArray array];
+    // 后启动的资源包优先级更高，因此追加到末尾。
+    [active addObject:name];
+    _activeThemes = active;
+    _themeName = active.firstObject;
+    _enabled = YES;
+    LKTWritePref(@"LKTThemes", _activeThemes);
+    LKTWritePref(@"LKTTheme", _themeName ?: @"");
+    LKTWritePref(@"Enabled", @(YES));
+    LKTPublishState(_enabled, _themeName);
+    [self loadState];
+    [_table reloadData];
+}
+
+- (void)deactivateTheme:(NSString *)name {
+    if (!name || ![_themes containsObject:name]) return;
+    if (![_activeThemes containsObject:name]) return;
+    NSMutableArray<NSString *> *active = [_activeThemes mutableCopy] ?: [NSMutableArray array];
+    [active removeObject:name];
     _activeThemes = active;
     _themeName = active.firstObject;
     _enabled = active.count > 0;
@@ -1008,6 +1135,12 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
     LKTPublishState(_enabled, _themeName);
     [self loadState];
     [_table reloadData];
+}
+
+- (void)toggleTheme:(NSString *)name {
+    if (!name || ![_themes containsObject:name]) return;
+    if ([_activeThemes containsObject:name]) [self deactivateTheme:name];
+    else [self activateTheme:name];
 }
 
 #pragma mark 导入主题
