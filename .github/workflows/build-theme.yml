@@ -53,6 +53,9 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add LowKeyTheme/packages/*.deb
-          git commit -m "ci: build LowKeyTheme deb" || exit 0
+          VER=$(grep '^Version:' LowKeyTheme/control | awk '{print $2}')
+          # 仅保留最新版本产物，删除历史 deb，避免仓库膨胀、云构建 checkout 变慢
+          find LowKeyTheme/packages -maxdepth 1 -name '*.deb' ! -name "com.yg.lowkeytheme_${VER}_*" -delete
+          git add -A LowKeyTheme/packages
+          git commit -m "ci: build LowKeyTheme deb ${VER}" || exit 0
           git push origin HEAD:main

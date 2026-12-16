@@ -521,6 +521,9 @@ static NSString *LKTTemplateIconPath(NSString *root) {
 }
 
 // 主题预览：优先用主题自带 preview.png，否则用配色 + 图标自动生成缩略图
+// v1.7.90：改用纯 CoreGraphics 位图上下文（线程安全、不依赖 trait），
+// 修复后台线程/深色模式下 UIGraphicsImageRenderer 偶发生成空白透明图，
+// 导致设置面板里主题图标偶尔消失、深色模式下只剩主题名的问题。
 static UIImage *LKTPreviewImageForTheme(NSString *name) {
     NSString *root = LKTThemeDirectoryForName(name);
     if (!root) return nil;
@@ -537,30 +540,49 @@ static UIImage *LKTPreviewImageForTheme(NSString *name) {
 
     NSDictionary *plist = LKTThemePlistForName(name) ?: @{};
     NSDictionary *colors = [plist[@"Colors"] isKindOfClass:[NSDictionary class]] ? plist[@"Colors"] : @{};
-    UIColor *accent = LKTColorFromHex(colors[@"Accent"]) ?: [UIColor systemBlueColor];
+    UIColor *accent = LKTColorFromHex(colors[@"Accent"])
+        ?: [UIColor colorWithRed:0.0 green:0.478 blue:1.0 alpha:1.0];
     UIImage *icon = nil;
     NSString *iconPath = LKTTemplateIconPath(root);
-    if (iconPath) icon = [UIImage imageWithContentsOfFile:iconPath];
+    if (iconPath) {
+        @try { icon = [UIImage imageWithContentsOfFile:iconPath]; } @catch (NSException *e) { icon = nil; }
+    }
 
-    // v1.7.88：预览图改为透明底，只绘制主题图标本身，去掉外圈浅色/白色卡片框与装饰线条
-    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
-    fmt.opaque = NO;
-    UIGraphicsImageRenderer *renderer =
-        [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(128, 128) format:fmt];
-    return [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
-        CGRect iconRect = CGRectMake(12, 12, 104, 104);
-        if (icon) {
-            UIBezierPath *clip = [UIBezierPath bezierPathWithRoundedRect:iconRect cornerRadius:24];
-            [clip addClip];
-            [icon drawInRect:iconRect];
-        } else {
-            UIBezierPath *iconPath = [UIBezierPath bezierPathWithRoundedRect:iconRect cornerRadius:24];
-            [accent setFill];
-            [iconPath fill];
-            [[UIColor colorWithWhite:1.0 alpha:0.55] setFill];
-            [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(48, 48, 32, 32)] fill];
-        }
-    }];
+    const size_t W = 128, H = 128;
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    if (!cs) return nil;
+    CGContextRef ctx = CGBitmapContextCreate(NULL, W, H, 8, 0, cs, kCGImageAlphaPremultipliedLast);
+    CGColorSpaceRelease(cs);
+    if (!ctx) return nil;
+
+    // 透明底；翻转坐标系为左上角原点，按 UIKit 坐标绘制
+    CGContextTranslateCTM(ctx, 0, H);
+    CGContextScaleCTM(ctx, 1.0, -1.0);
+    CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+
+    CGRect iconRect = CGRectMake(12, 12, 104, 104);
+    CGPathRef roundPath = CGPathCreateWithRoundedRect(iconRect, 24, 24, NULL);
+    if (roundPath) {
+        CGContextAddPath(ctx, roundPath);
+        CGContextClip(ctx);
+        CGPathRelease(roundPath);
+    }
+
+    if (icon && icon.CGImage) {
+        CGContextDrawImage(ctx, iconRect, icon.CGImage);
+    } else {
+        CGContextSetFillColorWithColor(ctx, accent.CGColor);
+        CGContextFillRect(ctx, iconRect);
+        CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, 0.55);
+        CGContextFillEllipseInRect(ctx, CGRectMake(48, 48, 32, 32));
+    }
+
+    CGImageRef cg = CGBitmapContextCreateImage(ctx);
+    CGContextRelease(ctx);
+    if (!cg) return nil;
+    UIImage *out = [UIImage imageWithCGImage:cg scale:1.0 orientation:UIImageOrientationUp];
+    CGImageRelease(cg);
+    return out;
 }
 
 // v1.7.60：通话常驻进程 InCallService 不会随“重启桌面”重启，一直是旧版本插件。
