@@ -1,6 +1,6 @@
 Package: com.yg.lowkeytheme
 Name: 低调系统主题
-Version: 1.7.49
+Version: 1.7.50
 Architecture: iphoneos-arm64
 Description: 低调系统主题：多巴胺（Dopamine）rootless 越狱插件，替换 iOS 原生应用图标与系统 UI（应用图标 + 界面图片 + 系统配色一键换肤）。借鉴 SnowBoard 的 UIKit 全域注入方案，适配 iOS 16.0 - 17.0，主题通过 ZIP 文件导入。
 Maintainer: YG

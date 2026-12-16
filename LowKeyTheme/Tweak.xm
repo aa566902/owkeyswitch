@@ -33,7 +33,7 @@
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.49"
+#define LKT_VERSION           "1.7.50"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -125,6 +125,10 @@ static __thread BOOL tLKTLoading = NO;    // 防止加载主题图片时递归�
 // （表现为点刷新桌面后 SpringBoard 启动即崩、黑屏、重启越狱直接进安全模式）。
 // 进入 hook 时置位，期间嵌套触发的 hook 直接走 %orig，不再做主题替换/缩放。
 static __thread BOOL tLKTInHook = NO;
+// v1.7.49：UIKit 的 _UIAssetManager 在持有内部资源锁期间调用我们的 hook，此时若再调用
+// [UIImage systemImageNamed:] 探测 SF Symbol 会递归抢占同一把锁触发 _os_unfair_lock_recursive_abort
+// （SIGTRAP）。进入资源管理 hook 时置位该标记，禁止再回调 UIKit 探测。
+static __thread BOOL tLKTAssetLockHeld = NO;
 static NSMutableDictionary *gFitCache = nil;
 static volatile BOOL gPanelBypass = NO;    // 设置面板显示期间暂停图片/资源/图标替换，面板自身资源完全走系统原逻辑
 static char gProcCName[64] = "unknown";
@@ -145,6 +149,11 @@ void LKTSetPanelBypass(int on) {
 }
 
 // 自动复位 tLKTInHook 的 RAII 守卫（任意 return 都会恢复）
+struct LKTNoProbeGuard {
+    BOOL old;
+    LKTNoProbeGuard() : old(tLKTAssetLockHeld) { tLKTAssetLockHeld = YES; }
+    ~LKTNoProbeGuard() { tLKTAssetLockHeld = old; }
+};
 struct LKTReentryGuard {
     BOOL active;
     LKTReentryGuard() : active(tLKTInHook ? NO : YES) {
@@ -2228,12 +2237,15 @@ static BOOL LKTNameIsSystemSymbol(NSString *name) {
         [lo hasPrefix:@"baralarm"] || [lo hasPrefix:@"barrotat"] ||
         [lo hasPrefix:@"rotationlock"]) {
         isSym = YES;
-    } else if (tLKTInHook) {
+    } else if (tLKTInHook && !tLKTAssetLockHeld) {
         @try {
             if ([UIImage respondsToSelector:@selector(systemImageNamed:)]) {
                 if ([UIImage systemImageNamed:name]) isSym = YES;
             }
         } @catch (NSException *e) { (void)e; }
+    } else if (tLKTAssetLockHeld) {
+        // 正持有 UIKit 资源锁：不能回调 systemImageNamed，交给上层用 orig.isSymbolImage 判定
+        return NO;
     }
     @synchronized(cache) {
         if (cache.count > 4000) [cache removeAllObjects];
@@ -2264,7 +2276,13 @@ static BOOL LKTIsCoreGlyphsSymbolName(NSString *name) {
 static UIImage *LKTThemedUIImage(NSString *name, UIImage *themed, UIImage *orig) {
     if (!themed) return nil;
     UIImage *out = LKTTemplateAwareResult(themed, orig);
-    if (LKTIsCoreGlyphsSymbolName(name)) out = LKTMakeTemplateImage(out);
+    BOOL origSymbol = NO;
+    if (orig) {
+        @try {
+            if ([orig respondsToSelector:@selector(isSymbolImage)]) origSymbol = orig.isSymbolImage;
+        } @catch (NSException *e) { (void)e; }
+    }
+    if (origSymbol || LKTIsCoreGlyphsSymbolName(name)) out = LKTMakeTemplateImage(out);
     return out;
 }
 
@@ -3801,6 +3819,7 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
 - (UIImage *)imageNamed:(NSString *)name configuration:(id)configuration cachingOptions:(unsigned long long)options attachCatalogImage:(BOOL)attach {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
     UIImage *t = LKTImageNamed(name);
     LKTStat(@"ui.assetManager:", t != nil);
     LKTNoteUIReq(@"asset", name.length ? name : @"(nil)", t != nil);
@@ -3815,6 +3834,7 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
 - (UIImage *)imageNamed:(NSString *)name configuration:(id)configuration {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
     UIImage *t = LKTImageNamed(name);
     LKTStat(@"ui.assetManagerCfg:", t != nil);
     LKTNoteUIReq(@"assetCfg", name, t != nil);
@@ -3828,6 +3848,7 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
 - (UIImage *)imageNamed:(NSString *)name {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
     UIImage *t = LKTImageNamed(name);
     LKTStat(@"ui.assetManagerSimple:", t != nil);
     LKTNoteUIReq(@"assetSimple", name, t != nil);
@@ -3860,6 +3881,7 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
 - (CGImageRef)uncroppedImage {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
     if (gEnabled && !tLKTLoading) {
         NSString *nm = LKTRenditionName(self);
         if (nm.length > 0) {
@@ -3912,6 +3934,7 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
 - (UIImage *)UIImageWithAsset:(id)asset configuration:(id)configuration flippedHorizontally:(BOOL)flipped optionalVectorImage:(id)optionalVector {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
     if (gEnabled) {
         NSString *nm = LKTNameOfNamedImage(self);
         UIImage *t = LKTImageNamed(nm);
