@@ -665,7 +665,7 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
 }
 @end
 
-@interface LKTRootController : PSViewController <UITableViewDataSource, UITableViewDelegate, UIDocumentPickerDelegate>
+@interface LKTRootController : PSViewController <UITableViewDataSource, UITableViewDelegate, UITableViewDragDelegate, UITableViewDropDelegate, UIDocumentPickerDelegate>
 @end
 
 @implementation LKTRootController {
@@ -697,6 +697,10 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
     // 为底部固定栏留出空间，避免遮挡最后一行
     table.contentInset = UIEdgeInsetsMake(0, 0, 68.0, 0);
     table.scrollIndicatorInsets = table.contentInset;
+    // v1.7.111：支持长按主题行拖动调整顺序（已启用主题顺序决定叠加优先级）
+    table.dragInteractionEnabled = YES;
+    table.dragDelegate = self;
+    table.dropDelegate = self;
     [container addSubview:table];
     _table = table;
 
@@ -786,10 +790,21 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
     _activeThemes = active;
     _themeName = active.firstObject;
     // v1.7.86：已启动的主题统一排在上方（按启动优先级顺序），未启动的主题统一排在下方
+    // v1.7.111：未启用主题支持长按拖动排序，顺序保存在 LKTThemeOrder，重启设置页后保持
     NSMutableArray<NSString *> *ordered = [NSMutableArray arrayWithArray:active];
-    for (NSString *name in _themes) {
-        if (![ordered containsObject:name]) [ordered addObject:name];
+    NSMutableArray<NSString *> *inactiveOrdered = [NSMutableArray array];
+    for (NSString *name in LKTReadPrefStringArray(@"LKTThemeOrder")) {
+        if ([_themes containsObject:name] && ![active containsObject:name] &&
+            ![inactiveOrdered containsObject:name]) {
+            [inactiveOrdered addObject:name];
+        }
     }
+    for (NSString *name in _themes) {
+        if (![active containsObject:name] && ![inactiveOrdered containsObject:name]) {
+            [inactiveOrdered addObject:name];
+        }
+    }
+    [ordered addObjectsFromArray:inactiveOrdered];
     _themes = ordered;
 }
 
@@ -1042,6 +1057,98 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
             [self showDiagnosticsReport];
         }
     }
+}
+
+#pragma mark 长按拖动排序
+
+- (NSArray<UIDragItem *> *)tableView:(UITableView *)tableView
+        itemsForBeginningDragSession:(id<UIDragSession>)session
+                         atIndexPath:(NSIndexPath *)indexPath {
+    if (indexPath.section != LKTSectionThemes || _themes.count == 0) return @[];
+    BOOL isGroup = NO;
+    NSString *name = [self themeNameForRow:indexPath.row isGroupRow:&isGroup];
+    if (isGroup || !name) return @[];
+    NSItemProvider *provider = [[NSItemProvider alloc] initWithObject:name];
+    UIDragItem *item = [[UIDragItem alloc] initWithItemProvider:provider];
+    item.localObject = name;
+    return @[item];
+}
+
+- (BOOL)tableView:(UITableView *)tableView canHandleDropSession:(id<UIDropSession>)session {
+    if (!session.localDragSession) return NO;
+    id obj = session.items.firstObject.localObject;
+    return [obj isKindOfClass:[NSString class]];
+}
+
+- (UITableViewDropProposal *)tableView:(UITableView *)tableView
+                 dropSessionDidUpdate:(id<UIDropSession>)session
+             withDestinationIndexPath:(NSIndexPath *)destinationIndexPath {
+    UITableViewDropProposal *forbid =
+        [[UITableViewDropProposal alloc] initWithDropOperation:UIDropOperationForbidden
+                                                        intent:UITableViewDropIntentUnspecified];
+    if (!session.localDragSession || !destinationIndexPath) return forbid;
+    if (destinationIndexPath.section != LKTSectionThemes) return forbid;
+    id obj = session.items.firstObject.localObject;
+    if (![obj isKindOfClass:[NSString class]]) return forbid;
+    NSString *name = (NSString *)obj;
+    NSInteger activeCount = (NSInteger)_activeThemes.count;
+    if ([_activeThemes containsObject:name]) {
+        // 已启用主题只能在上方已启用区域内移动（含拖到最后一个之后）
+        if (destinationIndexPath.row > activeCount) return forbid;
+    } else {
+        // 未启用主题只能在展开的二级菜单列表内移动
+        if (!_inactiveExpanded) return forbid;
+        NSArray<NSString *> *inactive = [self inactiveThemeNames];
+        NSInteger start = activeCount + 1;
+        if (destinationIndexPath.row < start ||
+            destinationIndexPath.row > start + (NSInteger)inactive.count) return forbid;
+    }
+    return [[UITableViewDropProposal alloc] initWithDropOperation:UIDropOperationMove
+                                                           intent:UITableViewDropIntentInsertAtDestinationIndexPath];
+}
+
+- (void)tableView:(UITableView *)tableView
+    performDropWithCoordinator:(id<UITableViewDropCoordinator>)coordinator {
+    UIDragItem *dragItem = coordinator.items.firstObject.dragItem;
+    id obj = dragItem.localObject;
+    if (![obj isKindOfClass:[NSString class]]) return;
+    NSString *name = (NSString *)obj;
+    NSIndexPath *dest = coordinator.destinationIndexPath;
+
+    if ([_activeThemes containsObject:name]) {
+        NSMutableArray<NSString *> *active = [_activeThemes mutableCopy];
+        NSInteger from = (NSInteger)[active indexOfObject:name];
+        if (from == NSNotFound) return;
+        NSInteger to = dest ? dest.row : (NSInteger)active.count;
+        [active removeObjectAtIndex:(NSUInteger)from];
+        if (to < 0) to = 0;
+        if (to > (NSInteger)active.count) to = (NSInteger)active.count;
+        [active insertObject:name atIndex:(NSUInteger)to];
+        if ([active isEqualToArray:_activeThemes]) return;
+        _activeThemes = active;
+        _themeName = active.firstObject;
+        LKTWritePref(@"LKTThemes", _activeThemes);
+        LKTWritePref(@"LKTTheme", _themeName ?: @"");
+        LKTPublishState(_enabled, _themeName);
+        [self loadState];
+        [_table reloadData];
+        return;
+    }
+
+    NSMutableArray<NSString *> *inactive = [[self inactiveThemeNames] mutableCopy];
+    NSInteger from = (NSInteger)[inactive indexOfObject:name];
+    if (from == NSNotFound) return;
+    NSInteger start = (NSInteger)_activeThemes.count + 1;
+    NSInteger to = dest ? (dest.row - start) : (NSInteger)inactive.count;
+    [inactive removeObjectAtIndex:(NSUInteger)from];
+    if (to < 0) to = 0;
+    if (to > (NSInteger)inactive.count) to = (NSInteger)inactive.count;
+    [inactive insertObject:name atIndex:(NSUInteger)to];
+    NSArray<NSString *> *oldInactive = [self inactiveThemeNames];
+    if ([inactive isEqualToArray:oldInactive]) return;
+    LKTWritePref(@"LKTThemeOrder", inactive);
+    [self loadState];
+    [_table reloadData];
 }
 
 - (BOOL)tableView:(UITableView *)tableView canEditRowAtIndexPath:(NSIndexPath *)indexPath {
