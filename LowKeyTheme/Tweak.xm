@@ -33,7 +33,7 @@
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.56"
+#define LKT_VERSION           "1.7.57"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -2212,6 +2212,28 @@ static BOOL LKTIsCallUISymbolName(NSString *name) {
     return NO;
 }
 
+// v1.7.57：电话/通话相关主题素材不一定叫 SF Symbol 名，也可能是主题 Bundles/com.apple.InCallService
+// 或 com.apple.mobilephone 里的自定义文件名（如 in-call-button-mute）。把命中这些主题目录的名字
+// 也识别为通话素材，在 SpringBoard/InCallService 中保持自然尺寸。
+static BOOL LKTIsCallRelatedThemeName(NSString *name) {
+    if (!LKTInCallProcess()) return NO;
+    if (LKTIsCallUISymbolName(name)) return YES;
+    NSString *k = LKTNormalizeIconName(name);
+    if (k.length == 0) return NO;
+    if ([k hasPrefix:@"in-call"] || [k hasPrefix:@"incall"] ||
+        [k hasPrefix:@"call-button"] || [k hasPrefix:@"callbutton"]) return YES;
+    NSString *a = LKTStripSep(k);
+    NSString *alt = a.length ? [@"~" stringByAppendingString:a] : nil;
+    for (NSString *b in gUIBundleIndex) {
+        NSString *lb = b.lowercaseString;
+        if ([lb rangeOfString:@"incall"].location == NSNotFound &&
+            [lb rangeOfString:@"mobilephone"].location == NSNotFound) continue;
+        NSDictionary<NSString *, NSString *> *d = gUIBundleIndex[b];
+        if (d[k] || (alt && d[alt])) return YES;
+    }
+    return NO;
+}
+
 static UIImage *LKTTemplateAwareResultOpt(UIImage *themed, UIImage *orig, BOOL keepNatural) {
     if (!themed) return nil;
     if (orig && ![orig isKindOfClass:[UIImage class]]) orig = nil;
@@ -2317,7 +2339,7 @@ static BOOL LKTIsCoreGlyphsSymbolName(NSString *name) {
 static UIImage *LKTThemedUIImage(NSString *name, UIImage *themed, UIImage *orig) {
     if (!themed) return nil;
     if (orig && ![orig isKindOfClass:[UIImage class]]) orig = nil;
-    BOOL keepNatural = LKTIsCallUISymbolName(name);
+    BOOL keepNatural = LKTIsCallRelatedThemeName(name);
     UIImage *out = LKTTemplateAwareResultOpt(themed, orig, keepNatural);
     BOOL origSymbol = NO;
     if (orig) {
@@ -2335,7 +2357,7 @@ static UIImage *LKTThemedUIImage(NSString *name, UIImage *themed, UIImage *orig)
 static UIImage *LKTThemedSymbolImage(NSString *name, UIImage *themed, UIImage *orig) {
     if (!themed) return nil;
     if (orig && ![orig isKindOfClass:[UIImage class]]) orig = nil;
-    if (gCallProcess || LKTIsCallUISymbolName(name)) {
+    if (gCallProcess || LKTIsCallRelatedThemeName(name)) {
         // v1.7.55/1.7.56：通话界面按主题素材自然尺寸显示（比系统原图小才放大，偏大保持原样）
         UIImage *fit = LKTTemplateAwareResultOpt(themed, orig, YES);
         return LKTMakeTemplateImage(fit);
@@ -2362,7 +2384,7 @@ static UIImage *LKTFinishLight(NSString *name, UIImage *themed, UIImage *orig) {
     if (!themed) return nil;
     if (orig && ![orig isKindOfClass:[UIImage class]]) orig = nil;
     UIImage *out = themed;
-    if (orig && !LKTIsCallUISymbolName(name)) {
+    if (orig && !LKTIsCallRelatedThemeName(name)) {
         CGSize os = orig.size;
         if (os.width > 0.5 && os.height > 0.5 && LKTAllowLightOrigLookup(themed.size)) {
             if (themed.size.width > os.width + 0.5 || themed.size.height > os.height + 0.5) {
