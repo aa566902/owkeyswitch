@@ -33,7 +33,7 @@
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.53"
+#define LKT_VERSION           "1.7.54"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -104,6 +104,7 @@ static BOOL          gCoreUIHooksInited = NO;
 static BOOL          gPrefsVCHooksInited = NO;
 static BOOL          gIconEditHooksInited = NO;
 static BOOL          gExtraUIKitHooksInited = NO;
+static BOOL          gEditControlHooksInited = NO;
 static BOOL          gShareUIHooksInited = NO;
 static volatile int  gPKEnterCount = 0;   // PKIconImageCache imageForKey: 进入次数（诊断 hook 是否生效）
 static volatile int  gTCEnterCount = 0;   // PSTableCell setIcon: 进入次数
@@ -4401,6 +4402,28 @@ static UIImage *LKTThemedActivityImage(id activity) {
     return nil;
 }
 
+%group EditControlHooks
+// v1.7.54：UITableViewCellEditControl（Filza/文件等列表编辑模式的多选圆圈勾）内部会通过
+// UIImageAsset 合成多层 SF Symbol（如 checkmark.circle.fill）。该合成管线会重新进入我们 hook
+// 的 _UIAssetManager / CUINamedImage / CUIThemeRendition，若其中某一层被替换成主题普通位图，
+// 系统后续把普通 UIImage 当符号图层使用，触发未识别选择器 NSInvalidArgumentException（SIGABRT）。
+// 这里在编辑控件刷新图片期间整体放行系统原图，不参与主题替换。
+%hook UITableViewCellEditControl
+- (void)_updateImageView {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
+    %orig;
+}
+- (void)setSelected:(BOOL)selected {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
+    %orig;
+}
+%end
+%end
+
 %group ExtraUIKitHooks
 %hook UISwitchModernVisualElement
 - (UIImage *)_effectiveThumbImage {
@@ -4688,6 +4711,10 @@ static void LKTInstallSettingsHooks(void) {
     if (!gShareUIHooksInited && objc_getClass("SUIHostActivityProxy") != NULL) {
         %init(ShareUIHooks);
         gShareUIHooksInited = YES;
+    }
+    if (!gEditControlHooksInited && objc_getClass("UITableViewCellEditControl") != NULL) {
+        %init(EditControlHooks);
+        gEditControlHooksInited = YES;
     }
 }
 
