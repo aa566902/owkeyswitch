@@ -33,7 +33,7 @@
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.55"
+#define LKT_VERSION           "1.7.56"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -2186,7 +2186,33 @@ static BOOL LKTSkipThemeForSymbolName(NSString *name) {
     return NO;
 }
 
-static UIImage *LKTTemplateAwareResult(UIImage *themed, UIImage *orig) {
+static BOOL LKTInCallProcess(void) {
+    if (gCallProcess) return YES;
+    if ([gProcName isEqualToString:@"SpringBoard"]) return YES;
+    if ([gProcName isEqualToString:@"MobilePhone"]) return YES;
+    if ([gProcName rangeOfString:@"InCall"].location != NSNotFound) return YES;
+    return NO;
+}
+
+// v1.7.56：通话界面按钮图标使用的符号名。参考插件在 SpringBoard/InCallService 里
+// 按主题素材自然尺寸显示这些图标；我们的通用规则会把偏大的主题图缩回系统原图尺寸，
+// 导致静音/拨号键盘/免提等图标明显比参考插件小，这里单独放行。
+static BOOL LKTIsCallUISymbolName(NSString *name) {
+    if (![name isKindOfClass:[NSString class]] || name.length == 0) return NO;
+    if (!LKTInCallProcess()) return NO;
+    NSString *lo = name.lowercaseString;
+    if ([lo isEqualToString:@"mic"] || [lo hasPrefix:@"mic."]) return YES;
+    if ([lo isEqualToString:@"speaker"] || [lo hasPrefix:@"speaker."]) return YES;
+    if ([lo hasPrefix:@"circle.grid.3x3"]) return YES;
+    if ([lo hasPrefix:@"person.crop.circle"]) return YES;
+    if ([lo hasPrefix:@"phone"]) return YES;
+    if ([lo hasPrefix:@"plus.circle"]) return YES;
+    if ([lo hasPrefix:@"record"]) return YES;
+    if ([lo hasPrefix:@"smallcircle.fill.circle"]) return YES;
+    return NO;
+}
+
+static UIImage *LKTTemplateAwareResultOpt(UIImage *themed, UIImage *orig, BOOL keepNatural) {
     if (!themed) return nil;
     if (orig && ![orig isKindOfClass:[UIImage class]]) orig = nil;
     // v1.7.43：只在「主题素材比系统原图小」时放大到系统尺寸（修复电话/通话界面素材偏小）；
@@ -2205,7 +2231,7 @@ static UIImage *LKTTemplateAwareResult(UIImage *themed, UIImage *orig) {
             // 兼容参考插件里通话界面图标偏大的观感。
             BOOL tooSmall = (tw < ow - 0.5 && th < oh - 0.5);
             // v1.7.55：通话界面保持主题素材自然尺寸（参考插件同款），不因比系统原图大而缩小
-            BOOL tooBig = (!gCallProcess && rmax > 1.6 && rmin > 1.3);
+            BOOL tooBig = (!keepNatural && !gCallProcess && rmax > 1.6 && rmin > 1.3);
             if (tooSmall || tooBig) out = LKTScaleToFitSize(themed, orig.size);
         }
     }
@@ -2221,6 +2247,10 @@ static UIImage *LKTTemplateAwareResult(UIImage *themed, UIImage *orig) {
     }
     if (origTemplate) out = LKTMakeTemplateImage(out);
     return out;
+}
+
+static UIImage *LKTTemplateAwareResult(UIImage *themed, UIImage *orig) {
+    return LKTTemplateAwareResultOpt(themed, orig, NO);
 }
 
 // v1.7.45：CoreGlyphs（SF Symbol 单色字形库）里的图标在系统里一律按模板图（tintColor）着色。
@@ -2287,7 +2317,8 @@ static BOOL LKTIsCoreGlyphsSymbolName(NSString *name) {
 static UIImage *LKTThemedUIImage(NSString *name, UIImage *themed, UIImage *orig) {
     if (!themed) return nil;
     if (orig && ![orig isKindOfClass:[UIImage class]]) orig = nil;
-    UIImage *out = LKTTemplateAwareResult(themed, orig);
+    BOOL keepNatural = LKTIsCallUISymbolName(name);
+    UIImage *out = LKTTemplateAwareResultOpt(themed, orig, keepNatural);
     BOOL origSymbol = NO;
     if (orig) {
         @try {
@@ -2304,9 +2335,9 @@ static UIImage *LKTThemedUIImage(NSString *name, UIImage *themed, UIImage *orig)
 static UIImage *LKTThemedSymbolImage(NSString *name, UIImage *themed, UIImage *orig) {
     if (!themed) return nil;
     if (orig && ![orig isKindOfClass:[UIImage class]]) orig = nil;
-    if (gCallProcess) {
-        // v1.7.55：通话界面按主题素材自然尺寸显示（比系统原图小才放大，偏大保持原样）
-        UIImage *fit = LKTTemplateAwareResult(themed, orig);
+    if (gCallProcess || LKTIsCallUISymbolName(name)) {
+        // v1.7.55/1.7.56：通话界面按主题素材自然尺寸显示（比系统原图小才放大，偏大保持原样）
+        UIImage *fit = LKTTemplateAwareResultOpt(themed, orig, YES);
         return LKTMakeTemplateImage(fit);
     }
     UIImage *out = themed;
@@ -2331,7 +2362,7 @@ static UIImage *LKTFinishLight(NSString *name, UIImage *themed, UIImage *orig) {
     if (!themed) return nil;
     if (orig && ![orig isKindOfClass:[UIImage class]]) orig = nil;
     UIImage *out = themed;
-    if (orig) {
+    if (orig && !LKTIsCallUISymbolName(name)) {
         CGSize os = orig.size;
         if (os.width > 0.5 && os.height > 0.5 && LKTAllowLightOrigLookup(themed.size)) {
             if (themed.size.width > os.width + 0.5 || themed.size.height > os.height + 0.5) {
