@@ -31,7 +31,7 @@ extern char **environ;
 // 自定义图标（长按抖动后双击替换）
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 
-#define LKT_VERSION           "1.7.122"
+#define LKT_VERSION           "1.7.123"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -7150,42 +7150,12 @@ static void LKTInstallShareHooksAllProcess(void);
 %end
 %end
 
-// v1.7.113：处理 `_UIActivityBundleHelper -imageForApplicationIconFormat:activityCategory:`。
-// iOS 16 分享面板顶部 App 行（照片/文件分享面板：微信、WorkBuddy、小红书等）由 ShareSheet 的
-// `_UIActivityBundleHelper` 取目标 App 图标；之前的 UIActivity/_UIActivityBundleImageConfiguration
-// 在 iOS 16 上已不是该行的主路径，导致分享面板始终显示原生彩色图标。
-// 这里从 helper 的 `_bundleProxy`/`_bundlePath` 挖出 bundleID（含扩展回退到宿主 App），
-// 返回主题 App 图标（已带遮罩），尺寸对齐系统原图。
-%group ShareBundleHelperHooks
-%hook _UIActivityBundleHelper
-- (UIImage *)imageForApplicationIconFormat:(NSInteger)format activityCategory:(NSInteger)category {
-    if (tLKTInHook) return %orig(format, category);
-    LKTReentryGuard _lktGuard;
-    LKTNoProbeGuard _lktNoProbe;
-    if (gEnabled && !tLKTLoading && !gPanelBypass) {
-        UIImage *t = nil;
-        @try {
-            for (NSString *ident in LKTActivityIdentifierCandidates(self)) {
-                t = LKTThemedAppIconForIdentifier(ident);
-                if (t) break;
-            }
-        } @catch (NSException *e) { t = nil; }
-        LKTStat(@"ui.bundleHelperIcon:", t != nil);
-        if (t) {
-            UIImage *orig = nil;
-            @try { orig = %orig(format, category); } @catch (NSException *e) { orig = nil; }
-            if (orig && orig.size.width > 0.5 && orig.size.height > 0.5 &&
-                (fabs(t.size.width - orig.size.width) > 0.5 || fabs(t.size.height - orig.size.height) > 0.5)) {
-                UIImage *sc = LKTScaleToFitSize(t, orig.size);
-                if (sc) return sc;
-            }
-            return t;
-        }
-    }
-    return %orig(format, category);
-}
-%end
-%end
+// v1.7.123：不要替换 `_UIActivityBundleHelper -imageForApplicationIconFormat:activityCategory:`。
+// ShareSheet 的 `UIApplicationExtensionActivity -_activityImage/_actionImage` 用该方法拿到的图
+// （format=10）会被系统当成「动作模板图标」：系统先通过 IconServices 生成透明底的单色字形，
+// 再用 _activityImageForActionRepresentationImage: 着色。我们之前在这里直接返回了主题 App 图标
+// （整块不透明圆角方块），系统按模板把它整体染黑，导致分享面板所有第三方动作行变成纯黑圆角方块。
+// 顶部应用行由 UIActivity/APWUtil/LSApplicationProxy 等路径负责，与这个方法无关；这里放行原生即可。
 
 @interface APWUtil : NSObject
 + (UIImage *)iconForBundleIdentifier:(NSString *)bid;
@@ -7602,11 +7572,8 @@ static void LKTInstallShareHooksAllProcess(void) {
         %init(APWUtilHooks);
         gAPWUtilHooksInited = YES;
     }
-    // v1.7.113：ShareSheet 的 _UIActivityBundleHelper（iOS 16 分享面板 App 行主路径）
-    if (!gShareHelperHooksInited && objc_getClass("_UIActivityBundleHelper") != NULL) {
-        %init(ShareBundleHelperHooks);
-        gShareHelperHooksInited = YES;
-    }
+    // v1.7.123：_UIActivityBundleHelper 不再 hook（动作行模板图标必须保持系统原生生成）。
+    gShareHelperHooksInited = YES;
     // v1.7.103：UIActivityViewController hook（分享面板出现时触发补装懒加载 hook）
     if (!gShareVCHooksInited && objc_getClass("UIActivityViewController") != NULL) {
         %init(ShareVCHooks);
