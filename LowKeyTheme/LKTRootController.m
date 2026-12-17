@@ -61,6 +61,79 @@ static NSMutableDictionary<NSString *, UIImage *> *LKTThemePreviewCache(void) {
     dispatch_once(&once, ^{ cache = [NSMutableDictionary dictionary]; });
     return cache;
 }
+// v1.7.121：主题资源统计（图标数/UI 图数/是否含遮罩）磁盘缓存，避免每次打开设置面板都递归扫描
+// 主题目录里几千个文件（CPU/发热的主要来源之一）。
+static NSMutableDictionary<NSString *, id> *gThemeMetaDisk = nil;
+static NSDictionary<NSString *, NSString *> *LKTThemeRootMap(void);
+static NSObject *gThemeRegistryLock = nil;
+static dispatch_queue_t LKTBackgroundQueue(void) {
+    static dispatch_queue_t q = NULL;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        q = dispatch_queue_create("com.yg.lowkeytheme.panelbg", DISPATCH_QUEUE_SERIAL);
+    });
+    return q;
+}
+static NSString *LKTThemeRootStamp(NSString *root) {
+    @try {
+        NSDictionary *a = [LKTFileManager() attributesOfItemAtPath:root error:NULL];
+        if ([a isKindOfClass:[NSDictionary class]]) {
+            NSDate *m = a[NSFileModificationDate];
+            return [NSString stringWithFormat:@"%.0f:%llu", (double)(m ? [m timeIntervalSince1970] : 0.0),
+                    [a[NSFileSize] unsignedLongLongValue]];
+        }
+    } @catch (NSException *e) { (void)e; }
+    return @"-";
+}
+static NSDictionary *LKTMetaDiskLookup(NSString *name, NSString *root) {
+    if (name.length == 0 || root.length == 0) return nil;
+    if (!gThemeRegistryLock) LKTThemeRootMap();
+    @synchronized(gThemeRegistryLock ?: (id)[NSNull null]) {
+        if (!gThemeMetaDisk) {
+            NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:
+                               @"/var/jb/Library/LowKeyTheme/metacache.plist"];
+            gThemeMetaDisk = [d isKindOfClass:[NSDictionary class]] ? [d mutableCopy] : [NSMutableDictionary dictionary];
+        }
+        id entry = gThemeMetaDisk[name];
+        if (![entry isKindOfClass:[NSDictionary class]]) return nil;
+        NSString *st = entry[@"stamp"];
+        id meta = entry[@"meta"];
+        if ([st isKindOfClass:[NSString class]] && [meta isKindOfClass:[NSDictionary class]] &&
+            [st isEqualToString:LKTThemeRootStamp(root)]) {
+            return [meta copy];
+        }
+    }
+    return nil;
+}
+static void LKTMetaDiskStore(NSString *name, NSString *root, NSDictionary *meta) {
+    if (name.length == 0 || root.length == 0 || ![meta isKindOfClass:[NSDictionary class]]) return;
+    if (!gThemeRegistryLock) LKTThemeRootMap();
+    NSDictionary *snapshot = nil;
+    NSString *stamp = LKTThemeRootStamp(root);
+    @synchronized(gThemeRegistryLock ?: (id)[NSNull null]) {
+        if (!gThemeMetaDisk) gThemeMetaDisk = [NSMutableDictionary dictionary];
+        gThemeMetaDisk[name] = @{ @"stamp": stamp ?: @"-", @"meta": meta };
+        if (gThemeMetaDisk.count > 200) {
+            // 理论上不会超；超了只保留内存当前值不再瘦身
+        }
+        snapshot = [gThemeMetaDisk copy];
+    }
+    dispatch_async(LKTBackgroundQueue(), ^{
+        @autoreleasepool {
+            @try {
+                NSData *data = [NSPropertyListSerialization dataWithPropertyList:snapshot
+                                                                          format:NSPropertyListBinaryFormat_v1_0
+                                                                         options:0 error:NULL];
+                if (data.length > 0) {
+                    [[NSFileManager defaultManager] createDirectoryAtPath:@"/var/jb/Library/LowKeyTheme"
+                                              withIntermediateDirectories:YES attributes:nil error:NULL];
+                    [data writeToFile:@"/var/jb/Library/LowKeyTheme/metacache.plist"
+                              options:NSDataWritingAtomic error:NULL];
+                }
+            } @catch (NSException *e) { (void)e; }
+        }
+    });
+}
 
 static NSArray<NSString *> *LKTThemeDirectoryList(void) {
     NSMutableArray *dirs = [NSMutableArray array];
@@ -92,32 +165,79 @@ static BOOL LKTLooksLikeThemeDir(NSString *path) {
     return NO;
 }
 
-static NSArray<NSString *> *LKTThemeNames(void) {
-    NSMutableSet *seen = [NSMutableSet set];
-    for (NSString *dir in LKTThemeDirectoryList()) {
-        NSArray *items = [LKTFileManager() contentsOfDirectoryAtPath:dir error:NULL];
-        for (NSString *name in items) {
-            if (LKTLooksLikeThemeDir([dir stringByAppendingPathComponent:name])) [seen addObject:name];
-        }
+// v1.7.121：主题目录/plist 注册表缓存。之前每次 cellForRow/loadState 都会枚举 6 个主题根目录、
+// 逐个主题目录 contentsOfDirectory + 读 theme.plist，列表滚动或拖动时主线程 I/O 卡顿明显。
+static NSDictionary<NSString *, NSString *> *gThemeRootMapCache = nil;
+static NSMutableDictionary<NSString *, id> *gThemePlistCache = nil;
+static NSArray<NSString *> *gThemeNamesCache = nil;
+
+static void LKTInvalidateThemeRegistry(void) {
+    if (!gThemeRegistryLock) return;
+    @synchronized(gThemeRegistryLock) {
+        gThemeRootMapCache = nil;
+        gThemePlistCache = nil;
+        gThemeNamesCache = nil;
+        gThemeMetaDisk = nil;
     }
-    return [[seen allObjects] sortedArrayUsingSelector:@selector(compare:)];
+}
+
+static NSDictionary<NSString *, NSString *> *LKTThemeRootMap(void) {
+    if (!gThemeRegistryLock) {
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{ gThemeRegistryLock = [NSObject new]; });
+    }
+    @synchronized(gThemeRegistryLock) {
+        if (gThemeRootMapCache) return gThemeRootMapCache;
+        NSMutableDictionary<NSString *, NSString *> *m = [NSMutableDictionary dictionary];
+        NSFileManager *fm = LKTFileManager();
+        for (NSString *dir in LKTThemeDirectoryList()) {
+            for (NSString *name in [fm contentsOfDirectoryAtPath:dir error:NULL]) {
+                if (name.length == 0 || m[name]) continue;
+                NSString *root = [dir stringByAppendingPathComponent:name];
+                if (LKTLooksLikeThemeDir(root)) m[name] = root;
+            }
+        }
+        gThemeRootMapCache = [m copy] ?: @{};
+        return gThemeRootMapCache;
+    }
 }
 
 static NSString *LKTThemeDirectoryForName(NSString *name) {
     if (![name isKindOfClass:[NSString class]] || name.length == 0) return nil;
-    for (NSString *dir in LKTThemeDirectoryList()) {
-        NSString *root = [dir stringByAppendingPathComponent:name];
-        if (LKTLooksLikeThemeDir(root)) return root;
-    }
-    return nil;
+    return LKTThemeRootMap()[name];
 }
 
 static NSDictionary *LKTThemePlistForName(NSString *name) {
+    if (![name isKindOfClass:[NSString class]] || name.length == 0) return nil;
+    @synchronized(gThemeRegistryLock ?: (id)[NSNull null]) {
+        id cached = gThemePlistCache[name];
+        if (cached) return [cached isKindOfClass:[NSDictionary class]] ? (NSDictionary *)cached : nil;
+    }
     NSString *root = LKTThemeDirectoryForName(name);
-    if (!root) return nil;
-    NSDictionary *plist = [NSDictionary dictionaryWithContentsOfFile:
-                           [root stringByAppendingPathComponent:@"theme.plist"]];
-    return [plist isKindOfClass:[NSDictionary class]] ? plist : nil;
+    NSDictionary *plist = nil;
+    if (root) {
+        NSDictionary *raw = [NSDictionary dictionaryWithContentsOfFile:
+                             [root stringByAppendingPathComponent:@"theme.plist"]];
+        if ([raw isKindOfClass:[NSDictionary class]]) plist = raw;
+    }
+    @synchronized(gThemeRegistryLock ?: (id)[NSNull null]) {
+        if (!gThemePlistCache) gThemePlistCache = [NSMutableDictionary dictionary];
+        if (gThemePlistCache.count > 200) [gThemePlistCache removeAllObjects];
+        gThemePlistCache[name] = plist ?: (id)[NSNull null];
+    }
+    return plist;
+}
+
+static NSArray<NSString *> *LKTThemeNames(void) {
+    if (!gThemeRegistryLock) LKTThemeRootMap(); // 初始化锁/注册表
+    @synchronized(gThemeRegistryLock ?: (id)[NSNull null]) {
+        if (gThemeNamesCache) return gThemeNamesCache;
+    }
+    NSArray<NSString *> *names = [[LKTThemeRootMap() allKeys] sortedArrayUsingSelector:@selector(compare:)];
+    @synchronized(gThemeRegistryLock ?: (id)[NSNull null]) {
+        if (!gThemeNamesCache) gThemeNamesCache = [names copy] ?: @[];
+    }
+    return gThemeNamesCache ?: names;
 }
 
 static NSString *LKTImportBaseDirectory(void) {
@@ -241,6 +361,16 @@ static void LKTPublishState(BOOL enabled, NSString *themeName) {
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
                                          (__bridge CFStringRef)LKT_RELOAD_NOTE,
                                          NULL, NULL, true);
+}
+
+// v1.7.121：拖动排序后的偏好在后台串行队列落盘，主线程不等待磁盘写入与通知广播
+static dispatch_queue_t LKTPrefsWriteQueue(void) {
+    static dispatch_queue_t q = NULL;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        q = dispatch_queue_create("com.yg.lowkeytheme.prefswrite", DISPATCH_QUEUE_SERIAL);
+    });
+    return q;
 }
 
 #pragma mark - 诊断信息
@@ -533,6 +663,35 @@ static NSString *LKTTemplateIconPath(NSString *root) {
 // v1.7.90：改用纯 CoreGraphics 位图上下文（线程安全、不依赖 trait），
 // 修复后台线程/深色模式下 UIGraphicsImageRenderer 偶发生成空白透明图，
 // 导致设置面板里主题图标偶尔消失、深色模式下只剩主题名的问题。
+static BOOL LKTThemeHasMask(NSString *root);
+// v1.7.121：主题自带 preview 图可能是整屏截图（1000+ 像素），列表缩略图只要 64pt。
+// 提前裁成 160x160 缩略图，避免滚动/拖动时反复按巨图合成，也避免拖拽预览把整张巨图带出来。
+static UIImage *LKTPreviewThumbnail(UIImage *img) {
+    if (!img || !img.CGImage) return img;
+    CGSize sz = img.size;
+    if (sz.width <= 200.0 && sz.height <= 200.0) return img;
+    const size_t W = 160, H = 160;
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    if (!cs) return img;
+    CGContextRef ctx = CGBitmapContextCreate(NULL, W, H, 8, 0, cs,
+                                             (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+    CGColorSpaceRelease(cs);
+    if (!ctx) return img;
+    CGFloat k = MAX((CGFloat)W / sz.width, (CGFloat)H / sz.height);
+    CGFloat dw = sz.width * k, dh = sz.height * k;
+    CGRect r = CGRectMake(((CGFloat)W - dw) / 2.0, ((CGFloat)H - dh) / 2.0, dw, dh);
+    CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+    CGContextTranslateCTM(ctx, 0, H);
+    CGContextScaleCTM(ctx, 1.0, -1.0);
+    CGContextDrawImage(ctx, r, img.CGImage);
+    CGImageRef cg = CGBitmapContextCreateImage(ctx);
+    CGContextRelease(ctx);
+    if (!cg) return img;
+    UIImage *out = [UIImage imageWithCGImage:cg scale:1.0 orientation:UIImageOrientationUp];
+    CGImageRelease(cg);
+    return out ?: img;
+}
+
 static UIImage *LKTPreviewImageForTheme(NSString *name) {
     NSString *root = LKTThemeDirectoryForName(name);
     if (!root) return nil;
@@ -543,7 +702,7 @@ static UIImage *LKTPreviewImageForTheme(NSString *name) {
         NSString *p = [root stringByAppendingPathComponent:file];
         if ([LKTFileManager() fileExistsAtPath:p]) {
             UIImage *img = [UIImage imageWithContentsOfFile:p];
-            if (img) return img;
+            if (img) return LKTPreviewThumbnail(img);
         }
     }
 
@@ -688,6 +847,8 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
     NSMutableDictionary<NSString *, UIImage *> *_previewCache;
     NSMutableSet<NSString *> *_pendingMeta;
     BOOL         _inactiveExpanded;
+    NSSet<NSString *> *_activeSet;          // v1.7.121：O(1) 判断主题是否已启用
+    NSArray<NSString *> *_inactiveThemes;   // v1.7.121：未启用主题有序缓存（拖动频繁调用）
 }
 
 - (void)loadView {
@@ -809,19 +970,25 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
     // v1.7.111：未启用主题支持长按拖动排序，顺序保存在 LKTThemeOrder，重启设置页后保持
     NSMutableArray<NSString *> *ordered = [NSMutableArray arrayWithArray:active];
     NSMutableArray<NSString *> *inactiveOrdered = [NSMutableArray array];
+    NSSet<NSString *> *activeSet = [NSSet setWithArray:active];
+    NSSet<NSString *> *allSet = [NSSet setWithArray:_themes];
     for (NSString *name in LKTReadPrefStringArray(@"LKTThemeOrder")) {
-        if ([_themes containsObject:name] && ![active containsObject:name] &&
+        if ([allSet containsObject:name] && ![activeSet containsObject:name] &&
             ![inactiveOrdered containsObject:name]) {
             [inactiveOrdered addObject:name];
         }
     }
     for (NSString *name in _themes) {
-        if (![active containsObject:name] && ![inactiveOrdered containsObject:name]) {
+        if (![activeSet containsObject:name] && ![inactiveOrdered containsObject:name]) {
             [inactiveOrdered addObject:name];
         }
     }
     [ordered addObjectsFromArray:inactiveOrdered];
-    _themes = ordered;
+    _themes = [ordered copy];
+    // v1.7.121：缓存派生集合，避免 cellForRow / 拖动回调里反复 containsObject 与重建数组
+    _activeThemes = [active copy];
+    _activeSet = activeSet;
+    _inactiveThemes = [inactiveOrdered copy];
 }
 
 - (NSInteger)themeCount {
@@ -830,9 +997,11 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
 
 // v1.7.108：未启用的主题归类到二级菜单（可展开/收起）
 - (NSArray<NSString *> *)inactiveThemeNames {
+    if (_inactiveThemes) return _inactiveThemes;
     NSMutableArray<NSString *> *inactive = [NSMutableArray array];
+    NSSet<NSString *> *act = _activeSet ?: [NSSet setWithArray:_activeThemes ?: @[]];
     for (NSString *name in _themes) {
-        if (![_activeThemes containsObject:name]) [inactive addObject:name];
+        if (![act containsObject:name]) [inactive addObject:name];
     }
     return inactive;
 }
@@ -952,13 +1121,18 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
             return gcell;
         }
         LKTThemeCell *cell = (LKTThemeCell *)[self reusableCellOfClass:[LKTThemeCell class] identifier:@"theme"];
-        BOOL isActiveRow = (name != nil && [_activeThemes containsObject:name]);
+        BOOL isActiveRow = (name != nil && [(_activeSet ?: [NSSet setWithArray:_activeThemes]) containsObject:name]);
         cell.selectionStyle = isActiveRow ? UITableViewCellSelectionStyleNone : UITableViewCellSelectionStyleDefault;
         @try {
             NSDictionary *plist = LKTThemePlistForName(name) ?: @{};
             NSString *display = [plist[@"DisplayName"] isKindOfClass:[NSString class]] ? plist[@"DisplayName"] : name;
             NSString *root = LKTThemeDirectoryForName(name);
             NSDictionary *meta = root ? LKTThemeMetaCache()[root] : nil;
+            if (!meta && root) {
+                // v1.7.121：内存没有则读磁盘统计缓存（校验主题目录修改戳），避免每次进面板重扫数千文件
+                NSDictionary *dm = LKTMetaDiskLookup(name, root);
+                if (dm) { LKTThemeMetaCache()[root] = dm; meta = dm; }
+            }
             UIImage *preview = _previewCache[name];
             if (!preview) {
                 preview = LKTThemePreviewCache()[name];
@@ -975,7 +1149,7 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
                     NSString *nm = name;
                     NSString *rt = root;
                     __weak typeof(self) weakSelf = self;
-                    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                    dispatch_async(LKTBackgroundQueue(), ^{
                         @autoreleasepool {
                             NSInteger ic = 0, uc = 0;
                             BOOL hm = NO;
@@ -991,7 +1165,9 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
                             } @catch (NSException *e) { (void)e; }
                             dispatch_async(dispatch_get_main_queue(), ^{
                                 if (needMeta) {
-                                    LKTThemeMetaCache()[rt] = @{@"icons": @(ic), @"ui": @(uc), @"mask": @(hm)};
+                                    NSDictionary *m = @{@"icons": @(ic), @"ui": @(uc), @"mask": @(hm)};
+                                    LKTThemeMetaCache()[rt] = m;
+                                    LKTMetaDiskStore(nm, rt, m);
                                 }
                                 // 预览图写入全局缓存，返回/重进面板时直接从缓存取，不再消失
                                 if (pv) LKTThemePreviewCache()[nm] = pv;
@@ -1050,7 +1226,8 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
     cell.contentView.backgroundColor = [UIColor clearColor];
     if (cell.backgroundView) cell.backgroundView.backgroundColor = [UIColor clearColor];
     cell.layer.cornerRadius = 0;
-    cell.clipsToBounds = NO;
+    // v1.7.121：clipsToBounds=YES，避免拖拽/快照时子视图内容（大预览图）溢出 cell 边界
+    cell.clipsToBounds = YES;
 }
 
 - (UITableViewCell *)reusableCellOfClass:(Class)cls identifier:(NSString *)identifier {
@@ -1120,16 +1297,17 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
     if (![obj isKindOfClass:[NSString class]]) return forbid;
     NSString *name = (NSString *)obj;
     NSInteger activeCount = (NSInteger)_activeThemes.count;
-    if ([_activeThemes containsObject:name]) {
+    if ([(_activeSet ?: [NSSet setWithArray:_activeThemes]) containsObject:name]) {
         // 已启用主题只能在上方已启用区域内移动（含拖到最后一个之后）
         if (destinationIndexPath.row > activeCount) return forbid;
     } else {
         // 未启用主题只能在展开的二级菜单列表内移动
         if (!_inactiveExpanded) return forbid;
-        NSArray<NSString *> *inactive = [self inactiveThemeNames];
+        NSInteger inactiveCount = (_inactiveThemes.count > 0) ? (NSInteger)_inactiveThemes.count
+                                                              : (NSInteger)[self inactiveThemeNames].count;
         NSInteger start = activeCount + 1;
         if (destinationIndexPath.row < start ||
-            destinationIndexPath.row > start + (NSInteger)inactive.count) return forbid;
+            destinationIndexPath.row > start + inactiveCount) return forbid;
     }
     return [[UITableViewDropProposal alloc] initWithDropOperation:UIDropOperationMove
                                                            intent:UITableViewDropIntentInsertAtDestinationIndexPath];
@@ -1142,28 +1320,48 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
     if (![obj isKindOfClass:[NSString class]]) return;
     NSString *name = (NSString *)obj;
     NSIndexPath *dest = coordinator.destinationIndexPath;
+    NSSet<NSString *> *actSet = _activeSet ?: [NSSet setWithArray:_activeThemes];
 
-    if ([_activeThemes containsObject:name]) {
-        NSMutableArray<NSString *> *active = [_activeThemes mutableCopy];
-        NSInteger from = (NSInteger)[active indexOfObject:name];
+    if ([actSet containsObject:name]) {
+        // v1.7.121：拖动排序改为「内存更新 + 局部 moveRow 动画 + 后台落盘」。
+        // 旧实现在 performDrop 里同步写 4 次偏好文件 + loadState 重读加密偏好 + 全表 reloadData，
+        // 每次松手都卡一下，且 reloadData 与 UIKit 拖拽收尾动画冲突导致预览错位/出现异常大图。
+        NSInteger from = (NSInteger)[_activeThemes indexOfObject:name];
         if (from == NSNotFound) return;
+        NSMutableArray<NSString *> *active = [_activeThemes mutableCopy];
         NSInteger to = dest ? dest.row : (NSInteger)active.count;
         [active removeObjectAtIndex:(NSUInteger)from];
         if (to < 0) to = 0;
         if (to > (NSInteger)active.count) to = (NSInteger)active.count;
         [active insertObject:name atIndex:(NSUInteger)to];
         if ([active isEqualToArray:_activeThemes]) return;
-        _activeThemes = active;
-        _themeName = active.firstObject;
-        LKTWritePref(@"LKTThemes", _activeThemes);
-        LKTWritePref(@"LKTTheme", _themeName ?: @"");
-        LKTPublishState(_enabled, _themeName);
-        [self loadState];
-        [_table reloadData];
+        NSArray<NSString *> *inactiveCopy = _inactiveThemes ?: @[];
+        _activeThemes = [active copy];
+        _activeSet = [NSSet setWithArray:_activeThemes];
+        _themeName = _activeThemes.firstObject;
+        NSMutableArray<NSString *> *ordered = [NSMutableArray arrayWithArray:_activeThemes];
+        [ordered addObjectsFromArray:inactiveCopy];
+        _themes = [ordered copy];
+        if (from != to && to >= 0 && to < (NSInteger)_activeThemes.count) {
+            [_table beginUpdates];
+            [_table moveRowAtIndexPath:[NSIndexPath indexPathForRow:from inSection:LKTSectionThemes]
+                           toIndexPath:[NSIndexPath indexPathForRow:to inSection:LKTSectionThemes]];
+            [_table endUpdates];
+        }
+        NSArray *persistActive = _activeThemes;
+        NSString *persistTheme = _themeName ?: @"";
+        BOOL persistEnabled = _enabled;
+        dispatch_async(LKTPrefsWriteQueue(), ^{
+            @autoreleasepool {
+                LKTWritePref(@"LKTThemes", persistActive);
+                LKTWritePref(@"LKTTheme", persistTheme);
+                LKTPublishState(persistEnabled, persistTheme.length ? persistTheme : nil);
+            }
+        });
         return;
     }
 
-    NSMutableArray<NSString *> *inactive = [[self inactiveThemeNames] mutableCopy];
+    NSMutableArray<NSString *> *inactive = [(_inactiveThemes ?: @[]) mutableCopy];
     NSInteger from = (NSInteger)[inactive indexOfObject:name];
     if (from == NSNotFound) return;
     NSInteger start = (NSInteger)_activeThemes.count + 1;
@@ -1172,11 +1370,40 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
     if (to < 0) to = 0;
     if (to > (NSInteger)inactive.count) to = (NSInteger)inactive.count;
     [inactive insertObject:name atIndex:(NSUInteger)to];
-    NSArray<NSString *> *oldInactive = [self inactiveThemeNames];
-    if ([inactive isEqualToArray:oldInactive]) return;
-    LKTWritePref(@"LKTThemeOrder", inactive);
-    [self loadState];
-    [_table reloadData];
+    if ([inactive isEqualToArray:(_inactiveThemes ?: @[])]) return;
+    _inactiveThemes = [inactive copy];
+    NSMutableArray<NSString *> *ordered = [NSMutableArray arrayWithArray:_activeThemes];
+    [ordered addObjectsFromArray:_inactiveThemes];
+    _themes = [ordered copy];
+    if (_inactiveExpanded && from != to) {
+        NSInteger fromRow = start + from, toRow = start + to;
+        [_table beginUpdates];
+        [_table moveRowAtIndexPath:[NSIndexPath indexPathForRow:fromRow inSection:LKTSectionThemes]
+                       toIndexPath:[NSIndexPath indexPathForRow:toRow inSection:LKTSectionThemes]];
+        [_table endUpdates];
+    }
+    NSArray *persistInactive = _inactiveThemes;
+    BOOL persistEnabled = _enabled;
+    NSString *persistTheme = _themeName ?: @"";
+    dispatch_async(LKTPrefsWriteQueue(), ^{
+        @autoreleasepool {
+            LKTWritePref(@"LKTThemeOrder", persistInactive);
+            LKTPublishState(persistEnabled, persistTheme.length ? persistTheme : nil);
+        }
+    });
+}
+
+// v1.7.121：显式指定拖拽预览的裁剪路径，只绘制 cell 自身圆角区域，避免透明 cell 快照把
+// 主题预览大图/背景内容带进拖拽浮层造成白色大块与错位。
+- (UIDragPreviewParameters *)tableView:(UITableView *)tableView
+ dragPreviewParametersForRowAtIndexPath:(NSIndexPath *)indexPath {
+    UIDragPreviewParameters *params = [[UIDragPreviewParameters alloc] init];
+    UITableViewCell *cell = [tableView cellForRowAtIndexPath:indexPath];
+    if (cell) {
+        params.visiblePath = [UIBezierPath bezierPathWithRoundedRect:cell.bounds cornerRadius:16.0];
+        params.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.82];
+    }
+    return params;
 }
 
 - (BOOL)tableView:(UITableView *)tableView canEditRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -1193,7 +1420,7 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
     BOOL isGroup = NO;
     NSString *name = [self themeNameForRow:indexPath.row isGroupRow:&isGroup];
     if (isGroup || !name) return nil;
-    BOOL active = [_activeThemes containsObject:name];
+    BOOL active = [(_activeSet ?: [NSSet setWithArray:_activeThemes]) containsObject:name];
     __weak typeof(self) weakSelf = self;
     UIContextualAction *action = [UIContextualAction
         contextualActionWithStyle:(active ? UIContextualActionStyleDestructive : UIContextualActionStyleNormal)
@@ -1368,6 +1595,7 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
         [_previewCache removeAllObjects];
         [LKTThemePreviewCache() removeAllObjects];
         [LKTThemeMetaCache() removeAllObjects];
+        LKTInvalidateThemeRegistry();
         LKTPublishState(_enabled, _themeName);
         [self loadState];
         [_table reloadData];
@@ -1402,6 +1630,8 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
 }
 
 - (void)respring {
+    // v1.7.121：重启前等待拖动排序的后台偏好写入完成，避免最后顺序丢失
+    dispatch_sync(LKTPrefsWriteQueue(), ^{});
     NSMutableString *log = [NSMutableString string];
     // v1.7.37：清掉崩溃/超时熔断标记，允许这次重启桌面正常加载主题 hook
     [[NSFileManager defaultManager] removeItemAtPath:@"/var/jb/Library/LowKeyTheme/panic.flag" error:NULL];
