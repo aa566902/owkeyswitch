@@ -1,0 +1,6 @@
+   • Created /tmp/out/CoreUI  
+CoreUI=/tmp/out/CoreUI
+objdump /Applications/Xcode_16.4.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/llvm-objdump
+rc 0 bytes 57377 err b''
+hits 0
+     201 /tmp/res/dump.txt
