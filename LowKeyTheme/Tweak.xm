@@ -4783,6 +4783,7 @@ static BOOL LKTIsUUIDString(NSString *s) {
 }
 
 // 动作行标识 → 主题图标：支持扩展 bundleID / activityType 逐级回退到宿主 App bundleID
+static NSArray<NSString *> *LKTActivityIdentifierCandidates(id obj);
 static UIImage *LKTThemeIconForActionIdent(NSString *ident) {
     if (![ident isKindOfClass:[NSString class]] || ident.length < 3) return nil;
     if (!gIconIndex || gIconIndex.count == 0) return nil;
@@ -7983,11 +7984,10 @@ static void LKTShareTraceOnce(NSString *key, NSString *line) {
                     [NSString stringWithFormat:@"%@ SFUI actionTheme ident=%@ hit=%@ w=%.0f proc=%@",
                      LKTShareTraceTS(), ident, hit ?: @"-", (double)w, gProcName ?: @"-"]);
                 SEL dsel = NSSelectorFromString(@"deliverImage:identifier:placeholder:error:");
+                id target = (id)self;
                 void (^deliver)(void) = ^{
                     @try {
-                        if ([self respondsToSelector:dsel]) {
-                            ((void (*)(id, SEL, id, id, BOOL, id))objc_msgSend)(self, dsel, use, ident, NO, nil);
-                        }
+                        ((void (*)(id, SEL, id, id, BOOL, id))objc_msgSend)(target, dsel, use, ident, NO, nil);
                     } @catch (NSException *e) { (void)e; }
                 };
                 if ([NSThread isMainThread]) deliver();
