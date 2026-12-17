@@ -1,0 +1,12 @@
+DSC=/Volumes/SydneyC20C65.D74SystemCryptex/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e
+   • Created /tmp/out/Preferences
+   • Created /tmp/out/PreferencesUI
+/tmp/out/Preferences
+/tmp/out/PreferencesUI
+###### FILE /tmp/out/Preferences
+=== classes containing keywords ===
+=== total classes 772
+###### FILE /tmp/out/PreferencesUI
+=== classes containing keywords ===
+=== total classes 244
+     407 /tmp/res/dump.txt
