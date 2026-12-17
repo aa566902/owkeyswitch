@@ -31,7 +31,7 @@ extern char **environ;
 // 自定义图标（长按抖动后双击替换）
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 
-#define LKT_VERSION           "1.7.127"
+#define LKT_VERSION           "1.7.128"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -169,12 +169,6 @@ static __thread BOOL tLKTInHook = NO;
 static __thread BOOL tLKTAssetLockHeld = NO;
 static NSMutableDictionary *gFitCache = nil;
 static volatile BOOL gPanelBypass = NO;    // 设置面板显示期间暂停图片/资源/图标替换，面板自身资源完全走系统原逻辑
-// v1.7.125：分享面板显示期间暂停「App 图标文件兜底替换」。
-// 第三方 App 扩展动作（QQ邮箱/酷狗/百度网盘等）的图标由系统从宿主 App bundle 读 AppIcon 文件，
-// 经 imageWithContentsOfFile:→LKTThemedIconForAppIconPath 命中主题不透明圆角方块；系统再按
-// AlwaysTemplate 把它当动作模板图，结果整块变成白色/黑色方块（无字形）。参考插件 SnowBoard
-// 对分享面板动作图标一律走系统原生，这里在面板显示期间只断开这条文件兜底出口，动作图标恢复原生字形。
-static volatile BOOL gShareIconBypass = NO;
 static char gProcCName[64] = "unknown";
 static char gCrashSigPath[512] = "/var/jb/Library/LowKeyTheme/diag/crash_signals.txt";
 static char gCrashExcPath[512] = "/var/jb/Library/LowKeyTheme/diag/crash_exception.txt";
@@ -3242,10 +3236,6 @@ static UIImage *LKTShrinkStatusTinyIcon(UIImage *img, NSString *name) {
 }
 
 static UIImage *LKTThemedUIImage(NSString *name, UIImage *themed, UIImage *orig) {
-    // v1.7.127：撤销 v1.7.126 在此处的 `if (gShareIconBypass) return nil`。
-    // 本函数调用方多为 `return LKTThemedUIImage(...)`，直接把返回值当最终图片；
-    // 这里 return nil 会让 imageNamed:/CUINamedImage 等出口直接返回空 → 隔空投送等图标消失。
-    // 分享面板放行统一前移到源头 LKTImageNamed/LKTSystemImageForPath（返回 nil → 调用方走 %orig 原生图）。
     if (!themed) return nil;
     if (orig && ![orig isKindOfClass:[UIImage class]]) orig = nil;
     BOOL keepNatural = LKTIsCallRelatedThemeName(name);
@@ -3807,10 +3797,7 @@ static UIImage *LKTImageNamedWithBundleUnsafe(NSString *name, NSString *bundleID
 }
 
 static UIImage *LKTImageNamedWithBundle(NSString *name, NSString *bundleID) {
-    // v1.7.127：分享面板显示期间在「源头」放行——返回 nil 让 imageNamed:/_UIAssetManager/
-    // CUINamedImage 等所有通用出口统一走 %orig 系统原图，动作图标恢复原生字形（对齐 SnowBoard）。
-    // 关键：必须在源头放行，不能在 LKTThemedUIImage 出口 return nil（那会让图标消失）。
-    if (gPanelBypass || gShareIconBypass) return nil;
+    if (gPanelBypass) return nil;
     UIImage *img = nil;
     @try {
         img = LKTImageNamedWithBundleUnsafe(name, bundleID);
@@ -4051,8 +4038,7 @@ static UIImage *LKTSystemImageForPathUncached(NSString *path) {
 }
 
 static UIImage *LKTSystemImageForPath(NSString *path) {
-    // v1.7.127：分享面板期间在源头放行，io 路径出口统一走 %orig 系统原图。
-    if (gPanelBypass || gShareIconBypass) return nil;
+    if (gPanelBypass) return nil;
     if (!gEnabled || ![path isKindOfClass:[NSString class]] || path.length == 0) return nil;
     if (LKTIsSpringBoardSearchGlyphKey(path)) return nil;
     id cached = nil;
@@ -4368,9 +4354,6 @@ static UIImage *LKTThemedIconForBid(NSString *bid) {
 // 按 bundleID（含扩展 bundleID 逐级回退到宿主 App）在 IconBundles/Icons 中取主题图标，
 // 并应用主题遮罩。
 static UIImage *LKTThemedAppIconForIdentifier(NSString *ident) {
-    // v1.7.125：分享面板显示期间放行原生 App 图标，覆盖 APWUtil/LSApplicationProxy/
-    // _activityImageForApplication 等所有主题 App 图标出口，确保第三方扩展动作不出现方块。
-    if (gShareIconBypass) return nil;
     if (gPanelBypass || !gEnabled) return nil;
     if (![ident isKindOfClass:[NSString class]] || ident.length == 0) return nil;
     NSArray<NSString *> *cands = LKTAppIdentifierCandidates(ident);
@@ -5782,8 +5765,6 @@ static BOOL LKTAllowsLockAppIconPathFallback(void) {
 
 // 按 App bundle 内图标文件路径取主题图标（锁屏/通知/灵动岛底层出口）
 static UIImage *LKTThemedIconForAppIconPath(NSString *path) {
-    // v1.7.125：分享面板显示期间放行原生 App 图标文件，避免第三方扩展动作变白/黑方块。
-    if (gShareIconBypass) return nil;
     if (!LKTAllowsLockAppIconPathFallback() || gPanelBypass || tLKTLoading) return nil;
     // v1.7.101：扩展(PlugIns/.appex)/框架内资源不是 App 图标，直接跳过
     if ([path rangeOfString:@"/PlugIns/"].location != NSNotFound ||
@@ -5821,8 +5802,6 @@ static NSString *LKTThemeIconPathForAppIconName(NSString *name, NSString *bid) {
 // v1.7.113：系统通过我们返回的主题图标路径再调用 UIImage imageWithContentsOfFile: 时，
 // 路径已不在 App 包内，补一条主题根目录图标路径的识别与遮罩处理。
 static UIImage *LKTThemeAppIconForThemePath(NSString *path) {
-    // v1.7.125：分享面板显示期间放行原生，避免第三方扩展动作图标变方块。
-    if (gShareIconBypass) return nil;
     if (!LKTAllowsLockAppIconPathFallback()) return nil;
     if (![path isKindOfClass:[NSString class]] || path.length == 0) return nil;
     NSString *lower = path.lowercaseString;
@@ -7047,14 +7026,38 @@ static void LKTInstallShareHooksAllProcess(void);
     return %orig;
 }
 - (UIImage *)_activityImage {
-    // v1.7.124：动作行图标对齐参考插件 SnowBoard —— 放行系统原生 template 字形。
-    // 主题素材为不透明圆角方块，系统按 AlwaysTemplate 用 tintColor 着色时会整块染黑，
-    // 导致分享面板所有动作行变成黑色方块。动作图标一律不参与主题替换；
-    // 顶部应用行图标仍由 +_activityImageForApplication:/APWUtil/LSApplicationProxy 负责主题化。
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
+    if (!gShareHelperHooksInited || !gShareCfgHooksInited || !gShareUIHooksInited) LKTInstallShareHooksAllProcess();
+    if (gEnabled && !tLKTLoading && !gPanelBypass) {
+        UIImage *t = LKTThemedActivityImage(self);
+        LKTStat(@"ui.activityIcon:", t != nil);
+        if (t) {
+            if (gLightProcess) {
+                UIImage *orig = LKTAllowLightOrigLookup(t.size) ? %orig : nil;
+                return LKTFinishLight(nil, t, orig);
+            }
+            UIImage *orig = %orig; return LKTTemplateAwareResult(t, orig);
+        }
+    }
     return %orig;
 }
 - (UIImage *)_activitySettingsImage {
-    // v1.7.124：动作行图标保留系统原生，不参与主题替换（避免整块染黑）。
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
+    if (gEnabled && !tLKTLoading && !gPanelBypass) {
+        UIImage *t = LKTThemedActivityImage(self);
+        LKTStat(@"ui.activitySettingsIcon:", t != nil);
+        if (t) {
+            if (gLightProcess) {
+                UIImage *orig = LKTAllowLightOrigLookup(t.size) ? %orig : nil;
+                return LKTFinishLight(nil, t, orig);
+            }
+            UIImage *orig = %orig; return LKTTemplateAwareResult(t, orig);
+        }
+    }
     return %orig;
 }
 %end
@@ -7063,7 +7066,46 @@ static void LKTInstallShareHooksAllProcess(void);
 %group ShareUIActivityConfigHooks
 %hook _UIActivityBundleImageConfiguration
 - (UIImage *)fetchedImage {
-    // v1.7.124：动作图标配置保留系统原生，不参与主题替换（避免整块染黑）。
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
+    if (gEnabled && !tLKTLoading && !gPanelBypass) {
+        UIImage *t = nil;
+        @try {
+            NSMutableArray<NSString *> *names = [NSMutableArray array];
+            void (^addName)(NSString *) = ^(NSString *n) {
+                if ([n isKindOfClass:[NSString class]] && n.length > 0 && ![names containsObject:n]) [names addObject:n];
+            };
+            for (NSString *k in @[@"activityType", @"activityIdentifier", @"bundleIdentifier", @"type", @"identifier", @"imageName", @"name"]) {
+                id v = nil;
+                @try { v = [self valueForKey:k]; } @catch (NSException *e) { (void)e; }
+                if ([v isKindOfClass:[NSString class]] && [(NSString *)v length] > 0) {
+                    NSString *s = (NSString *)v;
+                    addName(s);
+                    NSString *last = [s componentsSeparatedByString:@"."].lastObject;
+                    if (last.length > 0) {
+                        addName(last);
+                        addName([@"UIActivity" stringByAppendingString:last]);
+                    }
+                }
+            }
+            for (NSString *n in names) {
+                UIImage *img = LKTImageNamed(n);
+                if (img) { t = img; break; }
+            }
+            // 动作图标只查主题动作素材（UIActivity*），不回落 App 图标（避免被当成模板图染黑）。
+            if (!t) {
+                UIImage *ui = LKTThemedActivityImage(self);
+                if (ui) t = ui;
+            }
+        } @catch (NSException *e) { (void)e; }
+        if (t) {
+            LKTStat(@"ui.activityFetched:", YES);
+            UIImage *orig = %orig;
+            if (orig) return LKTTemplateAwareResult(t, orig);
+            return t;
+        }
+    }
     return %orig;
 }
 %end
@@ -7072,11 +7114,37 @@ static void LKTInstallShareHooksAllProcess(void);
 %group ShareUIHooks
 %hook SUIHostActivityProxy
 - (UIImage *)_activityImage {
-    // v1.7.124：ShareUI 动作行图标保留系统原生，不参与主题替换（避免整块染黑）。
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
+    if (gEnabled && !tLKTLoading && !gPanelBypass) {
+        UIImage *t = LKTThemedActivityImage(self);
+        LKTStat(@"ui.shareActivityIcon:", t != nil);
+        if (t) {
+            if (gLightProcess) {
+                UIImage *orig = LKTAllowLightOrigLookup(t.size) ? %orig : nil;
+                return LKTFinishLight(nil, t, orig);
+            }
+            UIImage *orig = %orig; return LKTTemplateAwareResult(t, orig);
+        }
+    }
     return %orig;
 }
 - (UIImage *)_activitySettingsImage {
-    // v1.7.124：ShareUI 动作行图标保留系统原生，不参与主题替换（避免整块染黑）。
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
+    if (gEnabled && !tLKTLoading && !gPanelBypass) {
+        UIImage *t = LKTThemedActivityImage(self);
+        LKTStat(@"ui.shareActivitySettingsIcon:", t != nil);
+        if (t) {
+            if (gLightProcess) {
+                UIImage *orig = LKTAllowLightOrigLookup(t.size) ? %orig : nil;
+                return LKTFinishLight(nil, t, orig);
+            }
+            UIImage *orig = %orig; return LKTTemplateAwareResult(t, orig);
+        }
+    }
     return %orig;
 }
 %end
@@ -7152,9 +7220,6 @@ static void LKTStopShareBurstTimer(void);
 // 用 50ms 短时定时器持续补装（最多 10 秒），确定所有懒加载类都被挂上。
 %hook UIActivityViewController
 - (instancetype)initWithActivityItems:(NSArray *)activityItems applicationActivities:(NSArray *)applicationActivities {
-    // v1.7.126：第三方扩展动作（QQ邮箱/酷狗/百度网盘等）的图标在面板「构造期」就从宿主 App bundle
-    // 读取并缓存，早于 viewWillAppear。必须在 %orig 之前置位 bypass，否则图标早已被替换成主题方块。
-    if (gEnabled) gShareIconBypass = YES;
     if (gEnabled) LKTInstallShareHooksAllProcess();
     id r = %orig;
     if (gEnabled) {
@@ -7169,8 +7234,6 @@ static void LKTStopShareBurstTimer(void);
 }
 - (void)viewWillAppear:(BOOL)animated {
     if (gEnabled) {
-        // v1.7.125：面板显示期间断开 App 图标文件兜底，第三方扩展动作图标走系统原生字形。
-        gShareIconBypass = YES;
         LKTInstallShareHooksAllProcess();
         LKTStartShareBurstTimer();
     }
@@ -7179,8 +7242,6 @@ static void LKTStopShareBurstTimer(void);
 - (void)viewDidDisappear:(BOOL)animated {
     %orig;
     LKTStopShareBurstTimer();
-    // v1.7.125：面板消失后恢复主题 App 图标替换。
-    gShareIconBypass = NO;
 }
 %end
 
