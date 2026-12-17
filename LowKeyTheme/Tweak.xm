@@ -31,7 +31,7 @@ extern char **environ;
 // 自定义图标（长按抖动后双击替换）
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 
-#define LKT_VERSION           "1.7.133"
+#define LKT_VERSION           "1.7.134"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -77,6 +77,8 @@ static BOOL          gExtraHooksInstalled = NO;
 static NSMutableArray<NSString *> *gHookedNames = nil;
 static NSMutableArray<NSString *> *gTrace = nil;
 static NSMutableArray<NSString *> *gShareIconTrace = nil; // v1.7.133：分享图标取图路径与调用栈诊断
+static BOOL          gShareTraceEnabled = NO; // v1.7.134：分享图标诊断在所有进程生效（不再仅限核心进程）
+static NSMutableDictionary<NSString *, NSNumber *> *gExtBidCache = nil; // v1.7.134：扩展/插件 bundleID 判定缓存
 static BOOL          gTraceFull = NO;
 static BOOL          gTraceEnabled = NO;
 static NSString     *gProcName = nil;
@@ -676,7 +678,7 @@ static NSString *LKTShortStackFrame(NSString *s) {
     } @catch (NSException *e) { return @"?"; }
 }
 static void LKTShareIconTraceAdd(NSString *line) {
-    if (!gDiagEnabled || line.length == 0) return;
+    if (!gShareTraceEnabled || line.length == 0) return;
     if (line.length > 760) line = [line substringToIndex:760];
     @synchronized(gStats) {
         if (!gShareIconTrace) gShareIconTrace = [NSMutableArray array];
@@ -689,7 +691,7 @@ static void LKTShareIconTraceAdd(NSString *line) {
     }
 }
 static void LKTShareGuardTrace(NSString *hook, NSInteger format, NSString *bid, BOOL actionPath) {
-    if (format < 8 || !gDiagEnabled) return;
+    if (format < 8 || !gShareTraceEnabled) return;
     NSString *line = [NSString stringWithFormat:@"%@ fmt=%ld bid=%@ by=1 why=guard(%@)",
                       hook ?: @"?", (long)format, bid ?: @"-", actionPath ? @"action" : @"inHook"];
     LKTShareIconTraceAdd(line);
@@ -734,13 +736,13 @@ static BOOL LKTShareBigFormatShouldBypass(UIImage *orig, NSInteger format, NSStr
     } @catch (NSException *e) { (void)e; }
     BOOL bypass = YES;
     NSString *why = @"defaultNative";
-    // v1.7.133：保守策略——默认保持 1.7.132 的原生放行（动作行已修好，不能回退成黑块）；
-    // 只有调用栈明确命中「顶部应用行」标记且不含动作行标记时，才改走主题替换恢复顶部图标。
-    if (topHint && !actionHint) { bypass = NO; why = @"topHintTheme"; }
-    else if (actionHint) { bypass = YES; why = @"actionHintNative"; }
+    // v1.7.134：扩展/插件 bundleID 已在外层直接放行原生，不再走这里；
+    // 走到这里的都是宿主 App 自身（顶部应用行等）。原生图为小尺寸/模板字形或调用栈明确命中
+    // 动作行时仍放行原生；其余大尺寸常规 App 图标（format>=8）改回主题图标，恢复顶部应用行。
+    if (actionHint && !topHint) { bypass = YES; why = @"actionHintNative"; }
     else if (tmpl) { bypass = YES; why = @"origTemplate"; }
     else if (small) { bypass = YES; why = @"origSmall"; }
-    else { bypass = YES; why = @"bigNoHintNative"; }
+    else { bypass = NO; why = topHint ? @"topHintTheme" : @"mainAppTheme"; }
     NSString *line = [NSString stringWithFormat:@"%@ fmt=%ld bid=%@ by=%d why=%@ sz=%.0fx%.0f tm=%d th=%d ah=%d F=%@",
                       hook ?: @"?", (long)format, bid ?: @"-", bypass ? 1 : 0, why,
                       orig ? orig.size.width : 0.0, orig ? orig.size.height : 0.0,
@@ -1970,6 +1972,7 @@ static void LKTLoadConfig(void) {
     LKTClearThemeImageCaches();
     LKTInstallSettingsHooks();
     gDiagIndexDumpCache = nil;
+    gShareTraceEnabled = LKTReadBool(CFSTR("Diagnostics")) ? YES : NO;
     gLKTCfgMs = (CFAbsoluteTimeGetCurrent() - tCfg0) * 1000.0;
     LKTWriteDiag();
 }
@@ -4469,9 +4472,81 @@ static NSArray<NSString *> *LKTAppIdentifierCandidates(NSString *ident) {
     return [cands copy];
 }
 
+// v1.7.134：判断 bundleID 是否属于 App 扩展/插件（.appex）。
+// 分享面板第三方动作行的单色字形来自扩展自身（每个扩展一份），若把我们按宿主 App 图标表
+// 命中的整块主题 App 图标返回给它，系统会把整块方块当模板染成纯黑/纯白。此类 bundleID
+// 一律不参与主题 App 图标替换，保留系统原生扩展字形；顶部应用行是宿主 App 自身 bundleID。
+static BOOL LKTIsExtensionBundleID(NSString *bid) {
+    if (![bid isKindOfClass:[NSString class]] || bid.length == 0) return NO;
+    if ([bid rangeOfString:@".appex"].location != NSNotFound) return YES;
+    NSNumber *cached = nil;
+    @synchronized([NSValue class]) { cached = gExtBidCache[bid]; }
+    if (cached) return cached.boolValue;
+    BOOL ext = NO;
+    @try {
+        Class LSCls = NSClassFromString(@"LSApplicationProxy");
+        if (LSCls) {
+            SEL sp = NSSelectorFromString(@"applicationProxyForIdentifier:");
+            if ([LSCls respondsToSelector:sp]) {
+                id proxy = ((id (*)(id, SEL, id))objc_msgSend)((id)LSCls, sp, bid);
+                if (proxy) {
+                    SEL st = NSSelectorFromString(@"applicationType");
+                    if ([proxy respondsToSelector:st]) {
+                        id t = ((id (*)(id, SEL))objc_msgSend)(proxy, st);
+                        if ([t isKindOfClass:[NSString class]]) {
+                            NSString *tl = ((NSString *)t).lowercaseString;
+                            if ([tl rangeOfString:@"plugin"].location != NSNotFound ||
+                                [tl rangeOfString:@"extension"].location != NSNotFound) ext = YES;
+                        }
+                    }
+                    if (!ext) {
+                        for (NSString *k in @[@"bundlePath", @"bundleURL", @"containerURL"]) {
+                            @try {
+                                id v = [proxy valueForKey:k];
+                                NSString *bp = nil;
+                                if ([v isKindOfClass:[NSURL class]]) bp = ((NSURL *)v).path;
+                                else if ([v isKindOfClass:[NSString class]]) bp = (NSString *)v;
+                                if (bp.length &&
+                                    ([bp rangeOfString:@".appex"].location != NSNotFound ||
+                                     [bp rangeOfString:@"/PlugIns/"].location != NSNotFound)) {
+                                    ext = YES;
+                                    break;
+                                }
+                            } @catch (NSException *e) { (void)e; }
+                        }
+                    }
+                }
+            }
+        }
+    } @catch (NSException *e) { (void)e; }
+    if (!ext) {
+        NSString *low = bid.lowercaseString;
+        static NSArray<NSString *> *keys = nil;
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{
+            keys = @[@"shareextension", @"share-extension", @"sharesheet", @"widgetextension",
+                     @"notification-service", @"keyboardextension", @"pluginextension",
+                     @"uiactivityextension", @"activityextension"];
+        });
+        for (NSString *k in keys) {
+            if ([low rangeOfString:k].location != NSNotFound) { ext = YES; break; }
+        }
+        if (!ext && ([low hasSuffix:@".extension"] || [low hasSuffix:@".share"] ||
+                     [low rangeOfString:@".share."].location != NSNotFound)) ext = YES;
+        if (!ext && [low hasPrefix:@"com.apple.uiactivity"]) ext = YES;
+    }
+    @synchronized([NSValue class]) {
+        if (!gExtBidCache) gExtBidCache = [NSMutableDictionary dictionary];
+        if (gExtBidCache.count > 2000) [gExtBidCache removeAllObjects];
+        gExtBidCache[bid] = @(ext);
+    }
+    return ext;
+}
+
 // ---- 按 bundleID 取主题图标（带遮罩），未命中返回 nil ----
 static UIImage *LKTThemedIconForBid(NSString *bid) {
     if (gWeTypeExtProcess) return nil; // v1.7.101：微信输入法键盘扩展禁用
+    if (LKTIsExtensionBundleID(bid)) return nil; // v1.7.134：扩展/分享插件字形保留原生
     if (gPanelBypass || !gEnabled) return nil;
     // v1.7.104：AppTools 已给该 App 设置自定义图标时，主题让位，避免把自定义图标覆盖回主题图标
     if (LKTAppToolsHasCustomIconForBid(bid)) {
@@ -5560,6 +5635,10 @@ static void LKTFixSearchPillIconsInView(UIView *v, int depth) {
         LKTShareGuardTrace(@"appIconScale", format, bid, tLKTActionIconPath);
         return %orig;
     }
+    if (LKTIsExtensionBundleID(bid)) {
+        LKTShareIconTraceAdd([NSString stringWithFormat:@"appIconScale extNative fmt=%ld bid=%@", (long)format, bid ?: @"-"]);
+        return %orig;
+    }
     LKTStat([NSString stringWithFormat:@"ui.appIconFmtSeen%ld:", (long)format], YES);
     if (format >= 8) {
         UIImage *preOrig = nil;
@@ -5597,6 +5676,10 @@ static void LKTFixSearchPillIconsInView(UIView *v, int depth) {
         LKTShareGuardTrace(@"appIcon", format, bid, tLKTActionIconPath);
         return %orig;
     }
+    if (LKTIsExtensionBundleID(bid)) {
+        LKTShareIconTraceAdd([NSString stringWithFormat:@"appIcon extNative fmt=%ld bid=%@", (long)format, bid ?: @"-"]);
+        return %orig;
+    }
     LKTStat([NSString stringWithFormat:@"ui.appIconFmtSeen%ld:", (long)format], YES);
     if (format >= 8) {
         UIImage *preOrig = nil;
@@ -5627,8 +5710,17 @@ static void LKTFixSearchPillIconsInView(UIView *v, int depth) {
 // v1.7.49：分享面板/扩展通过 LSApplicationProxy 取宿主 App 图标时也返回主题图标
 + (UIImage *)_iconForResourceProxy:(id)proxy format:(int)format {
     // v1.7.133：format>=8 按调用栈/原生图尺寸区分顶部应用行与应用动作字形。
+    NSString *rbid = nil;
+    @try {
+        id bv = [proxy valueForKey:@"bundleIdentifier"];
+        if ([bv isKindOfClass:[NSString class]]) rbid = (NSString *)bv;
+    } @catch (NSException *e) { (void)e; }
     if (tLKTInHook || tLKTActionIconPath) {
-        LKTShareGuardTrace(@"resProxy", format, nil, tLKTActionIconPath);
+        LKTShareGuardTrace(@"resProxy", format, rbid, tLKTActionIconPath);
+        return %orig;
+    }
+    if (LKTIsExtensionBundleID(rbid)) {
+        LKTShareIconTraceAdd([NSString stringWithFormat:@"resProxy extNative fmt=%ld bid=%@", (long)format, rbid ?: @"-"]);
         return %orig;
     }
     LKTStat([NSString stringWithFormat:@"ui.resProxyFmtSeen%ld:", (long)format], YES);
@@ -7445,8 +7537,17 @@ static void LKTStopShareBurstTimer(void);
 %hook LSApplicationProxy
 - (UIImage *)_applicationIconImageForFormat:(NSInteger)format precomposed:(BOOL)precomposed idiom:(NSInteger)idiom scale:(CGFloat)scale {
     // v1.7.133：format>=8 按调用栈/原生图尺寸区分顶部应用行主题图标与动作行原生字形。
+    NSString *pbid0 = nil;
+    @try {
+        id bv = [(id)self valueForKey:@"bundleIdentifier"];
+        if ([bv isKindOfClass:[NSString class]]) pbid0 = (NSString *)bv;
+    } @catch (NSException *e) { (void)e; }
     if (tLKTInHook || tLKTActionIconPath) {
-        LKTShareGuardTrace(@"appProxy", format, nil, tLKTActionIconPath);
+        LKTShareGuardTrace(@"appProxy", format, pbid0, tLKTActionIconPath);
+        return %orig;
+    }
+    if (LKTIsExtensionBundleID(pbid0)) {
+        LKTShareIconTraceAdd([NSString stringWithFormat:@"appProxy extNative fmt=%ld bid=%@", (long)format, pbid0 ?: @"-"]);
         return %orig;
     }
     LKTStat([NSString stringWithFormat:@"ui.proxyFmtSeen%ld:", (long)format], YES);
@@ -8199,6 +8300,7 @@ static void LKTRestartInCallService(const char *tag) {
             }
         }
         LKTLoadConfig();
+        gShareTraceEnabled = LKTReadBool(CFSTR("Diagnostics")) ? YES : NO;
         if ([gProcName isEqualToString:@"SpringBoard"]) {
             // v1.7.121：重启/注销后自愈。
             // 1) 若此刻还没读到启用状态（cfprefsd / /var/jb 尚未就绪），1.5 秒后再读一次；
