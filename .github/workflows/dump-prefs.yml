@@ -13,12 +13,16 @@ jobs:
       - name: checkout
         uses: actions/checkout@v4
 
-      - name: download and mount cryptex
+      - name: download and mount
         run: |
           set -x
-          curl -fsSL --retry 3 -o /tmp/cryptex.dmg "https://updates.cdn-apple.com/2022FallFCS/fullrestores/032-13992/B2DDFE90-E40A-43AF-BFD1-0458E13D8C0F/078-98815-081.dmg"
-          ls -lh /tmp/cryptex.dmg
-          hdiutil attach -nobrowse -readonly /tmp/cryptex.dmg || true
+          curl -fsSL --retry 3 -o /tmp/fw.ipsw "https://updates.cdn-apple.com/2022FallFCS/fullrestores/032-13992/B2DDFE90-E40A-43AF-BFD1-0458E13D8C0F/iPhone15,3_16.2_20C65_Restore.ipsw"
+          ls -lh /tmp/fw.ipsw
+          unzip -o /tmp/fw.ipsw 078-98815-081.dmg 078-98449-078.dmg -d /tmp
+          rm -f /tmp/fw.ipsw
+          ls -lh /tmp/*.dmg
+          hdiutil attach -nobrowse -readonly /tmp/078-98815-081.dmg || true
+          hdiutil attach -nobrowse -readonly /tmp/078-98449-078.dmg || true
           ls -la /Volumes
           df -h | grep -i volumes || true
           for v in /Volumes/*; do
@@ -33,12 +37,10 @@ jobs:
         run: |
           set -x
           mkdir -p /tmp/out /tmp/tools
-          cp /tmp/pdump/Preferences.app /tmp/out/ 2>/dev/null || true
           for f in $(find /Volumes -path "*Preferences.framework/Preferences" -type f 2>/dev/null | head -2); do cp "$f" /tmp/out/Preferences.framework; done
           for f in $(find /Volumes -path "*ShareSheet.framework/ShareSheet" -type f 2>/dev/null | head -2); do cp "$f" /tmp/out/ShareSheet; done
           curl -fsSL -o /tmp/tools/ipsw.tar.gz "https://github.com/blacktop/ipsw/releases/download/v3.1.763/ipsw_3.1.763_macOS_x86_64.tar.gz"
           tar xzf /tmp/tools/ipsw.tar.gz -C /tmp/tools
-          ls -la /tmp/tools | head
           for dsc in $(find /Volumes -name "dyld_shared_cache_arm64e" -type f 2>/dev/null | head -2); do
             echo "DSC=$dsc"
             for lib in "/System/Library/PrivateFrameworks/Preferences.framework/Preferences" "/System/Library/PrivateFrameworks/ShareSheet.framework/ShareSheet"; do
