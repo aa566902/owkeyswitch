@@ -7991,7 +7991,7 @@ static void LKTSFUIDeliverResult(id handler, UIImage *img, BOOL synchronous) {
     if (!handler || !img) return;
     void (^invoke)(void) = ^{
         @try {
-            void (^blk)(id) = (__bridge void (^)(id))handler;
+            void (^blk)(id) = (void (^)(id))handler;
             blk(img);
         } @catch (NSException *e) { (void)e; }
     };
@@ -8010,13 +8010,13 @@ static void LKTSFUIReqTrace(NSString *line) {
 - (int)requestImageForBundleIdentifier:(id)identifier activityCategory:(long long)category contentSizeCategory:(id)sizeCategory userInterfaceStyle:(long long)style iconFormat:(int)format synchronous:(BOOL)synchronous resultHandler:(id)handler {
     if (tLKTInHook) return %orig;
     UIImage *cacheHit = [identifier isKindOfClass:[NSString class]] ? LKTSFUISafeCachedImage(self, identifier) : nil;
-    if (gShareTraceEnabled && [identifier isKindOfClass:[NSString class]] && identifier.length) {
+    if (gShareTraceEnabled && [identifier isKindOfClass:[NSString class]] && [(NSString *)identifier length]) {
         LKTSFUIReqTrace([NSString stringWithFormat:@"%@ SFUI reqB id=%@ cat=%lld fmt=%d cache=%@ proc=%@",
                          LKTShareTraceTS(), identifier, category, format,
                          cacheHit ? [NSString stringWithFormat:@"%.0fx%.0f", cacheHit.size.width, cacheHit.size.height] : @"NO",
                          gProcName ?: @"-"]);
     }
-    if (gEnabled && !tLKTLoading && !gPanelBypass && category == 0 && [identifier isKindOfClass:[NSString class]] && identifier.length) {
+    if (gEnabled && !tLKTLoading && !gPanelBypass && category == 0 && [identifier isKindOfClass:[NSString class]] && [(NSString *)identifier length]) {
         UIImage *t = nil;
         @try { t = LKTThemeActionIconSized(identifier, sizeCategory, self); } @catch (NSException *e) { t = nil; }
         if (t) {
@@ -8031,11 +8031,11 @@ static void LKTSFUIReqTrace(NSString *line) {
 // v1.7.141：以 UTI 请求动作行图标的入口
 - (int)requestImageForUTI:(id)uti activityCategory:(long long)category contentSizeCategory:(id)sizeCategory userInterfaceStyle:(long long)style iconFormat:(int)format synchronous:(BOOL)synchronous resultHandler:(id)handler {
     if (tLKTInHook) return %orig;
-    if (gShareTraceEnabled && [uti isKindOfClass:[NSString class]] && uti.length) {
+    if (gShareTraceEnabled && [uti isKindOfClass:[NSString class]] && [(NSString *)uti length]) {
         LKTSFUIReqTrace([NSString stringWithFormat:@"%@ SFUI reqU uti=%@ cat=%lld fmt=%d proc=%@",
                          LKTShareTraceTS(), uti, category, format, gProcName ?: @"-"]);
     }
-    if (gEnabled && !tLKTLoading && !gPanelBypass && category == 0 && [uti isKindOfClass:[NSString class]] && uti.length) {
+    if (gEnabled && !tLKTLoading && !gPanelBypass && category == 0 && [uti isKindOfClass:[NSString class]] && [(NSString *)uti length]) {
         UIImage *t = nil;
         @try { t = LKTThemeActionIconSized(uti, sizeCategory, self); } @catch (NSException *e) { t = nil; }
         if (t) {
@@ -8129,7 +8129,8 @@ static void LKTSFUIReqTrace(NSString *line) {
     if (gShareTraceEnabled && [img isKindOfClass:[UIImage class]]) {
         NSString *ty = @"-";
         @try {
-            id v = [self valueForKey:@"activityType"];
+            id selfObj = (id)self;
+            id v = [selfObj valueForKey:@"activityType"];
             if ([v isKindOfClass:[NSString class]]) ty = (NSString *)v;
         } @catch (NSException *e) { (void)e; }
         LKTShareTraceOnce([NSString stringWithFormat:@"CFGA|%@|%.0f", ty, img.size.width],
@@ -8146,7 +8147,8 @@ static void LKTSFUIReqTrace(NSString *line) {
     if (gShareTraceEnabled && [img isKindOfClass:[UIImage class]]) {
         NSString *ty = @"-";
         @try {
-            id v = [self valueForKey:@"activityType"];
+            id selfObj = (id)self;
+            id v = [selfObj valueForKey:@"activityType"];
             if ([v isKindOfClass:[NSString class]]) ty = (NSString *)v;
         } @catch (NSException *e) { (void)e; }
         LKTShareTraceOnce([NSString stringWithFormat:@"CFGI|%@|%.0f", ty, img.size.width],
