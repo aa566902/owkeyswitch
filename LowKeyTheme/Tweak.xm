@@ -31,7 +31,7 @@ extern char **environ;
 // 自定义图标（长按抖动后双击替换）
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 
-#define LKT_VERSION           "1.7.140"
+#define LKT_VERSION           "1.7.141"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -7941,8 +7941,112 @@ static void LKTShareTraceOnce(NSString *key, NSString *line) {
     LKTShareIconTraceAdd(line);
 }
 
+// ================= v1.7.141：SFUI 请求入口拦截（解决缓存命中导致动作行未替换） =================
+// 1.7.140 报告：performImageRequest: 只看到 Copy/QuickNote 两个系统动作请求，第三方扩展动作行
+// （QQ邮箱等）完全没有记录。原因：SFUIActivityImageProvider 在 requestImageForBundleIdentifier
+// 入口会先查 imageCache，命中缓存就直接回调 handler，不再进 performImageRequest:；
+// 另外部分动作行走 requestImageForUTI。这里把拦截前移到请求入口，缓存命中也能替换，
+// 并完整记录每一条请求（标识、category、是否缓存命中）便于下一轮定位。
+static UIImage *LKTSFUISafeCachedImage(id provider, NSString *ident) {
+    if (!provider || ![ident isKindOfClass:[NSString class]] || ident.length == 0) return nil;
+    @try {
+        SEL cs = NSSelectorFromString(@"imageCache");
+        if ([provider respondsToSelector:cs]) {
+            id cache = ((id (*)(id, SEL))objc_msgSend)(provider, cs);
+            if (cache && [cache respondsToSelector:@selector(objectForKey:)]) {
+                id v = ((id (*)(id, SEL, id))objc_msgSend)(cache, @selector(objectForKey:), ident);
+                if ([v isKindOfClass:[UIImage class]]) return (UIImage *)v;
+            }
+        }
+    } @catch (NSException *e) { (void)e; }
+    return nil;
+}
+
+// 动作行主题图标：按系统当前实际投递尺寸（缓存图尺寸优先，其次系统动作宽度）等比缩放
+static UIImage *LKTThemeActionIconSized(NSString *ident, id sizeCategory, id provider) {
+    UIImage *t = LKTThemeIconForActionIdent(ident);
+    if (!t) return nil;
+    CGFloat w = 0;
+    UIImage *cached = LKTSFUISafeCachedImage(provider, ident);
+    if (cached.size.width >= 12.0 && cached.size.width <= 80.0) w = cached.size.width;
+    else {
+        @try {
+            Class ua = NSClassFromString(@"UIActivity");
+            SEL ws = NSSelectorFromString(@"imageWidthForContentSizeCategory:");
+            if (ua && sizeCategory && [ua respondsToSelector:ws]) {
+                double v = ((double (*)(id, SEL, id))objc_msgSend)((id)ua, ws, sizeCategory);
+                if (v >= 16.0 && v <= 64.0) w = (CGFloat)v;
+            }
+        } @catch (NSException *e) { (void)e; }
+    }
+    if (w <= 0) w = 29.0;
+    if (fabs(t.size.width - w) > 1.0 || fabs(t.size.height - w) > 1.0) {
+        UIImage *sc = LKTScaleToFitSize(t, CGSizeMake(w, w));
+        if (sc) t = sc;
+    }
+    return t;
+}
+
+static void LKTSFUIDeliverResult(id handler, UIImage *img, BOOL synchronous) {
+    if (!handler || !img) return;
+    void (^invoke)(void) = ^{
+        @try {
+            void (^blk)(id) = (__bridge void (^)(id))handler;
+            blk(img);
+        } @catch (NSException *e) { (void)e; }
+    };
+    if (synchronous) invoke();
+    else dispatch_async(dispatch_get_main_queue(), invoke);
+}
+
+static void LKTSFUIReqTrace(NSString *line) {
+    if (!gShareTraceEnabled || line.length == 0) return;
+    LKTShareIconTraceAdd(line);
+}
+
 %group SFUIActivityProviderHooks
 %hook SFUIActivityImageProvider
+// v1.7.141：所有以 bundleID 请求动作行图标的入口（缓存命中/未命中都会经过这里）
+- (int)requestImageForBundleIdentifier:(id)identifier activityCategory:(long long)category contentSizeCategory:(id)sizeCategory userInterfaceStyle:(long long)style iconFormat:(int)format synchronous:(BOOL)synchronous resultHandler:(id)handler {
+    if (tLKTInHook) return %orig;
+    UIImage *cacheHit = [identifier isKindOfClass:[NSString class]] ? LKTSFUISafeCachedImage(self, identifier) : nil;
+    if (gShareTraceEnabled && [identifier isKindOfClass:[NSString class]] && identifier.length) {
+        LKTSFUIReqTrace([NSString stringWithFormat:@"%@ SFUI reqB id=%@ cat=%lld fmt=%d cache=%@ proc=%@",
+                         LKTShareTraceTS(), identifier, category, format,
+                         cacheHit ? [NSString stringWithFormat:@"%.0fx%.0f", cacheHit.size.width, cacheHit.size.height] : @"NO",
+                         gProcName ?: @"-"]);
+    }
+    if (gEnabled && !tLKTLoading && !gPanelBypass && category == 0 && [identifier isKindOfClass:[NSString class]] && identifier.length) {
+        UIImage *t = nil;
+        @try { t = LKTThemeActionIconSized(identifier, sizeCategory, self); } @catch (NSException *e) { t = nil; }
+        if (t) {
+            LKTSFUIReqTrace([NSString stringWithFormat:@"%@ SFUI actionB ident=%@ sz=%.0fx%.0f proc=%@",
+                             LKTShareTraceTS(), identifier, t.size.width, t.size.height, gProcName ?: @"-"]);
+            LKTSFUIDeliverResult(handler, t, synchronous);
+            return 0;
+        }
+    }
+    return %orig;
+}
+// v1.7.141：以 UTI 请求动作行图标的入口
+- (int)requestImageForUTI:(id)uti activityCategory:(long long)category contentSizeCategory:(id)sizeCategory userInterfaceStyle:(long long)style iconFormat:(int)format synchronous:(BOOL)synchronous resultHandler:(id)handler {
+    if (tLKTInHook) return %orig;
+    if (gShareTraceEnabled && [uti isKindOfClass:[NSString class]] && uti.length) {
+        LKTSFUIReqTrace([NSString stringWithFormat:@"%@ SFUI reqU uti=%@ cat=%lld fmt=%d proc=%@",
+                         LKTShareTraceTS(), uti, category, format, gProcName ?: @"-"]);
+    }
+    if (gEnabled && !tLKTLoading && !gPanelBypass && category == 0 && [uti isKindOfClass:[NSString class]] && uti.length) {
+        UIImage *t = nil;
+        @try { t = LKTThemeActionIconSized(uti, sizeCategory, self); } @catch (NSException *e) { t = nil; }
+        if (t) {
+            LKTSFUIReqTrace([NSString stringWithFormat:@"%@ SFUI actionU ident=%@ sz=%.0fx%.0f proc=%@",
+                             LKTShareTraceTS(), uti, t.size.width, t.size.height, gProcName ?: @"-"]);
+            LKTSFUIDeliverResult(handler, t, synchronous);
+            return 0;
+        }
+    }
+    return %orig;
+}
 - (void)performImageRequest:(id)request {
     if (tLKTInHook) { %orig; return; }
     BOOL action = LKTSFUIRequestIsAction(request);
@@ -8011,6 +8115,45 @@ static void LKTShareTraceOnce(NSString *key, NSString *line) {
         return;
     }
     %orig;
+}
+%end
+// v1.7.141 诊断：若第三方动作行图标是从 UISUIActivityConfiguration（可能由 sharingd/扩展发现
+// 进程预生成并通过 XPC 传入）的 actionImage/activityImage 直接取，则 SFUI 请求不会出现；
+// 这里记录 getter 命中，确认是否属于该路径。
+%hook UISUIActivityConfiguration
+- (UIImage *)actionImage {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
+    UIImage *img = %orig;
+    if (gShareTraceEnabled && [img isKindOfClass:[UIImage class]]) {
+        NSString *ty = @"-";
+        @try {
+            id v = [self valueForKey:@"activityType"];
+            if ([v isKindOfClass:[NSString class]]) ty = (NSString *)v;
+        } @catch (NSException *e) { (void)e; }
+        LKTShareTraceOnce([NSString stringWithFormat:@"CFGA|%@|%.0f", ty, img.size.width],
+            [NSString stringWithFormat:@"%@ SFUI cfgAction type=%@ sz=%.0fx%.0f rm=%ld proc=%@",
+             LKTShareTraceTS(), ty, img.size.width, img.size.height, (long)img.renderingMode, gProcName ?: @"-"]);
+    }
+    return img;
+}
+- (UIImage *)activityImage {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
+    UIImage *img = %orig;
+    if (gShareTraceEnabled && [img isKindOfClass:[UIImage class]]) {
+        NSString *ty = @"-";
+        @try {
+            id v = [self valueForKey:@"activityType"];
+            if ([v isKindOfClass:[NSString class]]) ty = (NSString *)v;
+        } @catch (NSException *e) { (void)e; }
+        LKTShareTraceOnce([NSString stringWithFormat:@"CFGI|%@|%.0f", ty, img.size.width],
+            [NSString stringWithFormat:@"%@ SFUI cfgActivity type=%@ sz=%.0fx%.0f rm=%ld proc=%@",
+             LKTShareTraceTS(), ty, img.size.width, img.size.height, (long)img.renderingMode, gProcName ?: @"-"]);
+    }
+    return img;
 }
 %end
 %end
