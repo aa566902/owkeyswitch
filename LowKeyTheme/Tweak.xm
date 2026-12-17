@@ -31,7 +31,7 @@ extern char **environ;
 // 自定义图标（长按抖动后双击替换）
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 
-#define LKT_VERSION           "1.7.147"
+#define LKT_VERSION           "1.7.148"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -4863,6 +4863,7 @@ static NSInteger LKTActivityCategoryOf(id act) {
 }
 
 static BOOL LKTIsBuiltinSystemActivity(id activity);
+static NSString *LKTActivityTypeOf(id activity);
 static UIImage *LKTThemedAppRowIconForIdentifier(NSString *ident) {
     if (gPanelBypass || !gEnabled) return nil;
     if (![ident isKindOfClass:[NSString class]] || ident.length == 0) return nil;
@@ -4871,7 +4872,23 @@ static UIImage *LKTThemedAppRowIconForIdentifier(NSString *ident) {
     if (LKTIsUUIDString(low)) return nil;
     // v1.7.145：系统内置活动类型（如 com.apple.UIKit.activity.AirDrop）不是 App 分享目标，
     // 禁止拿去做去尾/前缀回退，否则会把主题里无关图标套到隔空投送等系统动作上变成方块。
-    if ([low hasPrefix:@"com.apple.uikit."]) return nil;
+    // v1.7.148：旧系统（iOS 17/18）顶部应用行的信息/邮件活动类型为
+    // com.apple.UIKit.activity.Message / .Mail，映射到系统 App bundleID 后继续查主题图标；
+    // 其余 com.apple.UIKit.activity.* 仍保持原生，避免隔空投送等再次被误替换。
+    if ([low hasPrefix:@"com.apple.uikit.activity."]) {
+        NSString *suffix = [low substringFromIndex:[@"com.apple.uikit.activity." length]];
+        if ([suffix isEqualToString:@"message"]) {
+            ident = @"com.apple.MobileSMS";
+            low = ident.lowercaseString;
+        } else if ([suffix isEqualToString:@"mail"]) {
+            ident = @"com.apple.mobilemail";
+            low = ident.lowercaseString;
+        } else {
+            return nil;
+        }
+    } else if ([low hasPrefix:@"com.apple.uikit."]) {
+        return nil;
+    }
     if ([low rangeOfString:@"."].location == NSNotFound) return nil;
     if ([low rangeOfString:@"/"].location != NSNotFound || [low rangeOfString:@" "].location != NSNotFound) return nil;
     NSMutableArray<NSString *> *cands = [NSMutableArray array];
@@ -4923,6 +4940,17 @@ static UIImage *LKTThemedAppRowIconForActivity(id activity) {
             }
         } @catch (NSException *e) { (void)e; }
     }
+    // v1.7.148：旧系统（iOS 17/18）顶部应用行的信息/邮件活动补充宿主 App bundleID 候选，
+    // 避免只有 com.apple.UIKit.activity.Message/.Mail 时 appRowActMiss 回退原生图标。
+    @try {
+        NSString *cn = NSStringFromClass([activity class]) ?: @"";
+        NSString *ty = LKTActivityTypeOf(activity) ?: @"";
+        NSString *tyLow = ty.lowercaseString ?: @"";
+        if ([cn isEqualToString:@"UIMessageActivity"] || [tyLow hasSuffix:@".message"])
+            add(@"com.apple.MobileSMS");
+        if ([cn isEqualToString:@"UIMailActivity"] || [tyLow hasSuffix:@".mail"])
+            add(@"com.apple.mobilemail");
+    } @catch (NSException *e) { (void)e; }
     for (NSString *ident in ids) {
         UIImage *img = LKTThemedAppRowIconForIdentifier(ident);
         if (img) return img;
@@ -7922,6 +7950,58 @@ static void LKTInstallShareHooksAllProcess(void);
             if (orig && orig.size.width > 0 && orig.size.height > 0 &&
                 (fabs(t.size.width - orig.size.width) > 0.5 || fabs(t.size.height - orig.size.height) > 0.5))
                 return LKTScaleToFitSize(t, orig.size);
+            return t;
+        }
+    }
+    return %orig;
+}
+// v1.7.148：旧系统（iOS 17/18）顶部应用行实际走
+// +[UIActivity _activityImageForApplicationBundleIdentifier:]（单参、无 userInterfaceStyle）。
+// 1.7.49 只 hook 了更老的 +_activityImageForApplication:bundleID，1.7.144 只补了带 style 的新签名，
+// 导致 iOS 17/18 上微信/QQ等分享目标仍显示原生图标。这里补齐单参旧签名。
++ (UIImage *)_activityImageForApplicationBundleIdentifier:(NSString *)bundleIdentifier {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
+    LKTShareIconCallTrace(@"activityAppRow17", 0, bundleIdentifier);
+    LKTHookTagGuard _tagGuard("activityAppRow17", 0);
+    if (gEnabled && !tLKTLoading && !gPanelBypass &&
+        [bundleIdentifier isKindOfClass:[NSString class]] && [(NSString *)bundleIdentifier length]) {
+        UIImage *t = nil;
+        @try { t = LKTThemedAppRowIconForIdentifier((NSString *)bundleIdentifier); } @catch (NSException *e) { t = nil; }
+        if (t) {
+            UIImage *orig = nil;
+            @try { orig = %orig(bundleIdentifier); } @catch (NSException *e) { orig = nil; }
+            if (orig && orig.size.width > 0.5 && orig.size.height > 0.5)
+                t = LKTScaleToFitSize(t, orig.size) ?: t;
+            LKTShareTraceOnce([NSString stringWithFormat:@"ARCls17|%@", bundleIdentifier],
+                [NSString stringWithFormat:@"%@ SFUI appRowCls17 id=%@ ext=%d sz=%.0fx%.0f orig=%@ proc=%@",
+                 LKTShareTraceTS(), bundleIdentifier, LKTIsExtensionBundleID(bundleIdentifier) ? 1 : 0,
+                 t.size.width, t.size.height,
+                 orig ? [NSString stringWithFormat:@"%.0fx%.0f", orig.size.width, orig.size.height] : @"nil",
+                 gProcName ?: @"-"]);
+            return t;
+        } else if (gShareTraceEnabled) {
+            LKTShareTraceOnce([NSString stringWithFormat:@"ARCls17M|%@", bundleIdentifier],
+                [NSString stringWithFormat:@"%@ SFUI appRowCls17Miss id=%@ ext=%d proc=%@",
+                 LKTShareTraceTS(), bundleIdentifier, LKTIsExtensionBundleID(bundleIdentifier) ? 1 : 0, gProcName ?: @"-"]);
+        }
+    }
+    return %orig;
+}
++ (UIImage *)_activitySettingsImageForApplicationBundleIdentifier:(NSString *)bundleIdentifier {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
+    if (gEnabled && !tLKTLoading && !gPanelBypass &&
+        [bundleIdentifier isKindOfClass:[NSString class]] && [(NSString *)bundleIdentifier length]) {
+        UIImage *t = nil;
+        @try { t = LKTThemedAppRowIconForIdentifier((NSString *)bundleIdentifier); } @catch (NSException *e) { t = nil; }
+        if (t) {
+            UIImage *orig = nil;
+            @try { orig = %orig(bundleIdentifier); } @catch (NSException *e) { orig = nil; }
+            if (orig && orig.size.width > 0.5 && orig.size.height > 0.5)
+                t = LKTScaleToFitSize(t, orig.size) ?: t;
             return t;
         }
     }
