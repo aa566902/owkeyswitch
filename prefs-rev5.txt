@@ -1,0 +1,190 @@
+DSC=/Volumes/SydneyC20C65.D74SystemCryptex/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e
+   • Created /tmp/out/Preferences
+/Volumes/SydneyC20C65.D74OS/usr/standalone/update/all_flash/batterycharging1@2796~iphone.im4p
+/Volumes/SydneyC20C65.D74OS/usr/standalone/update/all_flash/batterylow0@2796~iphone.im4p
+/Volumes/SydneyC20C65.D74OS/usr/standalone/update/all_flash/batteryfull@2796~iphone.im4p
+/Volumes/SydneyC20C65.D74OS/usr/standalone/update/all_flash/batterycharging0@2796~iphone.im4p
+/Volumes/SydneyC20C65.D74OS/usr/standalone/update/all_flash/batterylow1@2796~iphone.im4p
+/Volumes/SydneyC20C65.D74OS/usr/libexec/batteryintelligenced
+/Volumes/SydneyC20C65.D74OS/System/Library/AccessibilityBundles/BatteryWidget.axbundle
+/Volumes/SydneyC20C65.D74OS/System/Library/AccessibilityBundles/BatteryWidget.axbundle/BatteryWidgetAccessibility.loctable
+/Volumes/SydneyC20C65.D74OS/System/Library/AccessibilityBundles/BatteryWidget.axbundle/BatteryWidget
+/Volumes/SydneyC20C65.D74OS/System/Library/AccessibilityBundles/BatteryUsageUI.axbundle
+/Volumes/SydneyC20C65.D74OS/System/Library/AccessibilityBundles/BatteryUsageUI.axbundle/BatteryUsageUI
+/Volumes/SydneyC20C65.D74OS/System/Library/AccessibilityBundles/BatteryUsageUI.axbundle/BatteryAccessibility.loctable
+/Volumes/SydneyC20C65.D74OS/System/Library/AccessibilityBundles/BatteryCenterUI.axbundle
+/Volumes/SydneyC20C65.D74OS/System/Library/AccessibilityBundles/BatteryCenterUI.axbundle/BatteryCenterUI
+/Volumes/SydneyC20C65.D74OS/System/Library/CoreServices/BluetoothUIService.app/batteryLevel.ca
+/Volumes/SydneyC20C65.D74OS/System/Library/LaunchDaemons/com.apple.batteryintelligenced.plist
+/Volumes/SydneyC20C65.D74OS/System/Library/PPM/BatteryModels
+/Volumes/SydneyC20C65.D74OS/System/Library/PreferenceBundles/BatteryUsageUI.bundle
+/Volumes/SydneyC20C65.D74OS/System/Library/PreferenceBundles/BatteryUsageUI.bundle/BatteryUIModeling.plist
+/Volumes/SydneyC20C65.D74OS/System/Library/PreferenceBundles/BatteryUsageUI.bundle/BatteryUsageUI
+/Volumes/SydneyC20C65.D74OS/System/Library/PreferenceBundles/BatteryUsageUI.bundle/BatteryUISuggestions.plist
+/Volumes/SydneyC20C65.D74OS/System/Library/PreferenceBundles/BatteryUsageUI.bundle/HeySiri-BatteryUI.loctable
+/Volumes/SydneyC20C65.D74OS/System/Library/PreferenceBundles/BatteryUsageUI.bundle/BatteryUI-andromeda.loctable
+/Volumes/SydneyC20C65.D74OS/System/Library/PreferenceBundles/BatteryUsageUI.bundle/BatteryUI-cec.loctable
+/Volumes/SydneyC20C65.D74OS/System/Library/PreferenceBundles/BatteryUsageUI.bundle/BatteryUI.loctable
+/Volumes/SydneyC20C65.D74OS/System/Library/PreferenceBundles/BatteryUsageUI.bundle/BatteryUI-wombat.loctable
+/Volumes/SydneyC20C65.D74OS/System/Library/PrivateFrameworks/BatteryCenter.framework
+/Volumes/SydneyC20C65.D74OS/System/Library/PrivateFrameworks/BatteryCenterUI.framework
+/Volumes/SydneyC20C65.D74OS/System/Library/PrivateFrameworks/SpringBoard.framework/Battery-D73.ca
+/Volumes/SydneyC20C65.D74OS/System/Library/PrivateFrameworks/SpringBoard.framework/Battery-Minimal-D73.ca
+/Volumes/SydneyC20C65.D74OS/System/Library/FeatureFlags/Domain/batteryintelligence.plist
+/Volumes/SydneyC20C65.D74OS/System/Library/PreferenceManifestsInternal/PreferencesManifests.bundle/SettingsSearchManifest-com.apple.settings.BatteryUsageUI.plist
+/Volumes/SydneyC20C65.D74OS/System/Library/PreferenceManifestsInternal/PreferencesManifests.bundle/SettingsSearchManifest-com.apple.settings.BatteryUsageUI.loctable
+/Volumes/SydneyC20C65.D74OS/private/var/staged_system_apps/FindMy.app/BatterySwap_loop.mov
+/Volumes/SydneyC20C65.D74OS/private/var/staged_system_apps/FindMy.app/BatterySwap_alt_loop.mov
+/Volumes/SydneyC20C65.D74OS/Applications/DiagnosticsService.app/PlugIns/SystemReport-BatteryCase.appex
+/Volumes/SydneyC20C65.D74OS/Applications/DiagnosticsService.app/PlugIns/SystemReport-BatteryCase.appex/SystemReport-BatteryCase
+/Volumes/SydneyC20C65.D74OS/Applications/SharingViewService.app/battery-80-B188@2x.png
+/Volumes/SydneyC20C65.D74OS/Applications/SharingViewService.app/battery-shell-B188@2x.png
+/Volumes/SydneyC20C65.D74OS/Applications/SharingViewService.app/battery-full-B188@2x.png
+/Volumes/SydneyC20C65.D74OS/Applications/SharingViewService.app/battery-40-B188@2x.png
+/Volumes/SydneyC20C65.D74OS/Applications/SharingViewService.app/battery-50-B188@2x.png
+/Volumes/SydneyC20C65.D74OS/Applications/SharingViewService.app/battery-20-B188@2x.png
+/Volumes/SydneyC20C65.D74OS/Applications/SharingViewService.app/battery-60-B188@2x.png
+/Volumes/SydneyC20C65.D74OS/Applications/SharingViewService.app/battery-10-B188@2x.png
+###### /tmp/out/Preferences
+FILE /tmp/out/Preferences nclasses 241
+CLASS PSTableCell nmeth 80
+   M ��� | B16@0:8 | 0x1a38dd118
+   M  |  | 0x1a760a636
+   M  |  | 0x1d9b3254a
+   M  |  | 0x1639b296d
+   M  | @16@0:8 | 0x1a38d0524
+   M  |  | 0x1b601a672
+   M  |  | 0x1bc482596
+   M  |  | 0x1bf9b29a9
+   M  | v24@0:8@16 | 0x1a38d9820
+   M  |  | 0x1debd26ae
+   M  |  | 0x1bbcb25fc
+   M  |  | 0x2139b29e5
+   M  | :16@0:8 | 0x1a390dca8
+   M  |  | 0x2100ca6ea
+   M  |  | 0x1da042667
+   M  |  | 0x21b9b2a20
+   M  | @16@0:8 | 0x1a390d624
+   M  |  | 0x12ade2726
+   M  |  | 0x1bb9426c1
+   M  |  | 0x1879b2a5c
+   M  | @16@0:8 | 0x1a390db30
+   M  |  | 0x137982762
+   M  |  | 0x1bb172718
+   M  |  | 0x1539b2ab6
+   M  | @40@0:8q16@24@32 | 0x1a38db4e8
+   M  |  | 0x1835c999e
+   M  |  | 0x1badb2798
+   M  |  | 0x1df9b2ad4
+   M  | @16@0:8 | 0x1a38db5ec
+   M  |  | 0x1bf70a2da
+   M  |  | 0x1d27e2808
+   M  |  | 0x1439b2b27
+   M  | d16@0:8 | 0x1a390dd94
+   M  |  | 0x1c7247c16
+   M  |  | 0x1baa428dc
+   M  |  | 0x1eb9b2b4b
+   M  | v20@0:8B16 | 0x1a38e40c4
+   M  |  | 0x15a4b4452
+   M  |  | 0x1bab12918
+   M  |  | 0x1339b2b87
+   M  | B16@0:8 | 0x1a390d4b4
+   M  |  | 0x15a4bc28e
+   M  |  | 0x1b9eb2954
+   M  |  | 0x1bb9b2bc3
+   M  | @16@0:8 | 0x1a390d8e4
+   M  |  | 0x15a4c0fca
+   M  |  | 0x1b9f02990
+   M  |  | 0x1c39b2bff
+   M  | v24@0:8:16 | 0x1a38db5f0
+   M  |  | 0x15a4c5106
+   M  |  | 0x1b9fd29cc
+   M  |  | 0x1d79b2c3f
+   M  | v28@0:8d16B24 | 0x1a390de24
+   M  |  | 0x15a4cd342
+   M  |  | 0x1bc082a08
+   M  |  | 0x2039b2c77
+   M  | B16@0:8 | 0x1a390e13c
+   M  |  | 0x15a4d157e
+   M  |  | 0x1bbcc2a44
+   M  |  | 0x1839b2cb2
+   M  | @16@0:8 | 0x1a390e0f4
+   M  |  | 0x15a4d36ba
+   M  |  | 0x1b8bf2a80
+   M  |  | 0x1339b2cee
+   M  | x��� | 0x1a39ec5e8
+   M  |  | 0x1a7b018f7
+   M  |  | 0x1409f290a
+   M  |  | 0x1249b1eb1
+   M v16@0:8 | #��O���{��C | 0x1a42c1ba4
+   M  |  | 0x1a7afe534
+   M  |  | 0x1403f2946
+   M  |  | 0x1399b1eea
+   M B16@0:8 |  | 0x1a551d808
+   M  |  | 0x1a7c2f770
+   M  |  | 0x2009b297e
+   M  |  | 0x1fb9b31cc
+   M I�#����W��O��{��� |  | 0x1a39f3de8
+   M  |  | 0x19958c9ab
+   M  |  | 0x1991c29af
+   M  |  | 0x1c79bd078
+CLASS PSUsageBundleCell nmeth 3
+   M r | B16@0:8 | 0x1a397fc8c
+   M  |  | 0x16654973e
+   M  | sport | 0x1a3aa964e
+CLASS PSUsageBundleApp nmeth 14
+   M 0@�
+�  | v24@0:8@16 | 0x1a3986ab8
+   M  |  | 0x1da231ce6
+   M  |  | 0x145939c5d
+   M  |  | 0x1a79b9fa6
+   M  | @16@0:8 | 0x1a3986968
+   M  |  | 0x13a109d22
+   M  |  | 0x155ed9d34
+   M  |  | 0x1839b9fe2
+   M  | @16@0:8 | 0x1a3986aa8
+   M  |  | 0x15aebe55e
+   M  |  | 0x147ec9e25
+   M  |  | 0x1a39b9c7d
+   M @16@0:8 | ��#��{��� | 0x1a39b9c8c
+   M  |  | 0x1a73cf09b
+CLASS PSUsageBundleManager nmeth 4
+   M  | v16@0:8 | 0x1a3981eb4
+   M  |  | 0x15ae7485e
+   M  |  | 0x15c939b25
+   M  |  | 0x1239b997d
+CLASS PSUsageBundleCategory nmeth 8
+   M 1Q�1��0@�
+�  | v24@0:8@16 | 0x1a399531c
+   M  |  | 0x215ca28de
+   M  |  | 0x1399ba87b
+   M  |  | 0x1b79bab92
+   M  | v24@0:8@16 | 0x1a3995308
+   M  |  | 0x15b006d1a
+   M  |  | 0x1a3b1682a
+   M  |  | 0x1249b9b4d
+CLASS PSBadgedTableCell nmeth 11
+   M ntUpdateQueue | v24@0:8B16B20 | 0x1a38dc03c
+   M  |  | 0x1b528a34e
+   M  |  | 0x178236976
+   M  |  | 0x1ff9b6d41
+   M  | v16@0:8 | 0x1a38e9d78
+   M  |  | 0x12c5bea8a
+   M  |  | 0x177e76a2a
+   M  |  | 0x20b9b6d80
+   M  | v16@0:8 | 0x1a38cf3f4
+   M  | ��� | 0x1a6f869c7
+   M  |  | 0x177ab69ea
+CLASS PSIconMarginTableCell nmeth 2
+   M  | v16@0:8 | 0x1a394666c
+   M  |  | 0x1a39b6dfe
+CLASS PKIconImageCache nmeth 8
+   M  | @16@0:8 | 0x1a38d1750
+   M  |  | 0x1f99829a6
+   M  |  | 0x16c147611
+   M  |  | 0x1a79b798d
+   M  | v16@0:8 | 0x1a39639d8
+   M  |  | 0x17f5ce2e2
+   M  |  | 0x1a39d35f2
+   M  |  | 0x1a49b70c5
+    8346 /tmp/res/dump.txt
