@@ -1,0 +1,62 @@
+DSC=/Volumes/SydneyC20C65.D74SystemCryptex/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e
+   • Created /tmp/out/Preferences
+   • Created /tmp/out/PreferencesUI
+/tmp/out/Preferences
+/tmp/out/PreferencesUI
+###### FILE /tmp/out/Preferences
+segs [('0x1a38cb000', '0x148000', '0x0', '__TEXT'), ('0x1d6ae3980', '0x1c000', '0x148000', '__DATA_CONST'), ('0x1e0ad5718', '0xe878', '0x164000', '__AUTH_CONST'), ('0x1e0ae3f90', '0xc000', '0x174000', '__OBJC_CONST'), ('0x1de14bf60', '0x4000', '0x180000', '__AUTH'), ('0x1daab49a0', '0x8000', '0x184000', '__DATA'), ('0x1dd4ff890', '0x4000', '0x18c000', '__DATA_DIRTY'), ('0x21c55c000', '0xd0000', '0x190000', '__LINKEDIT')]
+classlist (7896725968, 1928, 1359952) ['0x1d6ae79d0', '0x788', '0x14c050']
+rawcl 0x80001de14caa0 ->cp 0x1de14caa0
+  rawdata 0x800d61f860ae3fd8 ->dataP 0x1e0ae3fd8 u64@0 0x800d6ae15e14cac8 0x800db5ab5d500358
+  ro 0x1e0ae3fd8 namep 0x1a39d25b8 name 'PSClearBackgroundCell' rawq ['0x800d6ae15e14cac8', '0x800db5ab5d500358', '0x100001800ed9a0', '0x0', '0x800d61f860ae3fd8']
+rawcl 0x80001de14caf0 ->cp 0x1de14caf0
+  rawdata 0x800d61f860ae4068 ->dataP 0x1e0ae4068 u64@0 0x800d6ae15e14cb18 0x800db5ab5d4ffac0
+  ro 0x1e0ae4068 namep 0x1a39d25ce name 'PSPhoneNumberTableCell' rawq ['0x800d6ae15e14cb18', '0x800db5ab5d4ffac0', '0x100001800ed9a0', '0x0', '0x800d61f860ae4068']
+rawcl 0x80001de14cb68 ->cp 0x1de14cb68
+  rawdata 0x800d61f860ae40f8 ->dataP 0x1e0ae40f8 u64@0 0x800d6ae15e14cb90 0x800db5ab5d342418
+  ro 0x1e0ae40f8 namep 0x1a39d25e5 name 'KeychainSyncCountryInfo' rawq ['0x800d6ae15e14cb90', '0x800db5ab5d342418', '0x100001800ed9a0', '0x0', '0x800d61f860ae40f8']
+nclasses 241
+CLASS PKIconImageCache nmeth 8
+CLASS PSBadgedTableCell nmeth 11
+CLASS PSControlTableCell nmeth 12
+CLASS PSEditableTableCell nmeth 36
+CLASS PSIconMarginTableCell nmeth 2
+CLASS PSListController nmeth 264
+CLASS PSListControllerDefaultAppearanceProvider nmeth 5
+CLASS PSListControllerDefaultNavigationCoordinator nmeth 4
+CLASS PSMultilineTableCell nmeth 2
+CLASS PSPhoneNumberTableCell nmeth 1
+CLASS PSReversedSubtitleDisclosureTableCell nmeth 1
+CLASS PSSegmentTableCell nmeth 11
+CLASS PSSliderTableCell nmeth 10
+CLASS PSSpinnerTableCell nmeth 5
+CLASS PSSubtitleDisclosureTableCell nmeth 9
+CLASS PSSubtitleSwitchTableCell nmeth 2
+CLASS PSSwitchTableCell nmeth 15
+CLASS PSTableCell nmeth 80
+CLASS PSTableCellHighlightContext nmeth 12
+CLASS PSTextViewTableCell nmeth 14
+CLASS PSTimeZoneTableCell nmeth 5
+CLASS PSUsageBundleApp nmeth 14
+CLASS PSUsageBundleCategory nmeth 8
+CLASS PSUsageBundleCell nmeth 3
+CLASS PSUsageBundleDetailController nmeth 9
+CLASS PSUsageBundleManager nmeth 4
+CLASS PSUsageSizeHeader nmeth 12
+###### FILE /tmp/out/PreferencesUI
+segs [('0x20b35b000', '0x60000', '0x0', '__TEXT'), ('0x2132c8068', '0xc000', '0x60000', '__DATA_CONST'), ('0x21a1d0dc0', '0x4878', '0x6c000', '__AUTH_CONST'), ('0x21a1d5638', '0x4000', '0x74000', '__OBJC_CONST'), ('0x2188003e0', '0x4000', '0x78000', '__AUTH'), ('0x216ba36b8', '0x4000', '0x7c000', '__DATA'), ('0x217dda5e8', '0x4000', '0x80000', '__DATA_DIRTY'), ('0x21c55c000', '0x38000', '0x84000', '__LINKEDIT')]
+classlist (8911623360, 208, 398424) ['0x2132c94c0', '0xd0', '0x61458']
+rawcl 0x80002188003e0 ->cp 0x2188003e0
+  rawdata 0x800d61f89a1d5680 ->dataP 0x21a1d5680 u64@0 0x800d6ae198800408 0x800db5ab5d3ba818
+  ro 0x21a1d5680 namep 0x20b3a1550 name 'PSEnrollContainerViewController' rawq ['0x800d6ae198800408', '0x800db5ab5d3ba818', '0x100001800ed9a0', '0x0', '0x800d61f89a1d5680']
+rawcl 0x8000218800430 ->cp 0x218800430
+  rawdata 0x800d61f89a1d5710 ->dataP 0x21a1d5710 u64@0 0x800d6ae198800458 0x800db5ab5d3ba340
+  ro 0x21a1d5710 namep 0x20b3a1572 name 'PSEnrollmentNavigationController' rawq ['0x800d6ae198800458', '0x800db5ab5d3ba340', '0x100001800ed9a0', '0x0', '0x800d61f89a1d5710']
+rawcl 0x8000217dda750 ->cp 0x217dda750
+  rawdata 0x800d61f89a1d57a0 ->dataP 0x21a1d57a0 u64@0 0x800d6ae197dda890 0x800db5ab97dda7a0
+  ro 0x21a1d57a0 namep 0x20b3a1593 name 'PSUIBiometricController' rawq ['0x800d6ae197dda890', '0x800db5ab97dda7a0', '0x100001800ed9a0', '0x0', '0x800d61f89a1d57a0']
+nclasses 26
+NO CLASS PSTableCell
+NO CLASS PSTableCell
+NO CLASS PSTableCell
+    4171 /tmp/res/dump.txt
