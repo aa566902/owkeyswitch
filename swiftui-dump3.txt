@@ -1,0 +1,136 @@
+DSC=/Volumes/SydneyC20C65.D74SystemCryptex/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e
+   • Created /tmp/out/CoreUI  
+   • Created /tmp/out/CoreGraphics
+   • Created /tmp/out/SwiftUI 
+tools: /Applications/Xcode_16.4.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/llvm-objdump /Applications/Xcode_16.4.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/llvm-nm /Applications/Xcode_16.4.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/otool
+FILE CoreUI -> /tmp/out/CoreUI
+== CoreUI symbols ==
+                 U _CGImageGetProperty
+000000019fd75ce0 t ___csiCompressImageProviderCopyImageBlockSetWithOptions
+000000019fd77180 t ___csiCompressImageProviderCopyIOSurfaceWithOptions
+00000001e07a34a8 s _csiCompressDataProviderCallbacks
+00000001e07a34f0 s _csiCompressImageProviderCallbacks
+FILE CoreGraphics -> /tmp/out/CoreGraphics
+== CoreGraphics symbols ==
+00000001889d9d00 T _CGImageGetProperty
+00000001889f5f1c t _CGPropertiesGetProperty
+0000000188a13558 t _CGPropertiesRelease
+0000000188a16d20 t _CGPropertiesSetProperty
+0000000188bae4b8 T _CGImageCopyProperty
+0000000188c9aef4 t _CGPropertiesCopyProperty
+0000000188c9af54 t _CGPropertiesRemoveProperty
+FILE SwiftUI -> /tmp/out/SwiftUI
+== SwiftUI symbols ==
+                 U _CGImageGetProperty
+CoreGraphics __TEXT vmaddr=0x00000001889c2000
+CGImageGetProperty addr=00000001889d9d00
+### CoreGraphics CGImageGetProperty
+
+/tmp/out/CoreGraphics:	file format mach-o arm64
+
+Disassembly of section __TEXT,__text:
+
+00000001889d9d00 <_CGImageGetProperty>:
+1889d9d00:     	cbz	x0, 0x1889d9d14 <_CGImageGetProperty+0x14>
+1889d9d04:     	ldr	x0, [x0, #0xe0]
+1889d9d08:     	cmp	x0, #0x0
+1889d9d0c:     	ccmp	x1, #0x0, #0x4, ne
+1889d9d10:     	b.ne	0x1889d9d1c <_CGImageGetProperty+0x1c>
+1889d9d14:     	mov	x0, #0x0                ; =0
+1889d9d18:     	ret
+1889d9d1c:     	b	0x1889f5f1c <_CGPropertiesGetProperty>
+
+00000001889d9d20 <__ZN2CG7stroker29path_stroke_round_cube_offsetERKNS_5CubicEii>:
+1889d9d20:     	pacibsp
+1889d9d24:     	stp	d15, d14, [sp, #-0xa0]!
+1889d9d28:     	stp	d13, d12, [sp, #0x10]
+1889d9d2c:     	stp	d11, d10, [sp, #0x20]
+1889d9d30:     	stp	d9, d8, [sp, #0x30]
+1889d9d34:     	stp	x28, x27, [sp, #0x40]
+1889d9d38:     	stp	x26, x25, [sp, #0x50]
+1889d9d3c:     	stp	x24, x23, [sp, #0x60]
+1889d9d40:     	stp	x22, x21, [sp, #0x70]
+1889d9d44:     	stp	x20, x19, [sp, #0x80]
+1889d9d48:     	stp	x29, x30, [sp, #0x90]
+1889d9d4c:     	add	x29, sp, #0x90
+1889d9d50:     	sub	sp, sp, #0x270
+1889d9d54:     	mov	x21, x3
+1889d9d58:     	mov	x20, x1
+1889d9d5c:     	mov	x19, x0
+1889d9d60:     	adrp	x8, 0x1dc042000 <_initialize_path.predicate+0x1900178>
+1889d9d64:     	ldr	x8, [x8, #0xa28]
+1889d9d68:     	ldr	x8, [x8]
+1889d9d6c:     	stur	x8, [x29, #-0xa0]
+1889d9d70:     	ldp	d10, d11, [x1, #0x30]
+1889d9d74:     	ldp	d8, d9, [x1]
+1889d9d78:     	fsub	d0, d10, d8
+1889d9d7c:     	fsub	d1, d11, d9
+1889d9d80:     	fmul	d0, d0, d0
+1889d9d84:     	fmul	d1, d1, d1
+1889d9d88:     	fadd	d0, d0, d1
+1889d9d8c:     	adrp	x8, 0x188dce000 <_xmlXPathNewContext+0x188dce000>
+1889d9d90:     	ldr	d1, [x8, #0x2b0]
+1889d9d94:     	fcmp	d0, d1
+1889d9d98:     	b.ls	0x1889d9eb0 <__ZN2CG7stroker29path_stroke_round_cube_offsetERKNS_5CubicEii+0x190>
+1889d9d9c:     	mov	x22, x2
+1889d9da0:     	stp	xzr, xzr, [sp, #0x170]
+1889d9da4:     	movi	d0, #0000000000000000
+1889d9da8:     	add	x2, sp, #0x170
+1889d9dac:     	mov	x0, x19
+1889d9db0:     	mov	x1, x20
+1889d9db4:     	bl	0x188a4c5e4 <__ZN2CG7stroker13offset_normalERKNS_5CubicEdPNS_6VectorE>
+1889d9db8:     	fadd	d0, d8, d0
+1889d9dbc:     	fadd	d1, d9, d1
+1889d9dc0:     	stp	q1, q0, [sp, #0x100]
+1889d9dc4:     	mov.d	v0[1], v1[0]
+1889d9dc8:     	str	q0, [sp, #0xb0]
+1889d9dcc:     	stp	xzr, xzr, [sp, #0x160]
+1889d9dd0:     	ldp	d8, d9, [x20, #0x30]
+1889d9dd4:     	fmov	d0, #1.00000000
+1889d9dd8:     	add	x2, sp, #0x160
+1889d9ddc:     	mov	x0, x19
+1889d9de0:     	mov	x1, x20
+1889d9de4:     	bl	0x188a4c5e4 <__ZN2CG7stroker13offset_normalERKNS_5CubicEdPNS_6VectorE>
+1889d9de8:     	fadd	d4, d8, d0
+1889d9dec:     	fadd	d3, d9, d1
+1889d9df0:     	ldp	q1, q0, [x20, #0x50]
+1889d9df4:     	fmov.2d	v5, #0.50000000
+1889d9df8:     	fmul.2d	v0, v0, v5
+1889d9dfc:     	ldr	q2, [x20, #0x40]
+1889d9e00:     	fadd.2d	v0, v0, v1
+1889d9e04:     	stp	q4, q3, [sp, #0x20]
+1889d9e08:     	mov.d	v4[1], v3[0]
+1889d9e0c:     	str	q4, [sp, #0x40]
+1889d9e10:     	stp	xzr, xzr, [sp, #0x150]
+1889d9e14:     	fmul.2d	v0, v0, v5
+1889d9e18:     	fadd.2d	v0, v0, v2
+1889d9e1c:     	fmul.2d	v0, v0, v5
+1889d9e20:     	ldr	q1, [x20]
+1889d9e24:     	fadd.2d	v0, v1, v0
+1889d9e28:     	stp	q5, q0, [sp, #0xe0]
+1889d9e2c:     	fmov	d0, #0.50000000
+1889d9e30:     	add	x2, sp, #0x150
+1889d9e34:     	mov	x0, x19
+1889d9e38:     	mov	x1, x20
+1889d9e3c:     	bl	0x188a4c5e4 <__ZN2CG7stroker13offset_normalERKNS_5CubicEdPNS_6VectorE>
+1889d9e40:     	mov.d	v0[1], v1[0]
+1889d9e44:     	ldp	q3, q1, [sp, #0xe0]
+1889d9e48:     	fadd.2d	v2, v1, v0
+1889d9e4c:     	ldr	q0, [sp, #0xb0]
+1889d9e50:     	fsub.2d	v0, v2, v0
+1889d9e54:     	fmul.2d	v0, v0, v3
+1889d9e58:     	ldr	q1, [sp, #0x40]
+1889d9e5c:     	fsub.2d	v1, v2, v1
+1889d9e60:     	fmul.2d	v1, v1, v3
+1889d9e64:     	fadd.2d	v1, v0, v1
+1889d9e68:     	fmov.2d	v0, #3.00000000
+1889d9e6c:     	fdiv.2d	v1, v1, v0
+CoreUI __TEXT vmaddr=0x000000019fd60000
+174:                 U _CGDataProviderCopyData
+212:                 U _CGImageProviderCopyImageBlockSetWithOptions
+1157:000000019fd75ce0 t ___csiCompressImageProviderCopyImageBlockSetWithOptions
+1172:000000019fd77180 t ___csiCompressImageProviderCopyIOSurfaceWithOptions
+7619:00000001da9f2be8 b ___CUIImageProviderCopyImageBlockSetWithOptions.__imageData
+8148:00000001e07a34a8 s _csiCompressDataProviderCallbacks
+8150:00000001e07a34f0 s _csiCompressImageProviderCallbacks
+    5820 /tmp/res/dump.txt
