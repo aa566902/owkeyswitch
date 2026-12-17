@@ -514,6 +514,37 @@ static NSString *LKTBuildDiagnosticsReport(void) {
         [r appendString:@"\n--- 通话图标加载日志 ---\n"];
         [r appendString:[callLogs componentsJoinedByString:@"\n"]]; [r appendString:@"\n"];
     }
+    // v1.7.138：列出当前运行进程中与分享/图标服务相关的进程（确认分享面板是否由独立服务承载）
+    {
+        NSMutableArray<NSString *> *pn = [NSMutableArray array];
+        int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0};
+        size_t sz = 0;
+        if (sysctl(mib, 4, NULL, &sz, NULL, 0) == 0 && sz > 0) {
+            struct kinfo_proc *procs = (struct kinfo_proc *)malloc(sz);
+            if (procs) {
+                if (sysctl(mib, 4, procs, &sz, NULL, 0) == 0) {
+                    int n = (int)(sz / sizeof(struct kinfo_proc));
+                    NSArray *kws = @[@"Share", @"share", @"SpringBoard", @"sharing", @"Icon", @"icon",
+                                     @"Activity", @"activity", @"Runner", @"WeChat"];
+                    for (int i = 0; i < n; i++) {
+                        const char *p = procs[i].kp_proc.p_comm;
+                        if (!p) continue;
+                        NSString *ns = [NSString stringWithUTF8String:p] ?: @"";
+                        for (NSString *k in kws) {
+                            if ([ns rangeOfString:k].location != NSNotFound) {
+                                NSString *e = [NSString stringWithFormat:@"%@(%d)", ns, (int)procs[i].kp_proc.p_pid];
+                                if (![pn containsObject:e]) [pn addObject:e];
+                                break;
+                            }
+                        }
+                    }
+                    [pn sortUsingSelector:@selector(compare:)];
+                    [r appendFormat:@"\n--- 进程(分享相关, 共%d) ---\n%@\n", n, [pn componentsJoinedByString:@", "]];
+                }
+                free(procs);
+            }
+        }
+    }
     return r;
 }
 

@@ -31,7 +31,7 @@ extern char **environ;
 // 自定义图标（长按抖动后双击替换）
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 
-#define LKT_VERSION           "1.7.137"
+#define LKT_VERSION           "1.7.138"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -78,6 +78,7 @@ static NSMutableArray<NSString *> *gHookedNames = nil;
 static NSMutableArray<NSString *> *gTrace = nil;
 static NSMutableArray<NSString *> *gShareIconTrace = nil; // v1.7.133：分享图标取图路径与调用栈诊断
 static NSString *gShareClsDump = nil; // v1.7.137：分享面板相关运行类/方法转储（诊断）
+static NSString *gShareVCChain = nil; // v1.7.138：分享面板出现时的界面呈现链（判断是否远程视图）
 static BOOL          gShareTraceEnabled = NO; // v1.7.134：分享图标诊断在所有进程生效（不再仅限核心进程）
 static __thread const char *tLKTCurrentHook = NULL; // v1.7.135：当前取图 hook 名（诊断用）
 static __thread NSInteger tLKTCurrentFmt = -1;      // v1.7.135：当前取图 format（诊断用）
@@ -7830,76 +7831,156 @@ static void LKTInstallShareHooksAllProcess(void);
 static void LKTStartShareBurstTimer(void);
 static void LKTStopShareBurstTimer(void);
 
-// v1.7.137：分享面板出现时（非核心 App 进程），延迟转储运行中与分享/图标相关的类和取图方法名，
-// 写进 app 诊断，用于定位 iOS 26 分享面板实际走的取图类（例如新的 _UIActivityBundleHelper 替代类）。
-static NSString *LKTShareClassDumpText(void) {
-    NSMutableString *out = [NSMutableString string];
-    unsigned int num = 0;
-    Class *classes = objc_copyClassList(&num);
-    if (!classes) return @"(none)";
-    static NSArray<NSString *> *kws = nil;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        kws = @[@"UIActivity", @"SHSheet", @"ShareSheet", @"ShareUI", @"BundleHelper", @"BundleImage",
-                @"APWUtil", @"ISBundleIdentifierIcon", @"ISIcon", @"SUIHostActivity", @"ActivityImage",
-                @"ImageProvider", @"ShareActivity", @"SWShare", @"SUIActivity", @"LSDocumentProxy"];
-    });
-    NSMutableArray<NSString *> *names = [NSMutableArray array];
-    for (unsigned int i = 0; i < num; i++) {
-        const char *n = class_getName(classes[i]);
-        if (!n) continue;
-        NSString *ns = [NSString stringWithUTF8String:n];
-        if (ns.length < 4) continue;
-        for (NSString *k in kws) {
-            if ([ns rangeOfString:k].location != NSNotFound) { [names addObject:ns]; break; }
-        }
-    }
-    free(classes);
-    [names sortUsingSelector:@selector(compare:)];
-    [out appendFormat:@"shareCls(%lu)=%@\n", (unsigned long)names.count,
-                      [names componentsJoinedByString:@","]];
-    NSUInteger total = out.length;
-    for (NSString *ns in names) {
-        if (total > 5200) break;
-        Class c = NSClassFromString(ns);
-        if (!c) continue;
-        NSMutableArray<NSString *> *ms = [NSMutableArray array];
+// v1.7.138：上一版转储把 197 个类名全打出来就超长截断，完全没有方法名。
+// 这里改成按白名单逐个类打印方法表（含父类两层、类方法/实例方法），并列出
+// UIActivity 子类、ISImageDescriptor 类和当前界面呈现链，定位 iOS 26 分享面板真实取图类。
+static NSString *LKTShareMethodSummary(Class c, BOOL all, NSUInteger maxSel) {
+    if (!c) return @"(nil)";
+    NSMutableArray<NSString *> *ms = [NSMutableArray array];
+    Class cur = c;
+    int lvl = 0;
+    while (cur && cur != [NSObject class] && lvl < 3) {
         for (int isMeta = 0; isMeta < 2; isMeta++) {
-            Class cc = isMeta ? object_getClass(c) : c;
+            Class cc = isMeta ? object_getClass(cur) : cur;
             unsigned int mc = 0;
             Method *ml = class_copyMethodList(cc, &mc);
             for (unsigned int i = 0; i < mc; i++) {
                 NSString *sel = NSStringFromSelector(method_getName(ml[i]));
-                NSString *low = sel.lowercaseString ?: @"";
-                if ([low rangeOfString:@"image"].location == NSNotFound &&
-                    [low rangeOfString:@"icon"].location == NSNotFound &&
-                    [low rangeOfString:@"config"].location == NSNotFound &&
-                    [low rangeOfString:@"activity"].location == NSNotFound &&
-                    [low rangeOfString:@"share"].location == NSNotFound &&
-                    [low rangeOfString:@"fetch"].location == NSNotFound) continue;
-                NSString *sig = [NSString stringWithFormat:@"%@%@", isMeta ? @"+" : @"-", sel];
+                if (!all) {
+                    NSString *low = sel.lowercaseString ?: @"";
+                    BOOL keep = NO;
+                    for (NSString *kw in @[@"image", @"icon", @"activity", @"share", @"config", @"bundle",
+                                           @"fetch", @"load", @"identifier", @"descriptor", @"prepare",
+                                           @"tint", @"render", @"display", @"provider"]) {
+                        if ([low rangeOfString:kw].location != NSNotFound) { keep = YES; break; }
+                    }
+                    if (!keep) continue;
+                }
+                NSString *mark = isMeta ? @"+" : @"-";
+                if (lvl > 0) mark = [mark stringByAppendingString:@"^"];
+                NSString *sig = [mark stringByAppendingString:sel];
                 if (![ms containsObject:sig]) [ms addObject:sig];
-                if (ms.count >= 32) break;
+                if (ms.count >= maxSel) break;
             }
             if (ml) free(ml);
+            if (ms.count >= maxSel) break;
         }
-        NSString *line = nil;
-        if ([ns hasPrefix:@"UIActivity"] || [ns rangeOfString:@"SHSheet"].location != NSNotFound ||
-            [ns rangeOfString:@"BundleHelper"].location != NSNotFound || [ns rangeOfString:@"BundleImage"].location != NSNotFound) {
-            // UIActivity 基类方法太多，只保留含 image/icon/fetch/share/config 的（上面已过滤）
-            line = [NSString stringWithFormat:@"%@: %@\n", ns, [ms componentsJoinedByString:@"; "]];
-        } else {
-            line = [NSString stringWithFormat:@"%@: %@\n", ns, [ms componentsJoinedByString:@"; "]];
-        }
-        if (total + line.length > 6800) break;
+        if (ms.count >= maxSel) break;
+        cur = class_getSuperclass(cur);
+        lvl++;
+    }
+    return ms.count ? [ms componentsJoinedByString:@"; "] : @"(无匹配)";
+}
+
+static NSString *LKTShareClassDumpText(void) {
+    NSMutableString *out = [NSMutableString string];
+    // 1) 关键类完整方法表（不按关键字过滤）
+    NSArray<NSString *> *fullCls = @[
+        @"SFUIActivityImageProvider", @"SFUIActivityImageRequest", @"SFUIImageProvider",
+        @"SHSheetActivityItemsManager", @"UISUIActivityConfiguration",
+        @"_UIActivityBundleHelper", @"_UIActivityBundleImageConfiguration",
+        @"_UIActivityApplicationExtensionDiscovery", @"_UIActivityResourceLoader",
+        @"ISIcon", @"ISBundleIdentifierIcon", @"ISIconCache", @"ISIconFactory",
+        @"ISImageDescriptor", @"ISConcreteIcon"
+    ];
+    NSUInteger total = 0;
+    for (NSString *ns in fullCls) {
+        Class c = NSClassFromString(ns);
+        if (!c) continue;
+        NSString *line = [NSString stringWithFormat:@"%@<%s>: %@\n", ns, class_getName(class_getSuperclass(c) ?: c),
+                          LKTShareMethodSummary(c, YES, 80)];
+        if (line.length > 1400) line = [[line substringToIndex:1400] stringByAppendingString:@"...\n"];
+        if (total + line.length > 7800) { [out appendString:@"...(fullCls truncated)\n"]; break; }
         [out appendString:line]; total += line.length;
     }
-    return out.length > 7200 ? [out substringToIndex:7200] : out;
+    // 2) UIActivity 家族/分享界面类：只列 image/icon/activity/share 等关键方法
+    NSArray<NSString *> *keyCls = @[
+        @"UIActivity", @"UIActivityViewController", @"UIActivityContentViewController",
+        @"SHSheetContentViewController", @"SHSheetSceneViewController", @"SHSheetContentDataSource",
+        @"SHSheetViewModel", @"SUIHostActivityProxy", @"SUIHostActivityProxy_ActionCategory",
+        @"SUIHostActivityProxy_ShareCategory", @"UIActivityActionCell", @"UIActivityGroupViewController",
+        @"UIActivityContentTitleView", @"LSDocumentProxy"
+    ];
+    for (NSString *ns in keyCls) {
+        Class c = NSClassFromString(ns);
+        if (!c) continue;
+        NSString *line = [NSString stringWithFormat:@"%@: %@\n", ns, LKTShareMethodSummary(c, NO, 70)];
+        if (total + line.length > 10500) { [out appendString:@"...(keyCls truncated)\n"]; break; }
+        [out appendString:line]; total += line.length;
+    }
+    // 3) UIActivity 的全部已加载子类（找出真正实现 activityImage 的类）
+    @try {
+        NSMutableArray<NSString *> *subs = [NSMutableArray array];
+        Class base = NSClassFromString(@"UIActivity");
+        unsigned int num = 0;
+        Class *classes = objc_copyClassList(&num);
+        if (classes) {
+            for (unsigned int i = 0; i < num; i++) {
+                Class c = classes[i];
+                Class sc = class_getSuperclass(c);
+                int guard = 0;
+                BOOL isSub = NO;
+                while (sc && guard < 8) {
+                    if (sc == base) { isSub = (c != base); break; }
+                    sc = class_getSuperclass(sc); guard++;
+                }
+                if (isSub) [subs addObject:NSStringFromClass(c)];
+            }
+            free(classes);
+        }
+        [subs sortUsingSelector:@selector(compare:)];
+        [out appendFormat:@"UIActivitySubs(%lu)=%@\n", (unsigned long)subs.count,
+                          [subs componentsJoinedByString:@","]];
+        for (NSString *cn in subs) {
+            if (total > 12500) break;
+            Class c = NSClassFromString(cn);
+            if (!c) continue;
+            NSString *imgSel = LKTShareMethodSummary(c, NO, 16);
+            if ([imgSel isEqualToString:@"(无匹配)"]) continue;
+            NSString *line = [NSString stringWithFormat:@"sub:%@: %@\n", cn, imgSel];
+            [out appendString:line]; total += line.length;
+        }
+    } @catch (NSException *e) { (void)e; }
+    // 4) ISImageDescriptor 相关类（区分顶部/动作请求的参数）
+    @try {
+        NSMutableArray<NSString *> *dsCls = [NSMutableArray array];
+        unsigned int num = 0;
+        Class *classes = objc_copyClassList(&num);
+        if (classes) {
+            for (unsigned int i = 0; i < num; i++) {
+                const char *n = class_getName(classes[i]);
+                if (n && strstr(n, "ISImageDescriptor")) [dsCls addObject:[NSString stringWithUTF8String:n]];
+            }
+            free(classes);
+        }
+        [dsCls sortUsingSelector:@selector(compare:)];
+        [out appendFormat:@"dsCls=%@\n", [dsCls componentsJoinedByString:@","]];
+    } @catch (NSException *e) { (void)e; }
+    if (gShareVCChain.length > 0) [out appendFormat:@"vcChain=%@\n", gShareVCChain];
+    return out.length > 14000 ? [out substringToIndex:14000] : out;
 }
 static void LKTScheduleShareClassDump(void) {
     static BOOL sDone = NO;
     if (sDone || gCoreProc || !gShareTraceEnabled) return;
     sDone = YES;
+    @try {
+        NSMutableArray<NSString *> *chain = [NSMutableArray array];
+        UIWindow *keyWin = nil;
+        for (UIWindow *w in [UIApplication sharedApplication].windows) {
+            if (w.isKeyWindow) { keyWin = w; break; }
+        }
+        if (!keyWin) keyWin = [UIApplication sharedApplication].windows.firstObject;
+        if (keyWin) [chain addObject:NSStringFromClass([keyWin class])];
+        UIViewController *vc = keyWin.rootViewController;
+        int d = 0;
+        while (vc && d < 8) {
+            [chain addObject:NSStringFromClass([vc class])];
+            UIViewController *next = vc.presentedViewController;
+            if (!next && vc.childViewControllers.count > 0) next = vc.childViewControllers.firstObject;
+            vc = next; d++;
+        }
+        gShareVCChain = [chain componentsJoinedByString:@" > "];
+    } @catch (NSException *e) { gShareVCChain = @"(chain exception)"; }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)),
                    dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW, 0), ^{
         @autoreleasepool {
