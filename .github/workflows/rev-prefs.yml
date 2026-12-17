@@ -1,0 +1,57 @@
+name: rev prefs table cell
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  dump:
+    runs-on: macos-15-intel
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+
+      - name: download and mount
+        run: |
+          set -e
+          curl -fsSL --retry 3 -o /tmp/fw.ipsw "https://updates.cdn-apple.com/2022FallFCS/fullrestores/032-13992/B2DDFE90-E40A-43AF-BFD1-0458E13D8C0F/iPhone15,3_16.2_20C65_Restore.ipsw"
+          unzip -o /tmp/fw.ipsw 078-98815-081.dmg 078-98449-078.dmg -d /tmp
+          rm -f /tmp/fw.ipsw
+          hdiutil attach -nobrowse -readonly /tmp/078-98815-081.dmg
+          hdiutil attach -nobrowse -readonly /tmp/078-98449-078.dmg
+          find /Volumes -maxdepth 3 -name "dyld_shared_cache_arm64e" -type f 2>/dev/null | head -5
+
+      - name: extract and inspect Preferences
+        run: |
+          mkdir -p /tmp/out /tmp/tools /tmp/res
+          touch /tmp/res/dump.txt
+          curl -fsSL -o /tmp/tools/ipsw.tar.gz "https://github.com/blacktop/ipsw/releases/download/v3.1.763/ipsw_3.1.763_macOS_x86_64.tar.gz"
+          tar xzf /tmp/tools/ipsw.tar.gz -C /tmp/tools
+          dsc=$(find /Volumes -path "*com.apple.dyld/dyld_shared_cache_arm64e" -type f 2>/dev/null | head -1)
+          echo "DSC=$dsc" > /tmp/res/dump.txt
+          for lib in "/System/Library/PrivateFrameworks/Preferences.framework/Preferences" "/System/Library/PrivateFrameworks/PreferencesUI.framework/PreferencesUI"; do
+            /tmp/tools/ipsw dyld extract "$dsc" "$lib" -o /tmp/out 2>&1 | tail -1 >> /tmp/res/dump.txt || true
+          done
+          find /tmp/out -type f | head -20 >> /tmp/res/dump.txt
+          echo "aW1wb3J0IHN1YnByb2Nlc3MsIHN5cywgcmUKT0JKID0gc3VicHJvY2Vzcy5jaGVja19vdXRwdXQoWyd4Y3J1bicsJy1mJywnbGx2bS1vYmpkdW1wJ10pLmRlY29kZSgpLnN0cmlwKCkKcGF0aCA9IHN5cy5hcmd2WzFdCm91dCA9IHN1YnByb2Nlc3MucnVuKFtPQkosJy0tbWFjaG8nLCctLW9iamMtbWV0YS1kYXRhJyxwYXRoXSwgc3Rkb3V0PXN1YnByb2Nlc3MuUElQRSwgc3RkZXJyPXN1YnByb2Nlc3MuU1RET1VUKS5zdGRvdXQuZGVjb2RlKGVycm9ycz0naWdub3JlJykKbGluZXMgPSBvdXQuc3BsaXRsaW5lcygpCmNsYXNzZXMgPSBbXQpjdXIgPSBOb25lCmkgPSAwCndoaWxlIGkgPCBsZW4obGluZXMpOgogICAgbCA9IGxpbmVzW2ldCiAgICBpZiByZS5tYXRjaChyJ15bMC05YS1mXXsxNn0gMHhbMC05YS1mXStccyokJywgbCkgb3IgcmUubWF0Y2gocideWzAtOWEtZl17MTZ9IDB4WzAtOWEtZl0rICcsIGwpOgogICAgICAgIGN1ciA9IHsnbmFtZSc6JycsICdtZXRob2RzJzpbXSwgJ3N1cGVyJzonJ30KICAgICAgICBjbGFzc2VzLmFwcGVuZChjdXIpCiAgICBlbGlmIGN1ciBpcyBub3QgTm9uZToKICAgICAgICBzID0gbC5zdHJpcCgpCiAgICAgICAgbSA9IHJlLm1hdGNoKHInXm5hbWUgMHhbMC05YS1mXSsgKC4rKSQnLCBzKQogICAgICAgIGlmIG0gYW5kIG5vdCBjdXJbJ25hbWUnXSBhbmQgJy4nIG5vdCBpbiBtLmdyb3VwKDEpOgogICAgICAgICAgICBjdXJbJ25hbWUnXSA9IG0uZ3JvdXAoMSkuc3RyaXAoKQogICAgICAgIG0gPSByZS5tYXRjaChyJ15zdXBlcmNsYXNzIDB4WzAtOWEtZl0rICguKykkJywgcykKICAgICAgICBpZiBtIGFuZCBub3QgY3VyWydzdXBlciddOgogICAgICAgICAgICBjdXJbJ3N1cGVyJ10gPSBtLmdyb3VwKDEpLnN0cmlwKCkKICAgICAgICBpZiBzLnN0YXJ0c3dpdGgoJ25hbWUgJykgYW5kICcgJyBpbiBzOgogICAgICAgICAgICAjIG1ldGhvZCBuYW1lIGxpbmVzIHN0YXJ0IHdpdGggJ25hbWUgMHgnCiAgICAgICAgICAgIG1tID0gcmUubWF0Y2gocidebmFtZSAweFswLTlhLWZdKyAoLispJCcsIHMpCiAgICAgICAgICAgIGlmIG1tIGFuZCBjdXJbJ25hbWUnXSBhbmQgbW0uZ3JvdXAoMSkuc3RyaXAoKSAhPSBjdXJbJ25hbWUnXToKICAgICAgICAgICAgICAgIGN1clsnbWV0aG9kcyddLmFwcGVuZChbbW0uZ3JvdXAoMSkuc3RyaXAoKSwgJycsICcnXSkKICAgICAgICBlbGlmIHMuc3RhcnRzd2l0aCgndHlwZXMgMHgnKSBhbmQgY3VyWydtZXRob2RzJ10gYW5kIG5vdCBjdXJbJ21ldGhvZHMnXVstMV1bMV06CiAgICAgICAgICAgIGN1clsnbWV0aG9kcyddWy0xXVsxXSA9IHNbMTA6XS5zdHJpcCgpCiAgICAgICAgZWxpZiBzLnN0YXJ0c3dpdGgoJ2ltcCAnKToKICAgICAgICAgICAgaW1wID0gc1s0Ol0uc3BsaXQoKVswXQogICAgICAgICAgICBpZiBjdXJbJ21ldGhvZHMnXToKICAgICAgICAgICAgICAgIGN1clsnbWV0aG9kcyddWy0xXVsyXSA9IGltcAogICAgaSArPSAxCnByaW50KCI9PT0gY2xhc3NlcyBjb250YWluaW5nIGtleXdvcmRzID09PSIpCmZvciBjIGluIGNsYXNzZXM6CiAgICBuID0gY1snbmFtZSddCiAgICBpZiByZS5zZWFyY2gocidUYWJsZUNlbGx8QmF0dGVyeXxVc2FnZXxJY29uSW1hZ2V8QmFkZ2VkfFNldHRpbmdzSWNvbnxQU0xpc3RDb250cm9sbGVyfFBTVGFibGVWaWV3fFBTQXNzZXQnLCBuKToKICAgICAgICBwcmludCgiQ0xBU1MiLCBuLCAic3VwZXIiLCBjWydzdXBlciddLCAibm1ldGgiLCBsZW4oY1snbWV0aG9kcyddKSkKcHJpbnQoIj09PSB0b3RhbCBjbGFzc2VzIiwgbGVuKGNsYXNzZXMpKQpkZWYgZHVtcF9tZXRob2RzKGNuYW1lX3BhcnQsIHNlbF9yZSk6CiAgICBmb3IgYyBpbiBjbGFzc2VzOgogICAgICAgIGlmIG5vdCByZS5zZWFyY2goY25hbWVfcGFydCwgY1snbmFtZSddKTogY29udGludWUKICAgICAgICBwcmludCgiIyMjIENMQVNTIiwgY1snbmFtZSddLCAic3VwZXIiLCBjWydzdXBlciddKQogICAgICAgIGZvciAobm0sIHR5LCBpbXApIGluIGNbJ21ldGhvZHMnXToKICAgICAgICAgICAgbWFyayA9ICcgKicgaWYgcmUuc2VhcmNoKHNlbF9yZSwgbm0pIGVsc2UgJycKICAgICAgICAgICAgcHJpbnQoIiAgICIsIG5tLCAifCIsIHR5LCAifCBpbXAiLCBpbXAsIG1hcmspCmRlZiBkaXNhc20oY25hbWVfcGFydCwgc2VsX3JlLCBtYXhieXRlcz0weDUwMCk6CiAgICBmb3IgYyBpbiBjbGFzc2VzOgogICAgICAgIGlmIG5vdCByZS5zZWFyY2goY25hbWVfcGFydCwgY1snbmFtZSddKTogY29udGludWUKICAgICAgICBmb3IgKG5tLCB0eSwgaW1wKSBpbiBjWydtZXRob2RzJ106CiAgICAgICAgICAgIGlmIG5vdCByZS5zZWFyY2goc2VsX3JlLCBubSkgb3Igbm90IGltcDogY29udGludWUKICAgICAgICAgICAgdHJ5OgogICAgICAgICAgICAgICAgYSA9IGludChpbXAsIDE2KQogICAgICAgICAgICBleGNlcHQgRXhjZXB0aW9uOgogICAgICAgICAgICAgICAgY29udGludWUKICAgICAgICAgICAgcHJpbnQoIiMjIyBESVNBU00iLCBjWyduYW1lJ10sIG5tLCBpbXApCiAgICAgICAgICAgIHIgPSBzdWJwcm9jZXNzLnJ1bihbT0JKLCctZCcsJy0tbm8tc2hvdy1yYXctaW5zbicsJy0tc3RhcnQtYWRkcmVzcz0lZCclYSwnLS1zdG9wLWFkZHJlc3M9JWQnJShhK21heGJ5dGVzKSxwYXRoXSwgc3Rkb3V0PXN1YnByb2Nlc3MuUElQRSwgc3RkZXJyPXN1YnByb2Nlc3MuU1RET1VUKS5zdGRvdXQuZGVjb2RlKGVycm9ycz0naWdub3JlJykKICAgICAgICAgICAgcHJpbnQoJ1xuJy5qb2luKHIuc3BsaXRsaW5lcygpWzoyNjBdKSkKZHVtcF9tZXRob2RzKHInXlBTVGFibGVDZWxsJCcsIHInbGF5b3V0fGljb258SWNvbnxzZXRJY29ufHNpemVUaGF0Rml0c3xyZWZyZXNofGluaXQnKQpkdW1wX21ldGhvZHMocideUFNJY29uSW1hZ2VDZWxsJCcsIHInLicpCmR1bXBfbWV0aG9kcyhyJ15QU0JhZGdlZFRhYmxlQ2VsbCQnLCByJy4nKQpkdW1wX21ldGhvZHMocidVc2FnZXxCYXR0ZXJ5JywgcidsYXlvdXR8aWNvbnxJY29ufHNldEljb258c2l6ZVRoYXRGaXRzfHJlZnJlc2gnKQpkaXNhc20ocideUFNUYWJsZUNlbGwkJywgcidebGF5b3V0U3Vidmlld3MkJywgMHg3MDApCmRpc2FzbShyJ15QU1RhYmxlQ2VsbCQnLCByJ15zZXRJY29uOiQnLCAweDQwMCkKZGlzYXNtKHInXlBTVGFibGVDZWxsJCcsIHInXmljb25JbWFnZVZpZXckJywgMHgyMDApCg==" | base64 -d > /tmp/rev1.py
+          for f in $(find /tmp/out -type f); do
+            echo "###### FILE $f" >> /tmp/res/dump.txt
+            python3 /tmp/rev1.py "$f" >> /tmp/res/dump.txt 2>&1 || true
+          done
+          wc -c /tmp/res/dump.txt >> /tmp/res/dump.txt
+
+      - name: push to branch
+        if: always()
+        run: |
+          wc -c /tmp/res/dump.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan rev1 2>/dev/null || git checkout --orphan rev1
+          git rm -rf --cached . >/dev/null 2>&1 || true
+          find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp /tmp/res/dump.txt ./prefs-rev1.txt
+          git add prefs-rev1.txt
+          git commit -m "rev preferences table cell 1"
+          git push --force origin HEAD:refs/heads/rev1
