@@ -7966,10 +7966,14 @@ static void LKTScheduleShareClassDump(void) {
     @try {
         NSMutableArray<NSString *> *chain = [NSMutableArray array];
         UIWindow *keyWin = nil;
-        for (UIWindow *w in [UIApplication sharedApplication].windows) {
-            if (w.isKeyWindow) { keyWin = w; break; }
+        for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
+            if (![sc isKindOfClass:[UIWindowScene class]]) continue;
+            for (UIWindow *w in ((UIWindowScene *)sc).windows) {
+                if (w.isKeyWindow) { keyWin = w; break; }
+                if (!keyWin) keyWin = w;
+            }
+            if (keyWin.isKeyWindow) break;
         }
-        if (!keyWin) keyWin = [UIApplication sharedApplication].windows.firstObject;
         if (keyWin) [chain addObject:NSStringFromClass([keyWin class])];
         UIViewController *vc = keyWin.rootViewController;
         int d = 0;
