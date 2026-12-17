@@ -1,0 +1,68 @@
+name: dump swiftui crash info 5
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  dump:
+    runs-on: macos-15-intel
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+
+      - name: download and mount
+        run: |
+          set -e
+          curl -fsSL --retry 3 -o /tmp/fw.ipsw "https://updates.cdn-apple.com/2022FallFCS/fullrestores/032-13992/B2DDFE90-E40A-43AF-BFD1-0458E13D8C0F/iPhone15,3_16.2_20C65_Restore.ipsw"
+          unzip -o /tmp/fw.ipsw 078-98815-081.dmg 078-98449-078.dmg -d /tmp
+          rm -f /tmp/fw.ipsw
+          hdiutil attach -nobrowse -readonly /tmp/078-98815-081.dmg
+          hdiutil attach -nobrowse -readonly /tmp/078-98449-078.dmg
+          find /Volumes -maxdepth 3 -name "dyld_shared_cache_arm64e" -type f 2>/dev/null | head -5
+
+      - name: inspect coreui and swiftui
+        run: |
+          mkdir -p /tmp/out /tmp/tools /tmp/res
+          touch /tmp/res/dump.txt
+          curl -fsSL -o /tmp/tools/ipsw.tar.gz "https://github.com/blacktop/ipsw/releases/download/v3.1.763/ipsw_3.1.763_macOS_x86_64.tar.gz"
+          tar xzf /tmp/tools/ipsw.tar.gz -C /tmp/tools
+          dsc=$(find /Volumes -path "*com.apple.dyld/dyld_shared_cache_arm64e" -type f 2>/dev/null | head -1)
+          echo "DSC=$dsc" > /tmp/res/dump.txt
+          for lib in "/System/Library/PrivateFrameworks/CoreUI.framework/CoreUI" "/System/Library/Frameworks/SwiftUI.framework/SwiftUI"; do
+            /tmp/tools/ipsw dyld extract "$dsc" "$lib" -o /tmp/out 2>&1 | tail -1 >> /tmp/res/dump.txt || true
+          done
+          fcu=$(find /tmp/out -type f -name CoreUI | head -1)
+          fsw=$(find /tmp/out -type f -name SwiftUI | head -1)
+          echo "CoreUI=$fcu" >> /tmp/res/dump.txt
+          OTOOL=$(xcrun -f otool || true)
+          OBJ=$(xcrun -f llvm-objdump || true)
+          "$OTOOL" -l "$fcu" | head -100 >> /tmp/res/dump.txt
+          echo "aW1wb3J0IHN5cyxzdHJ1Y3Qsc3VicHJvY2VzcwpmPXN5cy5hcmd2WzFdCmRhdGE9b3BlbihmLCdyYicpLnJlYWQoKQp2YWw9MHgxOWZkNzcxODAKbmVlZGxlPXN0cnVjdC5wYWNrKCc8UScsdmFsKQpvZmZzPVtdCnN0YXJ0PTAKd2hpbGUgVHJ1ZToKICAgIGk9ZGF0YS5maW5kKG5lZWRsZSxzdGFydCkKICAgIGlmIGk8MDogYnJlYWsKICAgIG9mZnMuYXBwZW5kKGkpOyBzdGFydD1pKzEKcHJpbnQoIm9jY3VycmVuY2VzIG9mIDB4MTlmZDc3MTgwIGZpbGUgb2Zmc2V0czoiLCBbaGV4KHgpIGZvciB4IGluIG9mZnNdKQpvdG9vbD1zdWJwcm9jZXNzLmNoZWNrX291dHB1dChbJ3hjcnVuJywnLWYnLCdvdG9vbCddKS5kZWNvZGUoKS5zdHJpcCgpCm91dD1zdWJwcm9jZXNzLmNoZWNrX291dHB1dChbb3Rvb2wsJy1sJyxmXSkuZGVjb2RlKCkKc2Vncz1bXTsgY3VyPXt9CmZvciBsaW5lIGluIG91dC5zcGxpdGxpbmVzKCk6CiAgICBsaW5lPWxpbmUuc3RyaXAoKQogICAgaWYgbGluZS5zdGFydHN3aXRoKCdzZWduYW1lJyk6IGN1clsnc2VnJ109bGluZS5zcGxpdCgpWzFdCiAgICBlbGlmIGxpbmUuc3RhcnRzd2l0aCgndm1hZGRyJyk6IGN1clsndm0nXT1pbnQobGluZS5zcGxpdCgpWzFdLDE2KQogICAgZWxpZiBsaW5lLnN0YXJ0c3dpdGgoJ2ZpbGVvZmYnKToKICAgICAgICBjdXJbJ29mZiddPWludChsaW5lLnNwbGl0KClbMV0sMTYpCiAgICAgICAgaWYgJ3NlZycgaW4gY3VyOiBzZWdzLmFwcGVuZChkaWN0KGN1cikpOyBjdXI9e30KZm9yIG8gaW4gb2ZmczoKICAgIGZvciBzIGluIHNlZ3M6CiAgICAgICAgaWYgc1snb2ZmJ108PW88c1snb2ZmJ10rMHgyMDAwMDAwOgogICAgICAgICAgICB2YT1zWyd2bSddKyhvLXNbJ29mZiddKQogICAgICAgICAgICBwcmludCgiICBmaWxlICV4IC0+IHZhICV4ICglcykiJShvLHZhLHNbJ3NlZyddKSk7IGJyZWFrCnR4dD1zdWJwcm9jZXNzLnJ1bihbb3Rvb2wsJy1vdicsZl0sIHN0ZG91dD1zdWJwcm9jZXNzLlBJUEUsIHN0ZGVycj1zdWJwcm9jZXNzLkRFVk5VTEwpLnN0ZG91dC5kZWNvZGUoZXJyb3JzPSdpZ25vcmUnKQpsaW5lcz10eHQuc3BsaXRsaW5lcygpCmZvciBpLGwgaW4gZW51bWVyYXRlKGxpbmVzKToKICAgIGlmICdDVUlOYW1lZEltYWdlJyBpbiBsIGFuZCAnbmFtZScgaW4gbCBhbmQgKCcweCcgaW4gbCk6CiAgICAgICAgcHJpbnQoIj09PSBvdG9vbCBibG9jayBhdCBsaW5lIixpLCI6IixsKQogICAgICAgIGZvciBrIGluIGxpbmVzW2k6aSsxNDBdOiBwcmludChrKQogICAgICAgIGJyZWFrCg==" | base64 -d > /tmp/an5.py
+          python3 /tmp/an5.py "$fcu" >> /tmp/res/dump.txt 2>&1 || true
+          echo "=== SwiftUI helper disasm ===" >> /tmp/res/dump.txt
+          base=$("$OTOOL" -l "$fsw" | awk '$1=="segname" && $2=="__TEXT"{getline; print $2; exit}')
+          bh=${base#0x}
+          for off in 0x18a9ddbd4 0xcc384; do
+            a=$((0x$bh + off))
+            s=$((a - 0x80)); e=$((a + 0x140))
+            echo "### SwiftUI off=$off addr=$a" >> /tmp/res/dump.txt
+            "$OBJ" -d --no-show-raw-insn --start-address=$s --stop-address=$e "$fsw" 2>&1 | head -180 >> /tmp/res/dump.txt || true
+          done
+          wc -c /tmp/res/dump.txt >> /tmp/res/dump.txt
+
+      - name: push to dump branch
+        if: always()
+        run: |
+          wc -c /tmp/res/dump.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan dump5 2>/dev/null || git checkout --orphan dump5
+          git rm -rf --cached . >/dev/null 2>&1 || true
+          find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp /tmp/res/dump.txt ./swiftui-dump5.txt
+          git add swiftui-dump5.txt
+          git commit -m "dump swiftui crash disassembly 5"
+          git push --force origin HEAD:refs/heads/dump5
