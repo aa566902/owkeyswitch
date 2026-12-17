@@ -31,7 +31,7 @@ extern char **environ;
 // 自定义图标（长按抖动后双击替换）
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 
-#define LKT_VERSION           "1.7.129"
+#define LKT_VERSION           "1.7.130"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -126,6 +126,7 @@ static BOOL          gExtraUIKitHooksInited = NO;
 static BOOL          gEditControlHooksInited = NO;
 static BOOL          gShareUIHooksInited = NO;
 static BOOL          gShareHelperHooksInited = NO;  // v1.7.113：_UIActivityBundleHelper 分享面板 App 图标
+static BOOL          gShareBundleHelperHooksInited = NO; // v1.7.130：_UIActivityBundleHelper 仅作原生字形作用域守卫
 static BOOL          gSearchPillHooksInited = NO;  // v1.7.115：搜索胶囊居中（仅 SpringBoard 安装）
 static BOOL          gPrefsCrashGuardHooksInited = NO; // v1.7.115：Preferences controllerForSpecifier 闪退兜底
 static BOOL          gPrefsListAnimGuardInited = NO; // v1.7.118：Preferences 列表 cell 变换屏蔽（防第三方列表动效歪斜）
@@ -163,7 +164,7 @@ static __thread BOOL tLKTLoading = NO;    // 防止加载主题图片时递归�
 // （表现为点刷新桌面后 SpringBoard 启动即崩、黑屏、重启越狱直接进安全模式）。
 // 进入 hook 时置位，期间嵌套触发的 hook 直接走 %orig，不再做主题替换/缩放。
 static __thread BOOL tLKTInHook = NO;
-// v1.7.129（照搬 SnowBoard）：分享面板「动作行」图标必须由系统从原生 App 图标提取单色字形。
+// v1.7.130（照搬 SnowBoard）：分享面板「动作行」图标必须由系统从原生 App 图标提取单色字形。
 // 若这条链路里 App 图标被换成主题整块方块，IconServices 会把整块当字形染成纯黑圆角块。
 // 在动作图标出口 hook（_UIActivityBundleImageConfiguration/SUIHostActivityProxy/UIActivity
 // 的 _activityImage 系列）执行期间置位，底层 App 图标 hook 见到它就放行系统原生图。
@@ -214,7 +215,7 @@ struct LKTReentryGuard {
         if (active) tLKTInHook = NO;
     }
 };
-// v1.7.129（照搬 SnowBoard）：动作图标出口 hook 执行期间置位，令底层 App 图标 hook 放行原生。
+// v1.7.130（照搬 SnowBoard）：动作图标出口 hook 执行期间置位，令底层 App 图标 hook 放行原生。
 struct LKTActionIconPathGuard {
     BOOL old;
     LKTActionIconPathGuard() : old(tLKTActionIconPath) { tLKTActionIconPath = YES; }
@@ -5765,7 +5766,7 @@ static NSString *LKTBundleIDFromAppIconPath(NSString *path) {
 static BOOL LKTAllowsLockAppIconPathFallback(void) {
     if (gWeTypeExtProcess) return NO; // v1.7.101：微信输入法键盘扩展禁用
     if (!gEnabled) return NO;
-    // v1.7.129（照搬 SnowBoard）：动作行取图标期间放行原生图标路径，
+    // v1.7.130（照搬 SnowBoard）：动作行取图标期间放行原生图标路径，
     // 避免整块主题图标被 IconServices 当模板提取成纯黑圆角方块。
     if (tLKTActionIconPath) return NO;
     if (gPanelBypass || tLKTLoading) return NO;
@@ -7018,7 +7019,7 @@ static void LKTInstallShareHooksAllProcess(void);
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
     LKTNoProbeGuard _lktNoProbe;
-    if (!gShareHelperHooksInited || !gShareCfgHooksInited || !gShareUIHooksInited) LKTInstallShareHooksAllProcess();
+    if (!gShareHelperHooksInited || !gShareBundleHelperHooksInited || !gShareCfgHooksInited || !gShareUIHooksInited) LKTInstallShareHooksAllProcess();
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         UIImage *t = LKTThemedAppIconForIdentifier(bundleIdentifier);
         LKTStat(@"ui.activityAppIcon:", t != nil);
@@ -7043,8 +7044,8 @@ static void LKTInstallShareHooksAllProcess(void);
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
     LKTNoProbeGuard _lktNoProbe;
-    LKTActionIconPathGuard _actGuard; // v1.7.129：%orig 内部取 App 图标时放行原生，供系统提取单色字形
-    if (!gShareHelperHooksInited || !gShareCfgHooksInited || !gShareUIHooksInited) LKTInstallShareHooksAllProcess();
+    LKTActionIconPathGuard _actGuard; // v1.7.130：%orig 内部取 App 图标时放行原生，供系统提取单色字形
+    if (!gShareHelperHooksInited || !gShareBundleHelperHooksInited || !gShareCfgHooksInited || !gShareUIHooksInited) LKTInstallShareHooksAllProcess();
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         UIImage *t = LKTThemedActivityImage(self);
         LKTStat(@"ui.activityIcon:", t != nil);
@@ -7062,7 +7063,7 @@ static void LKTInstallShareHooksAllProcess(void);
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
     LKTNoProbeGuard _lktNoProbe;
-    LKTActionIconPathGuard _actGuard; // v1.7.129
+    LKTActionIconPathGuard _actGuard; // v1.7.130
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         UIImage *t = LKTThemedActivityImage(self);
         LKTStat(@"ui.activitySettingsIcon:", t != nil);
@@ -7085,7 +7086,7 @@ static void LKTInstallShareHooksAllProcess(void);
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
     LKTNoProbeGuard _lktNoProbe;
-    // v1.7.129（照搬 SnowBoard）：动作行图标必须由系统从原生 App 图标提取单色字形。
+    // v1.7.130（照搬 SnowBoard）：动作行图标必须由系统从原生 App 图标提取单色字形。
     // 整段（含 %orig 及其内部 App 图标加载）放行原生，避免主题 App 图标方块被染成纯黑块。
     LKTActionIconPathGuard _actGuard;
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
@@ -7116,7 +7117,7 @@ static void LKTInstallShareHooksAllProcess(void);
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
     LKTNoProbeGuard _lktNoProbe;
-    LKTActionIconPathGuard _actGuard; // v1.7.129
+    LKTActionIconPathGuard _actGuard; // v1.7.130
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         UIImage *t = LKTThemedActivityImage(self);
         LKTStat(@"ui.shareActivityIcon:", t != nil);
@@ -7134,7 +7135,7 @@ static void LKTInstallShareHooksAllProcess(void);
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
     LKTNoProbeGuard _lktNoProbe;
-    LKTActionIconPathGuard _actGuard; // v1.7.129
+    LKTActionIconPathGuard _actGuard; // v1.7.130
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         UIImage *t = LKTThemedActivityImage(self);
         LKTStat(@"ui.shareActivitySettingsIcon:", t != nil);
@@ -7147,6 +7148,25 @@ static void LKTInstallShareHooksAllProcess(void);
         }
     }
     return %orig;
+}
+%end
+%end
+
+%group ShareBundleHelperHooks
+// v1.7.130：真正取动作图标（第三方扩展行）的入口是
+// `_UIActivityBundleHelper -imageForApplicationIconFormat:activityCategory:`，format=10 表示
+// 该图会被系统当作模板单色字形（浅色染黑、深色染白）。1.7.123 只是「不 hook 它」，
+// 但它的原生实现内部会取 App 图标，仍会经过我们其它 App 图标 hook，被换成整块主题方块 →
+// 系统把整块当字形染色，形成浅色黑块/深色白块。这里不改返回值，只在 %orig 期间用
+// LKTReentryGuard 让所有嵌套 hook 放行原生，系统就能从原生 App 图标提取出正确的单色字形。
+%hook _UIActivityBundleHelper
+- (UIImage *)imageForApplicationIconFormat:(NSInteger)format activityCategory:(NSInteger)category {
+    if (tLKTInHook) return %orig(format, category);
+    LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
+    LKTStat(@"ui.bundleHelperCall:", YES);
+    LKTStat([NSString stringWithFormat:@"ui.bhFmt%ld:", (long)format], YES);
+    return %orig(format, category);
 }
 %end
 %end
@@ -7252,7 +7272,7 @@ static void LKTStopShareBurstTimer(void);
 // v1.7.49：分享面板等系统界面通过 LSApplicationProxy 取 App 图标（含主题图标与遮罩）
 %hook LSApplicationProxy
 - (UIImage *)_applicationIconImageForFormat:(NSInteger)format precomposed:(BOOL)precomposed idiom:(NSInteger)idiom scale:(CGFloat)scale {
-    // v1.7.129（照搬 SnowBoard）：动作行取图标期间放行原生，让系统提取正确的单色字形
+    // v1.7.130（照搬 SnowBoard）：动作行取图标期间放行原生，让系统提取正确的单色字形
     if (tLKTInHook || tLKTActionIconPath) return %orig;
     LKTReentryGuard _lktGuard;
     LKTNoProbeGuard _lktNoProbe;
@@ -7574,7 +7594,13 @@ static void LKTInstallShareHooksAllProcess(void) {
         %init(APWUtilHooks);
         gAPWUtilHooksInited = YES;
     }
-    // v1.7.123：_UIActivityBundleHelper 不再 hook（动作行模板图标必须保持系统原生生成）。
+    // v1.7.123：_UIActivityBundleHelper 不再用它替换图标。
+    // v1.7.130：改为只装一个"原生字形守卫"——不修改返回图，只在它的 %orig 期间让所有嵌套
+    // hook 走原生，避免内部取 App 图标时被换成整块主题方块（浅色黑/深色白方块根因）。
+    if (!gShareBundleHelperHooksInited && objc_getClass("_UIActivityBundleHelper") != NULL) {
+        %init(ShareBundleHelperHooks);
+        gShareBundleHelperHooksInited = YES;
+    }
     gShareHelperHooksInited = YES;
     // v1.7.103：UIActivityViewController hook（分享面板出现时触发补装懒加载 hook）
     if (!gShareVCHooksInited && objc_getClass("UIActivityViewController") != NULL) {
