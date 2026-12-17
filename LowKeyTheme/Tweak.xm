@@ -38,7 +38,7 @@ extern char **environ;
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.117"
+#define LKT_VERSION           "1.7.118"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -122,6 +122,7 @@ static BOOL          gShareUIHooksInited = NO;
 static BOOL          gShareHelperHooksInited = NO;  // v1.7.113：_UIActivityBundleHelper 分享面板 App 图标（SnowBoard 同款）
 static BOOL          gSearchPillHooksInited = NO;  // v1.7.115：搜索胶囊居中（仅 SpringBoard 安装）
 static BOOL          gPrefsCrashGuardHooksInited = NO; // v1.7.115：Preferences controllerForSpecifier 闪退兜底
+static BOOL          gPrefsListAnimGuardInited = NO; // v1.7.118：Preferences 列表 cell 变换屏蔽（防第三方列表动效歪斜）
 static BOOL          gShareActivityHooksInited = NO; // v1.7.97：UIActivity 分享面板图标 hook（独立组，所有进程安装）
 static BOOL          gShareCfgHooksInited = NO;      // v1.7.97：_UIActivityBundleImageConfiguration hook
 static BOOL          gAppProxyHooksInited = NO;      // v1.7.97：LSApplicationProxy 图标 hook
@@ -7327,6 +7328,42 @@ static id LKTCreateLowKeyRootController(id specifier, id host) {
 %end
 %end
 
+// ================= v1.7.118：设置/电池列表"歪歪扭扭、图标大小不一"兼容修复 =================
+// 视频诊断：设置首页 App 列表、电池用量列表滚动时，新进入视野的整行内容（图标+文字）
+// 被施加旋转/缩放 CGAffineTransform 飞入（旋转约 60~110°、放大/缩小），黑屏外弹；
+// 滚动停止后又恢复正常。这是列表滚动动效类插件（Cask 3 等同款，hook
+// UITableView _createPreparedCellForGlobalRow: 后对 cell 设置
+// CGAffineTransform(rotationAngle: 360) / scale 等动画）造成的，
+// 并非主题图标素材尺寸问题：本插件在设置进程里不设置任何 UIView/CALayer transform。
+// 为避免设置 App 内列表继续歪斜，这里仅在 Preferences 进程对表格 cell 及其直接子视图
+// （contentView / accessory）屏蔽非单位变换，保留系统原生的整齐列表排版；
+// 其它 App 与 SpringBoard 的动效不受影响。
+static BOOL LKTIsPrefsTableCellChrome(UIView *v) {
+    if (!v) return NO;
+    Class cellCls = NSClassFromString(@"UITableViewCell");
+    if (!cellCls) return NO;
+    @try {
+        if ([v isKindOfClass:cellCls]) return YES;
+        UIView *sup = v.superview;
+        if (sup && [sup isKindOfClass:cellCls]) return YES;
+    } @catch (NSException *e) { (void)e; }
+    return NO;
+}
+
+%group PrefsListAnimGuardHooks
+%hook UIView
+- (void)setTransform:(CGAffineTransform)transform {
+    @try {
+        if (LKTIsPrefsTableCellChrome(self)) {
+            %orig(CGAffineTransformIdentity);
+            return;
+        }
+    } @catch (NSException *e) { (void)e; }
+    %orig(transform);
+}
+%end
+%end
+
 // 延迟安装设置/系统 UI hook：iOS 16 的 Preferences 进程里 PSTableCell/PKIconImageCache
 // 可能在 dylib 构造时尚未注册；改用主队列定时器反复尝试（类出现即挂钩），
 // 不再强行动 dlopen 私有框架（避免和其它注入设置的插件抢初始化）。
@@ -7336,6 +7373,12 @@ static void LKTInstallSettingsHooks(void) {
         objc_getClass("PSListController") != NULL) {
         %init(PrefsCrashGuardHooks);
         gPrefsCrashGuardHooksInited = YES;
+    }
+    // v1.7.118：设置/电池列表第三方滚动动效（Cask 3 等）旋转缩放屏蔽，仅 Preferences 安装
+    if (!gPrefsListAnimGuardInited && [gProcName isEqualToString:@"Preferences"] &&
+        objc_getClass("UITableViewCell") != NULL) {
+        %init(PrefsListAnimGuardHooks);
+        gPrefsListAnimGuardInited = YES;
     }
     if (!gCoreUIHooksInited && (objc_getClass("CUINamedImage") != NULL || objc_getClass("CUIThemeRendition") != NULL)) {
         %init(CoreUIHooks);
