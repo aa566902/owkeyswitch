@@ -1,0 +1,538 @@
+DSC=/Volumes/SydneyC20C65.D74SystemCryptex/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e
+   • Created /tmp/out/CoreGraphics
+   • Created /tmp/out/SwiftUI 
+SwiftUI file=/tmp/out/SwiftUI
+_CGImageCreateWithPNGDataProvider
+_CGImageDestinationAddImage
+_CGImageDestinationCreateWithData
+_CGImageDestinationCreateWithDataConsumer
+_CGImageDestinationFinalize
+_CGImageGetHeight
+_CGImageGetIdentifier
+_CGImageGetProperty
+_CGImageGetUTType
+_CGImageGetWidth
+_CGImageIsMask
+_CGImageSetProperty
+_CGImageSourceCopyPropertiesAtIndex
+_CGImageSourceCreateImageAtIndex
+_CGImageSourceCreateWithData
+_CGImageSourceCreateWithURL
+_CGImageSourceGetCount
+_OBJC_CLASS_$_CUICatalog
+_OBJC_CLASS_$_CUIDesignLibrary
+_OBJC_CLASS_$_CUINamedVectorPDFImage
+_OBJC_CLASS_$_CUINamedVectorSVGImage
+_OBJC_CLASS_$_CUIVectorGlyphGraphicVariantOptions
+_OBJC_CLASS_$_UIImage
+_OBJC_CLASS_$_UIImageSymbolConfiguration
+_RBImageCopyCGImage
+_RBImageMakeCGImage
+__UIImageNamedColorStyleTintColor
+_kCGImagePropertyOrientation
+SwiftUI __TEXT vmaddr=0x000000018a7bd000
+### SwiftUI frame off=0xcc384 addr=6619173764
+
+/tmp/out/SwiftUI:	file format mach-o arm64
+
+Disassembly of section __TEXT,__text:
+
+000000018a88557c <_OUTLINED_FUNCTION_326>:
+18a889324:     	brk	#0xc471
+18a889328:     	b	0x18c91a220 <_objc_msgSend$whitespaceCharacterSet+0x80d240>
+18a88932c:     	pacibsp
+18a889330:     	stp	d9, d8, [sp, #-0x40]!
+18a889334:     	stp	x22, x21, [sp, #0x10]
+18a889338:     	stp	x20, x19, [sp, #0x20]
+18a88933c:     	stp	x29, x30, [sp, #0x30]
+18a889340:     	add	x29, sp, #0x30
+18a889344:     	mov	x19, x20
+18a889348:     	mov	x0, x20
+18a88934c:     	bl	0x18c91aab0 <_objc_msgSend$whitespaceCharacterSet+0x80dad0>
+18a889350:     	tbz	w0, #0x0, 0x18a889360 <_OUTLINED_FUNCTION_326+0x3de4>
+18a889354:     	bl	0x18c91be20 <_objc_msgSend$whitespaceCharacterSet+0x80ee40>
+18a889358:     	mov	x22, x19
+18a88935c:     	b	0x18a889470 <_OUTLINED_FUNCTION_326+0x3ef4>
+18a889360:     	adrp	x8, 0x1dd41b000 <_OBJC_METACLASS_$__TtC7SwiftUIP33_A34643117F00277B93DEBAB70EC0697116_UIInheritedView+0x2310>
+18a889364:     	ldr	x8, [x8, #0x5d8]
+18a889368:     	cmn	x8, #0x1
+18a88936c:     	b.ne	0x18a889488 <_OUTLINED_FUNCTION_326+0x3f0c>
+18a889370:     	adrp	x8, 0x1dd41a000 <_OBJC_METACLASS_$__TtC7SwiftUIP33_A34643117F00277B93DEBAB70EC0697116_UIInheritedView+0x1310>
+18a889374:     	ldr	x21, [x8, #0xd30]
+18a889378:     	mov	x0, x19
+18a88937c:     	mov	x1, x21
+18a889380:     	bl	0x18c91aa80 <_objc_msgSend$whitespaceCharacterSet+0x80daa0>
+18a889384:     	cbz	x0, 0x18a8893bc <_OUTLINED_FUNCTION_326+0x3e40>
+18a889388:     	mov	x20, x0
+18a88938c:     	mov	x0, #0x0                ; =0
+18a889390:     	bl	0x18a8a09cc <__callVisitToolbarContentType1+0x810>
+18a889394:     	mov	x19, x0
+18a889398:     	mov	x0, x20
+18a88939c:     	bl	0x18c91c7c0 <_objc_msgSend$whitespaceCharacterSet+0x80f7e0>
+18a8893a0:     	mov	x1, x19
+18a8893a4:     	mov	x2, #0x0                ; =0
+18a8893a8:     	mov	w3, #0x0                ; =0
+18a8893ac:     	mov	w4, #0x0                ; =0
+18a8893b0:     	bl	0x18c91c320 <_objc_msgSend$whitespaceCharacterSet+0x80f340>
+18a8893b4:     	mov	x22, x0
+18a8893b8:     	b	0x18a889470 <_OUTLINED_FUNCTION_326+0x3ef4>
+18a8893bc:     	mov	x0, x19
+18a8893c0:     	bl	0x18c91aaa0 <_objc_msgSend$whitespaceCharacterSet+0x80dac0>
+18a8893c4:     	mov	x20, x0
+18a8893c8:     	mov	x0, x19
+18a8893cc:     	bl	0x18c91aa60 <_objc_msgSend$whitespaceCharacterSet+0x80da80>
+18a8893d0:     	mov	x1, x0
+18a8893d4:     	mov	x0, x20
+18a8893d8:     	mov	x2, #0x0                ; =0
+18a8893dc:     	mov	w3, #0x7                ; =7
+18a8893e0:     	bl	0x18bb3c74c <__CGBitmapContextCreate>
+18a8893e4:     	cbz	x0, 0x18a88946c <_OUTLINED_FUNCTION_326+0x3ef0>
+18a8893e8:     	mov	x20, x0
+18a8893ec:     	mov	x0, x19
+18a8893f0:     	bl	0x18c91aaa0 <_objc_msgSend$whitespaceCharacterSet+0x80dac0>
+18a8893f4:     	scvtf	d8, x0
+18a8893f8:     	mov	x0, x19
+18a8893fc:     	bl	0x18c91aa60 <_objc_msgSend$whitespaceCharacterSet+0x80da80>
+18a889400:     	scvtf	d9, x0
+### SwiftUI frame off=0xe760c addr=6619285004
+
+/tmp/out/SwiftUI:	file format mach-o arm64
+
+Disassembly of section __TEXT,__text:
+
+000000018a8a188c <_OUTLINED_FUNCTION_242>:
+18a8a45ac:     	b	0x18a8a463c <_OUTLINED_FUNCTION_242+0x2db0>
+18a8a45b0:     	str	x20, [sp, #0x70]
+18a8a45b4:     	strb	w25, [sp, #0x78]
+18a8a45b8:     	stp	d10, d12, [sp, #0x80]
+18a8a45bc:     	str	d15, [sp, #0x90]
+18a8a45c0:     	strb	w8, [sp, #0x98]
+18a8a45c4:     	stur	x23, [sp, #0x9c]
+18a8a45c8:     	stur	x22, [sp, #0xa4]
+18a8a45cc:     	strb	w26, [sp, #0xac]
+18a8a45d0:     	stp	x9, x10, [sp, #0xb0]
+18a8a45d4:     	stp	x11, x12, [sp, #0xc0]
+18a8a45d8:     	strb	w13, [sp, #0xd0]
+18a8a45dc:     	strb	w27, [sp, #0xd1]
+18a8a45e0:     	eor	w0, w26, #0x1
+18a8a45e4:     	strb	w24, [sp, #0xd2]
+18a8a45e8:     	add	x20, sp, #0x70
+18a8a45ec:     	fmov	d0, d9
+18a8a45f0:     	fmov	d1, d11
+18a8a45f4:     	bl	0x18a9ddbd4 <_OUTLINED_FUNCTION_1266+0x5b4>
+18a8a45f8:     	mov	x21, x0
+18a8a45fc:     	tbnz	w26, #0x0, 0x18a8a4630 <_OUTLINED_FUNCTION_242+0x2da4>
+18a8a4600:     	cbz	x21, 0x18a8a4630 <_OUTLINED_FUNCTION_242+0x2da4>
+18a8a4604:     	mov	x20, x21
+18a8a4608:     	bl	0x18a88932c <_OUTLINED_FUNCTION_326+0x3db0>
+18a8a460c:     	mov	x24, x0
+18a8a4610:     	bl	0x18c91bcc0 <_objc_msgSend$whitespaceCharacterSet+0x80ece0>
+18a8a4614:     	mov	x26, #0x0               ; =0
+18a8a4618:     	mov	x20, #0x0               ; =0
+18a8a461c:     	mov	w28, #0x1               ; =1
+18a8a4620:     	mov	x21, x24
+18a8a4624:     	b	0x18a8a463c <_OUTLINED_FUNCTION_242+0x2db0>
+18a8a4628:     	bl	0x18a88932c <_OUTLINED_FUNCTION_326+0x3db0>
+18a8a462c:     	mov	x21, x0
+18a8a4630:     	mov	x26, #0x0               ; =0
+18a8a4634:     	mov	x20, #0x0               ; =0
+18a8a4638:     	mov	w28, #0x1               ; =1
+18a8a463c:     	adrp	x8, 0x183205000 <_write+0x183205000>
+18a8a4640:     	add	x1, x8, #0x612
+18a8a4644:     	mov	x0, x19
+18a8a4648:     	mov	x2, x21
+18a8a464c:     	bl	0x18c91bbf0 <_objc_msgSend$whitespaceCharacterSet+0x80ec10>
+18a8a4650:     	adrp	x24, 0x1dd41f000 <_OBJC_METACLASS_$__TtC7SwiftUI28RBDisplayListEncoderDelegate+0x3f0>
+18a8a4654:     	adrp	x9, 0x1dd41f000 <_OBJC_METACLASS_$__TtC7SwiftUI28RBDisplayListEncoderDelegate+0x3f0>
+18a8a4658:     	tbz	w28, #0x0, 0x18a8a4668 <_OUTLINED_FUNCTION_242+0x2ddc>
+18a8a465c:     	mov	x28, x9
+18a8a4660:     	mov	x20, #0x0               ; =0
+18a8a4664:     	b	0x18a8a46a4 <_OUTLINED_FUNCTION_242+0x2e18>
+18a8a4668:     	bl	0x18b9f8a48 <_OUTLINED_FUNCTION_6>
+18a8a466c:     	fmov	s11, w26
+18a8a4670:     	lsr	x8, x26, #32
+18a8a4674:     	fmov	s12, w8
+18a8a4678:     	fmov	s13, w20
+18a8a467c:     	lsr	x8, x20, #32
+18a8a4680:     	fmov	s14, w8
+18a8a4684:     	ldr	x8, [x24, #0xa60]
+18a8a4688:     	cmn	x8, #0x1
+### SwiftUI frame off=0x1379758 addr=6638757720
+
+/tmp/out/SwiftUI:	file format mach-o arm64
+
+Disassembly of section __TEXT,__text:
+
+000000018bb34b0c <_OUTLINED_FUNCTION_8>:
+18bb366f8:     	str	q0, [sp, #0xf0]
+18bb366fc:     	str	d10, [sp, #0x100]
+18bb36700:     	mov	x25, x19
+18bb36704:     	strb	w25, [sp, #0x108]
+18bb36708:     	ldr	q0, [sp, #0x60]
+18bb3670c:     	add	x8, sp, #0xd
+18bb36710:     	stur	q0, [x8, #0xff]
+18bb36714:     	ldr	w8, [sp, #0x3c]
+18bb36718:     	strb	w8, [sp, #0x11c]
+18bb3671c:     	ldr	q1, [sp, #0x50]
+18bb36720:     	ldr	q0, [sp, #0x40]
+18bb36724:     	stp	q1, q0, [sp, #0x120]
+18bb36728:     	ldr	w8, [sp, #0x20]
+18bb3672c:     	strb	w8, [sp, #0x140]
+18bb36730:     	ldr	w8, [sp, #0x1c]
+18bb36734:     	strb	w8, [sp, #0x141]
+18bb36738:     	ldr	w8, [sp, #0x18]
+18bb3673c:     	strb	w8, [sp, #0x142]
+18bb36740:     	bl	0x18c91be40 <_objc_msgSend$whitespaceCharacterSet+0x80ee60>
+18bb36744:     	mov	x22, x0
+18bb36748:     	add	x0, sp, #0xe0
+18bb3674c:     	bl	0x18bb3c02c <_OUTLINED_FUNCTION_83>
+18bb36750:     	mov	x20, x23
+18bb36754:     	bl	0x18a8a44c0 <_OUTLINED_FUNCTION_242+0x2c34>
+18bb36758:     	mov	w19, #0x1               ; =1
+18bb3675c:     	ldr	x24, [sp, #0x98]
+18bb36760:     	mov	x16, x25
+18bb36764:     	cmp	x16, #0x7
+18bb36768:     	csel	x16, x16, xzr, ls
+18bb3676c:     	adrp	x17, 0x18bb37000 <_OUTLINED_FUNCTION_8+0x24f4>
+18bb36770:     	add	x17, x17, #0xe4
+18bb36774:     	ldrsw	x16, [x17, x16, lsl #2]
+18bb36778:     	adr	x17, 0x18bb36778 <_OUTLINED_FUNCTION_8+0x1c6c>
+18bb3677c:     	add	x16, x17, x16
+18bb36780:     	br	x16
+18bb36784:     	mov	w19, #0x0               ; =0
+18bb36788:     	add	x8, sp, #0xe0
+18bb3678c:     	mov	x0, x25
+18bb36790:     	fmov	d0, d9
+18bb36794:     	bl	0x18bb3c018 <_OUTLINED_FUNCTION_82>
+18bb36798:     	ldp	q0, q1, [sp, #0xe0]
+18bb3679c:     	ldp	d2, d3, [sp, #0x100]
+18bb367a0:     	ldp	q4, q5, [sp, #0x2a0]
+18bb367a4:     	ldr	d6, [sp, #0x2c0]
+18bb367a8:     	ldr	d7, [sp, #0x2c8]
+18bb367ac:     	stp	q0, q1, [sp, #0x210]
+18bb367b0:     	str	d2, [sp, #0x230]
+18bb367b4:     	str	d3, [sp, #0x238]
+18bb367b8:     	stp	q4, q5, [x29, #-0x100]
+18bb367bc:     	stp	d6, d7, [x29, #-0xe0]
+18bb367c0:     	add	x8, sp, #0xb0
+18bb367c4:     	add	x0, sp, #0x210
+18bb367c8:     	sub	x1, x29, #0x100
+18bb367cc:     	bl	0x18c91a840 <_objc_msgSend$whitespaceCharacterSet+0x80d860>
+18bb367d0:     	ldp	q0, q1, [sp, #0xb0]
+18bb367d4:     	ldp	d2, d3, [sp, #0xd0]
+### SwiftUI frame off=0x91efd0 addr=6627901392
+
+/tmp/out/SwiftUI:	file format mach-o arm64
+
+Disassembly of section __TEXT,__text:
+
+000000018b0da420 <_OUTLINED_FUNCTION_0>:
+18b0dbf70:     	ldr	d0, [x8, #0x690]
+18b0dbf74:     	str	d0, [sp, #0x160]
+18b0dbf78:     	ldr	x9, [sp, #0x68]
+18b0dbf7c:     	cmp	x24, x9
+18b0dbf80:     	b.eq	0x18b0dbf98 <_OUTLINED_FUNCTION_0+0x1b78>
+18b0dbf84:     	add	x8, sp, #0xf8
+18b0dbf88:     	add	x20, x8, #0x50
+18b0dbf8c:     	str	x9, [sp, #0x140]
+18b0dbf90:     	bl	0x18b767228 <_OUTLINED_FUNCTION_8+0x8>
+18b0dbf94:     	ldr	x28, [sp, #0xf8]
+18b0dbf98:     	adrp	x1, 0x1dd420000 <_OBJC_METACLASS_$__TtC7SwiftUI28RBDisplayListEncoderDelegate+0x13f0>
+18b0dbf9c:     	add	x1, x1, #0xa90
+18b0dbfa0:     	adrp	x2, 0x1ddd52000 <_OBJC_METACLASS_$__TtC7SwiftUIP33_64A26C7A8406856A733B1A7B593971F725UIKitIconPreferringButton+0xe68>
+18b0dbfa4:     	add	x2, x2, #0xa68
+18b0dbfa8:     	bl	0x18b0de75c <_OUTLINED_FUNCTION_56>
+18b0dbfac:     	ldr	x1, [x22, #0x40]
+18b0dbfb0:     	add	x0, sp, #0xf8
+18b0dbfb4:     	mov	x24, x25
+18b0dbfb8:     	mov	x2, x25
+18b0dbfbc:     	ldr	x3, [sp, #0x80]
+18b0dbfc0:     	mov	x20, x23
+18b0dbfc4:     	ldr	x8, [sp, #0x50]
+18b0dbfc8:     	mov	x17, #0x97ad            ; =38829
+18b0dbfcc:     	blraa	x8, x17
+18b0dbfd0:     	ldrb	w8, [sp, #0x15b]
+18b0dbfd4:     	tbnz	w8, #0x0, 0x18b0dbfdc <_OUTLINED_FUNCTION_0+0x1bbc>
+18b0dbfd8:     	strh	w26, [sp, #0x148]
+18b0dbfdc:     	ldr	x25, [sp, #0xf8]
+18b0dbfe0:     	cmp	x25, x28
+18b0dbfe4:     	b.eq	0x18b0dc044 <_OUTLINED_FUNCTION_0+0x1c24>
+18b0dbfe8:     	add	x20, x22, #0x8
+18b0dbfec:     	mov	x0, x28
+18b0dbff0:     	bl	0x18b08b6dc <_OUTLINED_FUNCTION_6+0x7050>
+18b0dbff4:     	adrp	x8, 0x182562000 <_write+0x182562000>
+18b0dbff8:     	add	x26, x8, #0xd12
+18b0dbffc:     	bl	0x18c91bec0 <_objc_msgSend$whitespaceCharacterSet+0x80eee0>
+18b0dc000:     	mov	x27, x0
+18b0dc004:     	mov	x1, x26
+18b0dc008:     	bl	0x18c91bbf0 <_objc_msgSend$whitespaceCharacterSet+0x80ec10>
+18b0dc00c:     	bl	0x18c91bd20 <_objc_msgSend$whitespaceCharacterSet+0x80ed40>
+18b0dc010:     	mov	x0, x21
+18b0dc014:     	mov	x1, x25
+18b0dc018:     	bl	0x18b08d31c <_OUTLINED_FUNCTION_6+0x8c90>
+18b0dc01c:     	ldr	x8, [sp, #0x80]
+18b0dc020:     	ldr	w8, [x8, #0x6c]
+18b0dc024:     	cbnz	w8, 0x18b0dc040 <_OUTLINED_FUNCTION_0+0x1c20>
+18b0dc028:     	ldr	w2, [x24, #0x48]
+18b0dc02c:     	cbz	w2, 0x18b0dc040 <_OUTLINED_FUNCTION_0+0x1c20>
+18b0dc030:     	ldr	x0, [sp, #0x100]
+18b0dc034:     	adrp	x8, 0x1835dc000 <_write+0x1835dc000>
+18b0dc038:     	add	x1, x8, #0x67d
+18b0dc03c:     	bl	0x18c91bbf0 <_objc_msgSend$whitespaceCharacterSet+0x80ec10>
+18b0dc040:     	mov	w27, #0x1               ; =1
+18b0dc044:     	sub	x0, x29, #0xe8
+18b0dc048:     	add	x1, sp, #0xf8
+18b0dc04c:     	mov	w2, #0x70               ; =112
+### SwiftUI frame off=0x2ecf8 addr=6618529016
+
+/tmp/out/SwiftUI:	file format mach-o arm64
+
+Disassembly of section __TEXT,__text:
+
+000000018a7eb0b0 <_OUTLINED_FUNCTION_63>:
+18a7ebc98:     	add	x1, sp, #0x70
+18a7ebc9c:     	mov	x0, x21
+18a7ebca0:     	mov	w2, #0x21               ; =33
+18a7ebca4:     	mov	x3, #0x0                ; =0
+18a7ebca8:     	bl	0x18c91c190 <_objc_msgSend$whitespaceCharacterSet+0x80f1b0>
+18a7ebcac:     	adrp	x16, 0x18b767000 <_OUTLINED_FUNCTION_79+0x810>
+18a7ebcb0:     	add	x16, x16, #0xc74
+18a7ebcb4:     	mov	x17, #0xb681            ; =46721
+18a7ebcb8:     	pacia	x16, x17
+18a7ebcbc:     	mov	x4, x16
+18a7ebcc0:     	adrp	x16, 0x18b767000 <_OUTLINED_FUNCTION_79+0x810>
+18a7ebcc4:     	add	x16, x16, #0xc78
+18a7ebcc8:     	mov	x17, #0x97ad            ; =38829
+18a7ebccc:     	pacia	x16, x17
+18a7ebcd0:     	mov	x6, x16
+18a7ebcd4:     	add	x8, sp, #0xa0
+18a7ebcd8:     	mov	x0, x24
+18a7ebcdc:     	mov	x1, x23
+18a7ebce0:     	mov	w2, #0x0                ; =0
+18a7ebce4:     	mov	x3, x20
+18a7ebce8:     	mov	x5, #0x0                ; =0
+18a7ebcec:     	mov	x7, #0x0                ; =0
+18a7ebcf0:     	mov	x20, x21
+18a7ebcf4:     	bl	0x18b0dbc80 <_OUTLINED_FUNCTION_0+0x1860>
+18a7ebcf8:     	add	x0, sp, #0x70
+18a7ebcfc:     	bl	0x18c91c330 <_objc_msgSend$whitespaceCharacterSet+0x80f350>
+18a7ebd00:     	ldp	q0, q1, [x25]
+18a7ebd04:     	stp	q0, q1, [sp, #0x70]
+18a7ebd08:     	ldr	q0, [x25, #0x20]
+18a7ebd0c:     	str	q0, [sp, #0x90]
+18a7ebd10:     	ldrb	w8, [x22, #0xa4]
+18a7ebd14:     	ldrb	w9, [sp, #0xc1]
+18a7ebd18:     	and	w8, w8, w9
+18a7ebd1c:     	and	w8, w8, #0x1
+18a7ebd20:     	strb	w8, [x22, #0xa4]
+18a7ebd24:     	add	x0, x24, #0x28
+18a7ebd28:     	sub	x1, x29, #0xb0
+18a7ebd2c:     	bl	0x18a830cd0 <_OUTLINED_FUNCTION_83+0x1f54>
+18a7ebd30:     	sub	x0, x29, #0xb0
+18a7ebd34:     	sub	x1, x29, #0x90
+18a7ebd38:     	bl	0x18a830cd0 <_OUTLINED_FUNCTION_83+0x1f54>
+18a7ebd3c:     	ldur	x8, [x29, #-0x88]
+18a7ebd40:     	lsr	x9, x8, #62
+18a7ebd44:     	cmp	x9, #0x1
+18a7ebd48:     	b.ne	0x18a7ebfa4 <_OUTLINED_FUNCTION_63+0xef4>
+18a7ebd4c:     	and	x9, x8, #0x3fffffffffffffff
+18a7ebd50:     	stur	x9, [x29, #-0x88]
+18a7ebd54:     	and	w28, w8, #0xff
+18a7ebd58:     	ldur	x27, [x29, #-0x90]
+18a7ebd5c:     	ldur	x24, [x29, #-0x80]
+18a7ebd60:     	ldp	w26, w25, [x29, #-0x78]
+18a7ebd64:     	ldrb	w8, [sp, #0xc0]
+18a7ebd68:     	tbnz	w8, #0x0, 0x18a7ebdb4 <_OUTLINED_FUNCTION_63+0xd04>
+18a7ebd6c:     	ldrb	w8, [x22, #0xa5]
+18a7ebd70:     	tbz	w8, #0x0, 0x18a7ebdb4 <_OUTLINED_FUNCTION_63+0xd04>
+18a7ebd74:     	add	x20, x22, #0x60
+### SwiftUI frame off=0x629d4 addr=6618741204
+
+/tmp/out/SwiftUI:	file format mach-o arm64
+
+Disassembly of section __TEXT,__text:
+
+000000018a81f3ac <___swift_allocate_boxed_opaque_existential_0>:
+18a81f974:     	bl	0x18a7f262c <_OUTLINED_FUNCTION_176+0x430>
+18a81f978:     	mov	x0, x25
+18a81f97c:     	bl	0x18c91c1a0 <_objc_msgSend$whitespaceCharacterSet+0x80f1c0>
+18a81f980:     	b	0x18a81fa74 <___swift_allocate_boxed_opaque_existential_0+0x6c8>
+18a81f984:     	add	x1, sp, #0x1b0
+18a81f988:     	mov	x2, #0x0                ; =0
+18a81f98c:     	mov	x3, #0x0                ; =0
+18a81f990:     	bl	0x18c91c190 <_objc_msgSend$whitespaceCharacterSet+0x80f1b0>
+18a81f994:     	add	x0, sp, #0x200
+18a81f998:     	add	x1, sp, #0x130
+18a81f99c:     	mov	w2, #0x4c               ; =76
+18a81f9a0:     	bl	0x18bdab4d8 <_write+0x18bdab4d8>
+18a81f9a4:     	adrp	x16, 0x18a828000 <_OUTLINED_FUNCTION_655+0x1624>
+18a81f9a8:     	add	x16, x16, #0x55c
+18a81f9ac:     	mov	x17, #0xc44c            ; =50252
+18a81f9b0:     	pacia	x16, x17
+18a81f9b4:     	mov	x1, x16
+18a81f9b8:     	add	x0, sp, #0x200
+18a81f9bc:     	bl	0x18b767c30 <_OUTLINED_FUNCTION_8+0xa10>
+18a81f9c0:     	add	x1, sp, #0x200
+18a81f9c4:     	add	x2, sp, #0x80
+18a81f9c8:     	mov	x0, x19
+18a81f9cc:     	mov	x20, x21
+18a81f9d0:     	bl	0x18a7ebc54 <_OUTLINED_FUNCTION_63+0xba4>
+18a81f9d4:     	adrp	x16, 0x18a80a000 <_OUTLINED_FUNCTION_619+0x3a0>
+18a81f9d8:     	add	x16, x16, #0x238
+18a81f9dc:     	mov	x17, #0xc44c            ; =50252
+18a81f9e0:     	pacia	x16, x17
+18a81f9e4:     	mov	x1, x16
+18a81f9e8:     	add	x0, sp, #0x200
+18a81f9ec:     	bl	0x18b767c30 <_OUTLINED_FUNCTION_8+0xa10>
+18a81f9f0:     	ldr	x0, [sp, #0x90]
+18a81f9f4:     	ldrb	w1, [sp, #0x98]
+18a81f9f8:     	ldp	x19, x20, [sp, #0xd0]
+18a81f9fc:     	ldr	x21, [sp, #0xe0]
+18a81fa00:     	bl	0x18a804554 <_OUTLINED_FUNCTION_194+0x84c>
+18a81fa04:     	b	0x18a81fb54 <___swift_allocate_boxed_opaque_existential_0+0x7a8>
+18a81fa08:     	mov	x1, sp
+18a81fa0c:     	mov	x2, #0x0                ; =0
+18a81fa10:     	mov	x3, #0x0                ; =0
+18a81fa14:     	bl	0x18c91c190 <_objc_msgSend$whitespaceCharacterSet+0x80f1b0>
+18a81fa18:     	add	x0, sp, #0x1b0
+18a81fa1c:     	add	x1, sp, #0x130
+18a81fa20:     	mov	w2, #0x4c               ; =76
+18a81fa24:     	bl	0x18bdab4d8 <_write+0x18bdab4d8>
+18a81fa28:     	adrp	x16, 0x18a828000 <_OUTLINED_FUNCTION_655+0x1624>
+18a81fa2c:     	add	x16, x16, #0x55c
+18a81fa30:     	mov	x17, #0xc44c            ; =50252
+18a81fa34:     	pacia	x16, x17
+18a81fa38:     	mov	x1, x16
+18a81fa3c:     	add	x0, sp, #0x1b0
+18a81fa40:     	bl	0x18b767c30 <_OUTLINED_FUNCTION_8+0xa10>
+18a81fa44:     	add	x0, sp, #0x30
+18a81fa48:     	add	x1, sp, #0x1b0
+18a81fa4c:     	add	x2, sp, #0x80
+18a81fa50:     	mov	x20, x21
+### SwiftUI frame off=0x357b8 addr=6618556344
+
+/tmp/out/SwiftUI:	file format mach-o arm64
+
+Disassembly of section __TEXT,__text:
+
+000000018a7f21fc <_OUTLINED_FUNCTION_176>:
+18a7f2758:     	bl	0x18c91c330 <_objc_msgSend$whitespaceCharacterSet+0x80f350>
+18a7f275c:     	add	x0, sp, #0x50
+18a7f2760:     	bl	0x18c91c330 <_objc_msgSend$whitespaceCharacterSet+0x80f350>
+18a7f2764:     	ldr	x20, [sp, #0x18]
+18a7f2768:     	ldr	d0, [x20, #0x10]
+18a7f276c:     	fcmp	d8, d0
+18a7f2770:     	fcsel	d0, d8, d0, mi
+18a7f2774:     	str	d0, [x20, #0x10]
+18a7f2778:     	add	x0, sp, #0xb8
+18a7f277c:     	add	x1, sp, #0x68
+18a7f2780:     	mov	w2, #0x4c               ; =76
+18a7f2784:     	bl	0x18bdab4d8 <_write+0x18bdab4d8>
+18a7f2788:     	adrp	x16, 0x18a828000 <_OUTLINED_FUNCTION_655+0x1624>
+18a7f278c:     	add	x16, x16, #0x55c
+18a7f2790:     	mov	x17, #0xc44c            ; =50252
+18a7f2794:     	pacia	x16, x17
+18a7f2798:     	mov	x1, x16
+18a7f279c:     	add	x0, sp, #0xb8
+18a7f27a0:     	bl	0x18b767c30 <_OUTLINED_FUNCTION_8+0xa10>
+18a7f27a4:     	add	x1, sp, #0xb8
+18a7f27a8:     	mov	x0, x20
+18a7f27ac:     	mov	x2, x22
+18a7f27b0:     	mov	x20, x21
+18a7f27b4:     	bl	0x18a81f544 <___swift_allocate_boxed_opaque_existential_0+0x198>
+18a7f27b8:     	adrp	x16, 0x18a80a000 <_OUTLINED_FUNCTION_619+0x3a0>
+18a7f27bc:     	add	x16, x16, #0x238
+18a7f27c0:     	mov	x17, #0xc44c            ; =50252
+18a7f27c4:     	pacia	x16, x17
+18a7f27c8:     	mov	x1, x16
+18a7f27cc:     	add	x0, sp, #0xb8
+18a7f27d0:     	bl	0x18b767c30 <_OUTLINED_FUNCTION_8+0xa10>
+18a7f27d4:     	cbz	w25, 0x18a7f27e0 <_OUTLINED_FUNCTION_176+0x5e4>
+18a7f27d8:     	lsr	x8, x23, #32
+18a7f27dc:     	b	0x18a7f27e4 <_OUTLINED_FUNCTION_176+0x5e8>
+18a7f27e0:     	ldp	w23, w8, [x21, #0x60]
+18a7f27e4:     	ldr	x20, [sp, #0x8]
+18a7f27e8:     	ldr	x22, [sp, #0x28]
+18a7f27ec:     	stp	w23, w8, [x21, #0x60]
+18a7f27f0:     	ldp	x0, x1, [sp, #0x90]
+18a7f27f4:     	ldp	x2, x3, [sp, #0xa0]
+18a7f27f8:     	bl	0x18a80a238 <___swift_destroy_boxed_opaque_existential_0+0x50>
+18a7f27fc:     	mov	x0, x26
+18a7f2800:     	mov	x1, x27
+18a7f2804:     	mov	x2, x28
+18a7f2808:     	mov	x3, x19
+18a7f280c:     	bl	0x18a80a238 <___swift_destroy_boxed_opaque_existential_0+0x50>
+18a7f2810:     	add	x24, x24, #0x50
+18a7f2814:     	subs	x22, x22, #0x1
+18a7f2818:     	b.ne	0x18a7f2688 <_OUTLINED_FUNCTION_176+0x48c>
+18a7f281c:     	mov	x0, x20
+18a7f2820:     	bl	0x18c91c1a0 <_objc_msgSend$whitespaceCharacterSet+0x80f1c0>
+18a7f2824:     	ldp	x29, x30, [sp, #0x170]
+18a7f2828:     	ldp	x20, x19, [sp, #0x160]
+18a7f282c:     	ldp	x22, x21, [sp, #0x150]
+18a7f2830:     	ldp	x24, x23, [sp, #0x140]
+18a7f2834:     	ldp	x26, x25, [sp, #0x130]
+### SwiftUI frame off=0xfaa7d8 addr=6634764248
+
+/tmp/out/SwiftUI:	file format mach-o arm64
+
+Disassembly of section __TEXT,__text:
+
+000000018b767220 <_OUTLINED_FUNCTION_8>:
+18b767778:     	bl	0x18c91bbf0 <_objc_msgSend$whitespaceCharacterSet+0x80ec10>
+18b76777c:     	mov	x25, x0
+18b767780:     	adrp	x22, 0x183417000 <_write+0x183417000>
+18b767784:     	add	x1, x22, #0x506
+18b767788:     	mov	x0, x24
+18b76778c:     	mov	w2, #0x0                ; =0
+18b767790:     	bl	0x18c91bbf0 <_objc_msgSend$whitespaceCharacterSet+0x80ec10>
+18b767794:     	adrp	x8, 0x1dd42e000 <_OBJC_METACLASS_$__TtC7SwiftUI17ListTableViewCell+0x1840>
+18b767798:     	ldr	x20, [x8, #0xdc8]
+18b76779c:     	bl	0x18c91be20 <_objc_msgSend$whitespaceCharacterSet+0x80ee40>
+18b7677a0:     	mov	x19, x0
+18b7677a4:     	cmn	x20, #0x1
+18b7677a8:     	b.ne	0x18b767958 <_OUTLINED_FUNCTION_8+0x738>
+18b7677ac:     	adrp	x8, 0x1dd457000 <_write+0x1dd457000>
+18b7677b0:     	ldr	d0, [x8, #0x690]
+18b7677b4:     	stp	x19, xzr, [sp, #0x28]
+18b7677b8:     	str	d0, [sp, #0x38]
+18b7677bc:     	str	xzr, [sp, #0x40]
+18b7677c0:     	add	x0, sp, #0x28
+18b7677c4:     	add	x3, sp, #0x48
+18b7677c8:     	mov	x1, x28
+18b7677cc:     	mov	x2, x27
+18b7677d0:     	mov	x20, x23
+18b7677d4:     	bl	0x18a7f262c <_OUTLINED_FUNCTION_176+0x430>
+18b7677d8:     	ldp	x19, x20, [sp, #0x28]
+18b7677dc:     	ldr	d9, [sp, #0x38]
+18b7677e0:     	ldr	x27, [sp, #0x40]
+18b7677e4:     	add	x1, sp, #0x10
+18b7677e8:     	mov	x0, x26
+18b7677ec:     	mov	w2, #0x21               ; =33
+18b7677f0:     	mov	x3, #0x0                ; =0
+18b7677f4:     	bl	0x18c91c190 <_objc_msgSend$whitespaceCharacterSet+0x80f1b0>
+18b7677f8:     	bl	0x18c91be20 <_objc_msgSend$whitespaceCharacterSet+0x80ee40>
+18b7677fc:     	mov	x19, x0
+18b767800:     	mov	x0, x26
+18b767804:     	mov	x1, x19
+18b767808:     	mov	x2, x20
+18b76780c:     	fmov	d0, d9
+18b767810:     	mov	x3, x27
+18b767814:     	bl	0x18a7c1514 <-[CALayer(SwiftUIAdditions) setSwiftUI_displayListID:]+0x64>
+18b767818:     	add	x0, sp, #0x10
+18b76781c:     	bl	0x18c91c330 <_objc_msgSend$whitespaceCharacterSet+0x80f350>
+18b767820:     	bl	0x18c91bc90 <_objc_msgSend$whitespaceCharacterSet+0x80ecb0>
+18b767824:     	add	x1, sp, #0x10
+18b767828:     	mov	x0, x26
+18b76782c:     	mov	w2, #0x21               ; =33
+18b767830:     	mov	x3, #0x0                ; =0
+18b767834:     	bl	0x18c91c190 <_objc_msgSend$whitespaceCharacterSet+0x80f1b0>
+18b767838:     	fmov	d0, d8
+18b76783c:     	mov	x20, x26
+18b767840:     	bl	0x18a7df334 <___swift_noop_void_return+0x13c>
+18b767844:     	add	x0, sp, #0x10
+18b767848:     	bl	0x18c91c330 <_objc_msgSend$whitespaceCharacterSet+0x80f350>
+18b76784c:     	add	x20, x23, #0x98
+18b767850:     	add	x1, sp, #0x10
+18b767854:     	mov	x0, x20
+   22702 /tmp/res/dump.txt
