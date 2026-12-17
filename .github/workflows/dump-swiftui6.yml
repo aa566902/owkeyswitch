@@ -1,0 +1,52 @@
+name: dump swiftui crash info 6
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  dump:
+    runs-on: macos-15-intel
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+
+      - name: download and mount
+        run: |
+          set -e
+          curl -fsSL --retry 3 -o /tmp/fw.ipsw "https://updates.cdn-apple.com/2022FallFCS/fullrestores/032-13992/B2DDFE90-E40A-43AF-BFD1-0458E13D8C0F/iPhone15,3_16.2_20C65_Restore.ipsw"
+          unzip -o /tmp/fw.ipsw 078-98815-081.dmg 078-98449-078.dmg -d /tmp
+          rm -f /tmp/fw.ipsw
+          hdiutil attach -nobrowse -readonly /tmp/078-98815-081.dmg
+          hdiutil attach -nobrowse -readonly /tmp/078-98449-078.dmg
+          find /Volumes -maxdepth 3 -name "dyld_shared_cache_arm64e" -type f 2>/dev/null | head -5
+
+      - name: dump coreui objc metadata
+        run: |
+          mkdir -p /tmp/out /tmp/tools /tmp/res
+          touch /tmp/res/dump.txt
+          curl -fsSL -o /tmp/tools/ipsw.tar.gz "https://github.com/blacktop/ipsw/releases/download/v3.1.763/ipsw_3.1.763_macOS_x86_64.tar.gz"
+          tar xzf /tmp/tools/ipsw.tar.gz -C /tmp/tools
+          dsc=$(find /Volumes -path "*com.apple.dyld/dyld_shared_cache_arm64e" -type f 2>/dev/null | head -1)
+          /tmp/tools/ipsw dyld extract "$dsc" "/System/Library/PrivateFrameworks/CoreUI.framework/CoreUI" -o /tmp/out 2>&1 | tail -1 >> /tmp/res/dump.txt || true
+          fcu=$(find /tmp/out -type f -name CoreUI | head -1)
+          echo "CoreUI=$fcu" >> /tmp/res/dump.txt
+          echo "aW1wb3J0IHN5cyxzdWJwcm9jZXNzLHJlCmY9c3lzLmFyZ3ZbMV0Kb2JqPXN1YnByb2Nlc3MuY2hlY2tfb3V0cHV0KFsneGNydW4nLCctZicsJ2xsdm0tb2JqZHVtcCddKS5kZWNvZGUoKS5zdHJpcCgpCnByaW50KCJvYmpkdW1wIixvYmopCnA9c3VicHJvY2Vzcy5ydW4oW29iaiwnLS1tYWNobycsJy0tb2JqYy1tZXRhLWRhdGEnLGZdLCBzdGRvdXQ9c3VicHJvY2Vzcy5QSVBFLCBzdGRlcnI9c3VicHJvY2Vzcy5QSVBFKQpwcmludCgicmMiLHAucmV0dXJuY29kZSwiYnl0ZXMiLGxlbihwLnN0ZG91dCksImVyciIscC5zdGRlcnJbOjUwMF0pCnR4dD1wLnN0ZG91dC5kZWNvZGUoZXJyb3JzPSdpZ25vcmUnKQpsaW5lcz10eHQuc3BsaXRsaW5lcygpCmhpdHM9W10KZm9yIGksbCBpbiBlbnVtZXJhdGUobGluZXMpOgogICAgaWYgJ0NVSU5hbWVkSW1hZ2UnIGluIGwgb3IgJ3VuY3JvcHBlZEltYWdlJyBpbiBsIG9yICdVSUltYWdlV2l0aEFzc2V0JyBpbiBsIG9yIHJlLnNlYXJjaChyJyhefFxzKWltYWdlKFxzfCQpJywgbCk6CiAgICAgICAgaGl0cy5hcHBlbmQoaSkKcHJpbnQoImhpdHMiLGxlbihoaXRzKSkKcHJpbnRlZD0wCmxhc3Q9LTEwCmZvciBpIGluIGhpdHM6CiAgICBpZiBpLWxhc3Q8ODogY29udGludWUKICAgIGxhc3Q9aQogICAgZm9yIGogaW4gcmFuZ2UobWF4KDAsaS0yKSwgbWluKGxlbihsaW5lcyksIGkrOCkpOgogICAgICAgIHByaW50KGxpbmVzW2pdKQogICAgcHJpbnQoJy0tLScpCiAgICBwcmludGVkKz0xCiAgICBpZiBwcmludGVkPjYwOiBicmVhawo=" | base64 -d > /tmp/an6.py
+          python3 /tmp/an6.py "$fcu" >> /tmp/res/dump.txt 2>&1 || true
+          wc -c /tmp/res/dump.txt >> /tmp/res/dump.txt
+
+      - name: push to dump branch
+        if: always()
+        run: |
+          wc -c /tmp/res/dump.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan dump6 2>/dev/null || git checkout --orphan dump6
+          git rm -rf --cached . >/dev/null 2>&1 || true
+          find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp /tmp/res/dump.txt ./swiftui-dump6.txt
+          git add swiftui-dump6.txt
+          git commit -m "dump coreui objc metadata 6"
+          git push --force origin HEAD:refs/heads/dump6
