@@ -752,7 +752,7 @@ static void LKTShareExtSkipTrace(NSString *bid) {
         if (sSeenE.count > 200) [sSeenE removeAllObjects];
         [sSeenE addObject:key];
     }
-    LKTShareIconTraceAdd([NSString stringWithFormat:@"%@ EXTSKIP ident=%@ via=%s fmt=%ld proc=%@",
+    LKTShareIconTraceAdd([NSString stringWithFormat:@"%@ EXTSKIP ident=%@ via=%@ fmt=%ld proc=%@",
                           LKTShareTraceTS(), bid, (tLKTCurrentHook ? [NSString stringWithUTF8String:tLKTCurrentHook] : @"?"), (long)tLKTCurrentFmt, gProcName ?: @"-"]);
 }
 static void LKTShareGuardTrace(NSString *hook, NSInteger format, NSString *bid, BOOL actionPath) {
