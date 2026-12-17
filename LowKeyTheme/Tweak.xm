@@ -31,7 +31,7 @@ extern char **environ;
 // 自定义图标（长按抖动后双击替换）
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 
-#define LKT_VERSION           "1.7.126"
+#define LKT_VERSION           "1.7.127"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -3242,9 +3242,10 @@ static UIImage *LKTShrinkStatusTinyIcon(UIImage *img, NSString *name) {
 }
 
 static UIImage *LKTThemedUIImage(NSString *name, UIImage *themed, UIImage *orig) {
-    // v1.7.126：分享面板显示期间所有图标走系统原生（对齐 SnowBoard），
-    // 覆盖 imageNamed:/imageWithContentsOfFile:/_UIAssetManager/CUINamedImage 等所有通用出口。
-    if (gShareIconBypass) return nil;
+    // v1.7.127：撤销 v1.7.126 在此处的 `if (gShareIconBypass) return nil`。
+    // 本函数调用方多为 `return LKTThemedUIImage(...)`，直接把返回值当最终图片；
+    // 这里 return nil 会让 imageNamed:/CUINamedImage 等出口直接返回空 → 隔空投送等图标消失。
+    // 分享面板放行统一前移到源头 LKTImageNamed/LKTSystemImageForPath（返回 nil → 调用方走 %orig 原生图）。
     if (!themed) return nil;
     if (orig && ![orig isKindOfClass:[UIImage class]]) orig = nil;
     BOOL keepNatural = LKTIsCallRelatedThemeName(name);
@@ -3806,7 +3807,10 @@ static UIImage *LKTImageNamedWithBundleUnsafe(NSString *name, NSString *bundleID
 }
 
 static UIImage *LKTImageNamedWithBundle(NSString *name, NSString *bundleID) {
-    if (gPanelBypass) return nil;
+    // v1.7.127：分享面板显示期间在「源头」放行——返回 nil 让 imageNamed:/_UIAssetManager/
+    // CUINamedImage 等所有通用出口统一走 %orig 系统原图，动作图标恢复原生字形（对齐 SnowBoard）。
+    // 关键：必须在源头放行，不能在 LKTThemedUIImage 出口 return nil（那会让图标消失）。
+    if (gPanelBypass || gShareIconBypass) return nil;
     UIImage *img = nil;
     @try {
         img = LKTImageNamedWithBundleUnsafe(name, bundleID);
@@ -4047,7 +4051,8 @@ static UIImage *LKTSystemImageForPathUncached(NSString *path) {
 }
 
 static UIImage *LKTSystemImageForPath(NSString *path) {
-    if (gPanelBypass) return nil;
+    // v1.7.127：分享面板期间在源头放行，io 路径出口统一走 %orig 系统原图。
+    if (gPanelBypass || gShareIconBypass) return nil;
     if (!gEnabled || ![path isKindOfClass:[NSString class]] || path.length == 0) return nil;
     if (LKTIsSpringBoardSearchGlyphKey(path)) return nil;
     id cached = nil;
