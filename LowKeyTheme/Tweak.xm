@@ -38,7 +38,7 @@ extern char **environ;
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.120"
+#define LKT_VERSION           "1.7.121"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -110,6 +110,16 @@ static NSMutableDictionary<NSString *, id> *gImageKeep = nil; // 强持有返回
 static NSMutableDictionary<NSString *, UIImage *> *gSetIconTitleCache = nil; // 设置行标题 -> 已缩放主题图标（SnowBoard setIcon 同款缓存）
 static NSMutableDictionary<NSString *, id> *gSettingsIconCache = nil; // v1.7.120：设置图标 key -> 主题原始 UIImage/NSNull（避免滚动时重复查索引）
 static NSMutableDictionary<NSString *, id> *gPKIconResultCache = nil; // v1.7.120：PKIconImageCache 最终图缓存（避免滚动时重复缩放/读盘）
+// v1.7.121：UI 资源名查找缓存（name -> 路径/NSNull），系统每次 systemImageNamed/imageNamed 不再重复拼候选名、扫描多层字典
+static NSMutableDictionary<NSString *, id> *gUIPathLookupCache = nil;
+// v1.7.121：App 图标查找结果缓存（bundleID -> UIImage/NSNull），未命中不再反复读盘/查 LSApplicationProxy
+static NSMutableDictionary<NSString *, id> *gIconResultCache = nil;
+// v1.7.121：预解析后的 UIColor 配色表（LKTColor 热路径只做一次字典查找）
+static NSDictionary<NSString *, UIColor *> *gResolvedColors = nil;
+// v1.7.121：进程类型缓存（热路径不再反复 rangeOfString / isEqualToString）
+static BOOL          gIsSpringBoardProc = NO;
+static BOOL          gInCallContextProc = NO;
+static BOOL          gPureInCallProcCache = NO;
 static BOOL          gSettingsIconHooksInited = NO;
 static BOOL          gTableCellHooksInited = NO;
 static BOOL          gCoreUIHooksInited = NO;
@@ -465,7 +475,22 @@ static id LKTRawPrefValueFromFiles(CFStringRef key) {
     return nil;
 }
 
+static id LKTSummaryPrefValue(CFStringRef key) {
+    NSString *ks = (__bridge NSString *)key;
+    // current.plist 只保存这四个随面板操作同步写入的权威字段
+    if (![ks isEqualToString:@"Enabled"] && ![ks isEqualToString:@"LKTThemes"] &&
+        ![ks isEqualToString:@"LKTTheme"] && ![ks isEqualToString:@"Diagnostics"]) return nil;
+    return LKTReadPListValueAtPath(@"/var/jb/Library/LowKeyTheme/current.plist", ks);
+}
+
 static id LKTRawPrefValue(CFStringRef key) {
+    // v1.7.121：进程冷启动（含重启/注销后 SpringBoard 首次加载）优先读面板每次写入的 current.plist。
+    // 重启后 cfprefsd 可能还没预热或缓存了旧值（Enabled=NO/空主题列表），会导致本次启动主题不生效，
+    // 必须手动再点“重启桌面”才恢复。current.plist 是同步落盘的权威快照，优先它可避免读到旧偏好。
+    if (gCoreProc) {
+        id sv = LKTSummaryPrefValue(key);
+        if (sv != nil) return sv;
+    }
     // 沙盒 App（微信/电话/照片/文件等）里 cfprefsd 经常拒绝读取别的域，
     // 因此非核心进程先读文件（容器镜像 -> current.plist -> prefs plist），
     // 核心进程（SpringBoard/Preferences）仍以 CFPreferences 为准。
@@ -1801,6 +1826,19 @@ static void LKTLoadConfig(void) {
     // 保证诊断报告随时能看到该进程启动以来的完整命中情况（否则刚切换主题/重载后报告为空）。
     [gColorCache removeAllObjects];
     [gImageCache removeAllObjects];
+    // v1.7.121：预解析当前主题配色成 UIColor 表，LKTColor 热路径不再走 NSCache + hex 解析
+    {
+        NSMutableDictionary<NSString *, UIColor *> *rc = [NSMutableDictionary dictionary];
+        if (gColors.count) {
+            for (NSString *k in gColors) {
+                @try {
+                    UIColor *c = LKTHexColor(gColors[k]);
+                    if (c) rc[k] = c;
+                } @catch (NSException *e) { (void)e; }
+            }
+        }
+        gResolvedColors = rc.count ? [rc copy] : nil;
+    }
     if (gSetIconTitleCache) { @synchronized(gSetIconTitleCache) { [gSetIconTitleCache removeAllObjects]; } }
     LKTClearThemeImageCaches();
     LKTInstallSettingsHooks();
@@ -2061,8 +2099,10 @@ static void LKTMirrorReadyNotification(CFNotificationCenterRef center, void *obs
 
 static UIColor *LKTColor(NSString *key, UIColor *fallback) {
     if (gThemeRoots.count == 0 || !gColors) return fallback;
-    UIColor *c = LKTHexColor(gColors[key]);
-    return c ?: fallback;
+    // v1.7.121：配色在配置加载时已预解析成 UIColor 表，这里只做一次不可变字典查找（UIColor 热路径高频调用）
+    UIColor *c = gResolvedColors[key];
+    if (c) return c;
+    return LKTHexColor(gColors[key]) ?: fallback;
 }
 
 // ---------- 主题 UI 图片路径（UI / UIImages / Bundles 索引查找） ----------
@@ -2362,10 +2402,27 @@ static NSString *LKTUIPathForNameInBundleOptUnsafe(NSString *name, NSString *bun
 
 static NSString *LKTUIPathForNameInBundleOpt(NSString *name, NSString *bundleID, BOOL allowMask) {
     if (gPanelBypass) return nil;
+    if (gWeTypeExtProcess || gThemeRoots.count == 0) return nil;
+    if (![name isKindOfClass:[NSString class]] || name.length == 0) return nil;
+    if (gUIGlobalIndex.count == 0 && gUIBundleIndex.count == 0 && gMaskIndex.count == 0) return nil;
+    // v1.7.121：缓存每次图片名查找的最终结果（含未命中 NSNull）。之前每个 SF Symbol/图片名
+    // 都要把 "/" 换 "_"、拆 pathExtension、生成候选数组并层层查索引，滚动/启动时 CPU 占用高。
+    NSString *bidKey = [bundleID isKindOfClass:[NSString class]] ? (NSString *)bundleID : @"";
+    NSString *lookupKey = [NSString stringWithFormat:@"%@|%@|%d", name, bidKey, allowMask ? 1 : 0];
+    id cv = nil;
+    @synchronized([NSValue class]) {
+        cv = gUIPathLookupCache[lookupKey];
+    }
+    if (cv) return [cv isKindOfClass:[NSString class]] ? (NSString *)cv : nil;
     NSString *p = nil;
     @try {
         p = LKTUIPathForNameInBundleOptUnsafe(name, bundleID, allowMask);
     } @catch (NSException *e) { p = nil; }
+    @synchronized([NSValue class]) {
+        if (!gUIPathLookupCache) gUIPathLookupCache = [NSMutableDictionary dictionary];
+        if (gUIPathLookupCache.count > 6000) [gUIPathLookupCache removeAllObjects];
+        gUIPathLookupCache[lookupKey] = p ?: (id)[NSNull null];
+    }
     return p;
 }
 
@@ -2457,22 +2514,32 @@ static UIImage *LKTIconForBundle(NSString *bundleID) {
         LKTNoteIconReq(key, NO);
         return nil;
     }
-    NSString *cacheKey = [@"icon:" stringByAppendingString:key];
-    id cached = [gImageCache objectForKey:cacheKey];
-    if (cached) return [cached isKindOfClass:[UIImage class]] ? cached : nil;
+    // v1.7.121：图标查找结果用持久字典缓存（命中与未命中都缓存），不再用会被内存压力驱逐的 NSCache，
+    // 避免每次图标请求（尤其未命中主题的 App）都重读 custom icon plist / LSApplicationProxy / 磁盘探测。
+    id cached = nil;
+    @synchronized([NSValue class]) { cached = gIconResultCache[key]; }
+    if (cached) return [cached isKindOfClass:[UIImage class]] ? (UIImage *)cached : nil;
 
     // v1.7.38：自定义图标优先于主题图标（即使当前没启用任何主题也生效）。
     NSString *customPath = LKTCustomIconPathForBundle(bundleID);
     if (customPath) {
         UIImage *cimg = LKTLoadImageAtPath(customPath, YES);
         if (cimg) {
-            [gImageCache setObject:cimg forKey:cacheKey];
+            @synchronized([NSValue class]) {
+                if (!gIconResultCache) gIconResultCache = [NSMutableDictionary dictionary];
+                if (gIconResultCache.count > 3000) [gIconResultCache removeAllObjects];
+                gIconResultCache[key] = cimg;
+            }
             LKTNoteIconReq(key, YES);
             gIconHits++;
             return cimg;
         }
     }
     if (gThemeRoots.count == 0) {
+        @synchronized([NSValue class]) {
+            if (!gIconResultCache) gIconResultCache = [NSMutableDictionary dictionary];
+            gIconResultCache[key] = [NSNull null];
+        }
         LKTNoteIconReq(key, NO);
         return nil;
     }
@@ -2522,7 +2589,11 @@ static UIImage *LKTIconForBundle(NSString *bundleID) {
         } @catch (NSException *e) { (void)e; }
     }
     UIImage *img = path ? LKTLoadImageAtPath(path, YES) : nil;
-    [gImageCache setObject:(img ?: (id)[NSNull null]) forKey:cacheKey];
+    @synchronized([NSValue class]) {
+        if (!gIconResultCache) gIconResultCache = [NSMutableDictionary dictionary];
+        if (gIconResultCache.count > 3000) [gIconResultCache removeAllObjects];
+        gIconResultCache[key] = img ?: (id)[NSNull null];
+    }
     LKTNoteIconReq(key, img != nil);
     if (img) {
         gIconHits++;
@@ -2750,8 +2821,11 @@ static UIImage *LKTMakeTemplateImage(UIImage *img) {
 // 「圆形主题图标 + 搜索」且把文字挤偏（用户截图对比图一/图二）。SpringBoard 内搜索相关
 // 图标一律保留系统原生符号/图片。
 static BOOL LKTIsSpringBoardSearchGlyphKey(NSString *name) {
-    if (![name isKindOfClass:[NSString class]] || name.length == 0) return NO;
-    if (![gProcName isEqualToString:@"SpringBoard"]) return NO;
+    if (!gIsSpringBoardProc || ![name isKindOfClass:[NSString class]] || name.length == 0) return NO;
+    // v1.7.121：热路径快速过滤——绝大多数名字首字母不在 m/s/a/3 范围，直接返回无需 lowercaseString 分配
+    unichar c0 = [name characterAtIndex:0];
+    if (c0 != '/' && c0 != 'm' && c0 != 'M' && c0 != 's' && c0 != 'S' &&
+        c0 != 'a' && c0 != 'A' && c0 != '3') return NO;
     NSString *lo = name.lowercaseString;
     NSString *stem = lo.lastPathComponent;
     NSRange at = [stem rangeOfString:@"@"];
@@ -2771,7 +2845,11 @@ static BOOL LKTIsSpringBoardSearchGlyphKey(NSString *name) {
 
 static BOOL LKTSkipThemeForSymbolName(NSString *name) {
     if (![name isKindOfClass:[NSString class]] || name.length == 0) return NO;
-    if (LKTIsSpringBoardSearchGlyphKey(name)) return YES;
+    // v1.7.121：先按首字符过滤：只有 SpringBoard 搜索图标与 chevron.* 需要跳过，
+    // 其余绝大多数符号名（house/gearshape/heart 等）零字符串分配直接放行。
+    unichar c0 = [name characterAtIndex:0];
+    if (gIsSpringBoardProc && LKTIsSpringBoardSearchGlyphKey(name)) return YES;
+    if (c0 != 'c' && c0 != 'C') return NO;
     NSString *lo = name.lowercaseString;
     if ([lo isEqualToString:@"chevron"]) return YES;
     if ([lo hasPrefix:@"chevron."] || [lo hasPrefix:@"chevron.compact"]) return YES;
@@ -2779,11 +2857,7 @@ static BOOL LKTSkipThemeForSymbolName(NSString *name) {
 }
 
 static BOOL LKTInCallProcess(void) {
-    if (gCallProcess) return YES;
-    if ([gProcName isEqualToString:@"SpringBoard"]) return YES;
-    if ([gProcName isEqualToString:@"MobilePhone"]) return YES;
-    if ([gProcName rangeOfString:@"InCall"].location != NSNotFound) return YES;
-    return NO;
+    return gInCallContextProc;
 }
 
 // v1.7.56：通话界面按钮图标使用的符号名。参考插件在 SpringBoard/InCallService 里
@@ -3004,9 +3078,7 @@ static const char kLKTSymNameKey = 0;
 static const char kLKTSymBaseKey = 0;
 static const char kLKTSymRefScaledKey = 0;
 static BOOL LKTIsPureInCallProcess(void) {
-    if ([gProcName rangeOfString:@"InCall"].location != NSNotFound) return YES;
-    if ([gMainBid rangeOfString:@"InCall"].location != NSNotFound) return YES;
-    return NO;
+    return gPureInCallProcCache;
 }
 static NSMutableDictionary<NSNumber *, NSDictionary *> *gSymById = nil;
 static CGSize LKTBaseSizeOfImage(UIImage *img) {
@@ -3698,6 +3770,8 @@ static void LKTClearThemeImageCaches(void) {
     @synchronized([NSValue class]) {
         if (gSettingsIconCache) [gSettingsIconCache removeAllObjects];
         if (gPKIconResultCache) [gPKIconResultCache removeAllObjects];
+        if (gUIPathLookupCache) [gUIPathLookupCache removeAllObjects];
+        if (gIconResultCache) [gIconResultCache removeAllObjects];
     }
 }
 
@@ -4188,7 +4262,8 @@ static BOOL LKTAppToolsIsInstalled(void) {
 
 static void LKTRefreshAppToolsCustomIconSet(void) {
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-    if (gAppToolsCustomBids && (now - gAppToolsCustomBidStamp) < 1.0) return;
+    // v1.7.121：目录扫描由每秒一次放宽到 10 秒一次，降低常驻 CPU/磁盘开销（自定义图标变更不频繁）
+    if (gAppToolsCustomBids && (now - gAppToolsCustomBidStamp) < 10.0) return;
     NSMutableSet<NSString *> *set = [NSMutableSet set];
     NSArray<NSString *> *dirs = @[
         @"/var/jb/Library/PreferenceBundles/AppTools.bundle/Editor",
@@ -4296,16 +4371,12 @@ static UIImage *LKTThemedIconForBid(NSString *bid) {
     LKTStat(@"icon.themed", YES);
     NSString *mk = [@"masked:" stringByAppendingString:(bid.lowercaseString ?: @"")];
     // v1.7.82：通知图标在后台队列取图，和主线程缓存读写并发，这里加锁避免字典竞态
-    @synchronized(gImageCache ?: (id)[NSNull class]) {
-        id c = [gImageCache objectForKey:mk];
-        if (c) return [c isKindOfClass:[UIImage class]] ? c : nil;
+    @synchronized([NSValue class]) {
+        id c = gImageKeep ? gImageKeep[mk] : nil;
+        if (c) return [c isKindOfClass:[UIImage class]] ? (UIImage *)c : nil;
     }
     UIImage *out = LKTMaskedIcon(themed, bid);
     if (out) LKTKeepImage(mk, out);
-    @synchronized(gImageCache ?: (id)[NSNull class]) {
-        if (out) [gImageCache setObject:out forKey:mk];
-        else [gImageCache setObject:(id)[NSNull null] forKey:mk];
-    }
     return out;
 }
 
@@ -4962,7 +5033,7 @@ static BOOL LKTAppToolsShowFirstIconEnabled(void) {
     static NSTimeInterval stamp = 0;
     static int checked = 0;
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-    if (checked && (now - stamp) < 1.0) return cached;
+    if (checked && (now - stamp) < 5.0) return cached;
     stamp = now;
     checked = 1;
     cached = NO;
@@ -5331,6 +5402,10 @@ static void LKTFixSearchPillIconsInView(UIView *v, int depth) {
 - (void)layoutSubviews {
     %orig;
     if (!gEnabled || tLKTInHook || gPanelBypass || gLightProcess) return;
+    // v1.7.121：仅小尺寸、有图、在窗口内的图片视图才可能是搜索胶囊图标，先做 O(1) 过滤
+    if (!self.image || self.hidden || !self.window) return;
+    CGSize bs = self.bounds.size;
+    if (bs.width < 6.0 || bs.width > 34.0 || bs.height < 6.0 || bs.height > 34.0) return;
     @try { LKTFixSearchPillIcon(self); } @catch (NSException *e) { (void)e; }
 }
 %end
@@ -5338,6 +5413,9 @@ static void LKTFixSearchPillIconsInView(UIView *v, int depth) {
 - (void)layoutSubviews {
     %orig;
     if (!gEnabled || tLKTInHook || gPanelBypass || gLightProcess) return;
+    // v1.7.121：SpringBoard 中每个按钮布局都会进来，先按尺寸过滤（搜索胶囊按钮高度 20~64pt）
+    CGSize bs = self.bounds.size;
+    if (bs.height < 16.0 || bs.height > 80.0 || bs.width < 16.0 || bs.width > 420.0) return;
     @try {
         if (self.imageView) LKTFixSearchPillIcon(self.imageView);
         LKTFixSearchPillIconsInView(self, 0);
@@ -7619,14 +7697,14 @@ static void LKTStartShareBurstTimer(void) {
     __block int burstTries = 0;
     dispatch_source_set_timer(st,
         dispatch_time(DISPATCH_TIME_NOW, 0),
-        (uint64_t)(0.05 * NSEC_PER_SEC), (uint64_t)(0.01 * NSEC_PER_SEC));
+        (uint64_t)(0.10 * NSEC_PER_SEC), (uint64_t)(0.02 * NSEC_PER_SEC));
     dispatch_source_set_event_handler(st, ^{
         LKTInstallShareHooksAllProcess();
         burstTries++;
         if ((gShareActivityHooksInited && gShareCfgHooksInited &&
              gShareUIHooksInited && gAppProxyHooksInited &&
              gAPWUtilHooksInited && gShareVCHooksInited &&
-             gShareHelperHooksInited) || burstTries > 200) {
+             gShareHelperHooksInited) || burstTries > 70) {
             LKTStopShareBurstTimer();
         }
     });
@@ -7690,7 +7768,7 @@ static void LKTInstallSpringBoardIconHooks(void) {
 static void LKTScheduleSpringBoardIconHookRetry(int tries) {
     if (tries <= 0 || ![gProcName isEqualToString:@"SpringBoard"]) return;
     if (gBBSectionIconHooksInited && gNCIconHookInited && gISIconHookInited) return;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)),
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         LKTInstallSpringBoardIconHooks();
         if (!(gBBSectionIconHooksInited && gNCIconHookInited && gISIconHookInited)) {
@@ -7945,6 +8023,13 @@ static void LKTRestartInCallService(const char *tag) {
         gImageKeep = [NSMutableDictionary dictionary];
         gSetIconTitleCache = [NSMutableDictionary dictionary];
         gPathCache = [NSMutableDictionary dictionary];
+        // v1.7.121：热路径进程类型预计算
+        gIsSpringBoardProc = [gProcName isEqualToString:@"SpringBoard"];
+        gInCallContextProc = (gCallProcess || gIsSpringBoardProc ||
+                              [gProcName isEqualToString:@"MobilePhone"] ||
+                              [gProcName rangeOfString:@"InCall"].location != NSNotFound);
+        gPureInCallProcCache = ([gProcName rangeOfString:@"InCall"].location != NSNotFound ||
+                                [gMainBid rangeOfString:@"InCall"].location != NSNotFound);
         %init(_ungrouped);
         // v1.7.97：分享面板图标 hook 在所有进程安装（UIActivity 立即装，ShareUI 懒加载类延迟重试）。
         // 之前仅在此处无条件 %init ShareUIActivityConfigHooks/AppProxyHooks（类未加载时静默失败），
@@ -7957,15 +8042,15 @@ static void LKTRestartInCallService(const char *tag) {
                 __block int shareTries = 0;
                 dispatch_source_set_timer(st,
                     dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)),
-                    (uint64_t)(0.10 * NSEC_PER_SEC), (uint64_t)(0.02 * NSEC_PER_SEC));
+                    (uint64_t)(0.50 * NSEC_PER_SEC), (uint64_t)(0.05 * NSEC_PER_SEC));
                 dispatch_source_set_event_handler(st, ^{
                     LKTInstallShareHooksAllProcess();
                     shareTries++;
-                    // 四个组全部装齐或超过 60 秒即停止，避免常驻轮询
+                    // 四个组全部装齐或超过 60 秒即停止，避免常驻轮询（v1.7.121：0.5s 一次，减少每进程唤醒开销）
                     if ((gShareActivityHooksInited && gShareCfgHooksInited &&
                          gShareUIHooksInited && gAppProxyHooksInited &&
                          gAPWUtilHooksInited && gShareVCHooksInited &&
-                         gShareHelperHooksInited) || shareTries > 600) {
+                         gShareHelperHooksInited) || shareTries > 120) {
                         dispatch_source_cancel(st);
                         gShareHookTimer = NULL;
                     }
@@ -7984,11 +8069,11 @@ static void LKTRestartInCallService(const char *tag) {
                 __block int tries = 0;
                 dispatch_source_set_timer(ht,
                     dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.02 * NSEC_PER_SEC)),
-                    (uint64_t)(0.10 * NSEC_PER_SEC), (uint64_t)(0.02 * NSEC_PER_SEC));
+                    (uint64_t)(0.25 * NSEC_PER_SEC), (uint64_t)(0.05 * NSEC_PER_SEC));
                 dispatch_source_set_event_handler(ht, ^{
                     LKTInstallSettingsHooks();
                     tries++;
-                    if ((gSettingsIconHooksInited && gTableCellHooksInited && gCoreUIHooksInited && gPrefsVCHooksInited) || tries > 600) {
+                    if ((gSettingsIconHooksInited && gTableCellHooksInited && gCoreUIHooksInited && gPrefsVCHooksInited) || tries > 240) {
                         dispatch_source_cancel(ht);
                     }
                 });
@@ -7998,6 +8083,17 @@ static void LKTRestartInCallService(const char *tag) {
         }
         LKTLoadConfig();
         if ([gProcName isEqualToString:@"SpringBoard"]) {
+            // v1.7.121：重启/注销后自愈。
+            // 1) 若此刻还没读到启用状态（cfprefsd / /var/jb 尚未就绪），1.5 秒后再读一次；
+            // 2) 已启用则广播一次重载通知：所有常驻进程（含 splashboardd / InCallService / SpringBoard 自身）
+            //    重新读取配置、清空图片缓存并刷新 App 容器镜像，不再需要手动点“重启桌面（刷新图标缓存）”。
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                @autoreleasepool {
+                    if (!gEnabled) LKTLoadConfig();
+                    if (gEnabled) notify_post(LKT_RELOAD_NOTE_NAME);
+                }
+            });
             @try {
                 if (gEnabled) {
                     // 每次 SpringBoard 启动（respring）都结束可能残留的旧 InCallService，
@@ -8017,7 +8113,7 @@ static void LKTRestartInCallService(const char *tag) {
             LKTInstallIconEditHooks();
             if (!gIconEditHooksInited) LKTScheduleIconEditHookRetry(40);
             LKTInstallSpringBoardIconHooks();
-            if (!(gBBSectionIconHooksInited && gNCIconHookInited && gISIconHookInited)) LKTScheduleSpringBoardIconHookRetry(300);
+            if (!(gBBSectionIconHooksInited && gNCIconHookInited && gISIconHookInited)) LKTScheduleSpringBoardIconHookRetry(80);
         }
         if (!gCoreProc && LKTAppContainerRoot().length > 0) {
             CFNotificationCenterRef m_nc = CFNotificationCenterGetDarwinNotifyCenter();
