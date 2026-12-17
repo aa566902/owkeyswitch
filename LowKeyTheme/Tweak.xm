@@ -31,7 +31,7 @@ extern char **environ;
 // 自定义图标（长按抖动后双击替换）
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 
-#define LKT_VERSION           "1.7.138"
+#define LKT_VERSION           "1.7.139"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -134,6 +134,7 @@ static BOOL          gEditControlHooksInited = NO;
 static BOOL          gShareUIHooksInited = NO;
 static BOOL          gShareHelperHooksInited = NO;  // v1.7.113：_UIActivityBundleHelper 分享面板 App 图标
 static BOOL          gShareBundleHelperHooksInited = NO; // v1.7.133：_UIActivityBundleHelper 仅作原生字形作用域守卫
+static BOOL          gSFUIActivityProviderHooksInited = NO; // v1.7.139：iOS 26 SharingUI.SFUIActivityImageProvider 动作行图标请求识别
 static BOOL          gSearchPillHooksInited = NO;  // v1.7.115：搜索胶囊居中（仅 SpringBoard 安装）
 static BOOL          gPrefsCrashGuardHooksInited = NO; // v1.7.115：Preferences controllerForSpecifier 闪退兜底
 static BOOL          gPrefsListAnimGuardInited = NO; // v1.7.118：Preferences 列表 cell 变换屏蔽（防第三方列表动效歪斜）
@@ -2190,11 +2191,12 @@ static void LKTWriteAppDiag(NSString *tag) {
             gLKTCfgMs, gLKTCtorMs, gLKTLaunchCacheHit ? 1 : 0,
             [req componentsJoinedByString:@","] ?: @"",
             [miss componentsJoinedByString:@","] ?: @""];
-        [text appendFormat:@"shareHooks=uk%d shareui%d act%d cfg%d proxy%d apw%d helper%d trace%d\n",
+        [text appendFormat:@"shareHooks=uk%d shareui%d act%d cfg%d proxy%d apw%d helper%d trace%d sfui%d\n",
          gExtraUIKitHooksInited ? 1 : 0, gShareUIHooksInited ? 1 : 0,
          gShareActivityHooksInited ? 1 : 0, gShareCfgHooksInited ? 1 : 0,
          gAppProxyHooksInited ? 1 : 0, gAPWUtilHooksInited ? 1 : 0,
-         gShareHelperHooksInited ? 1 : 0, gShareTraceEnabled ? 1 : 0];
+         gShareHelperHooksInited ? 1 : 0, gShareTraceEnabled ? 1 : 0,
+         gSFUIActivityProviderHooksInited ? 1 : 0];
         if (itr.count > 0) {
             [text appendFormat:@"icontrace(%lu):\n", (unsigned long)itr.count];
             for (NSString *l in itr) [text appendFormat:@"  %@\n", l];
@@ -7644,6 +7646,17 @@ static void LKTInstallShareHooksAllProcess(void);
     }
     return %orig;
 }
+- (UIImage *)_actionImage {
+    // v1.7.139：动作行单色字形入口（SFUIActivityImageProvider 会调用）。
+    // 全程放行原生，禁止内部 App 图标查找命中主题整块图标（否则被模板染成纯黑/纯白方块）。
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
+    LKTShareIconCallTrace(@"actionImage", -1, nil);
+    LKTHookTagGuard _tagGuard("actionImage", -1);
+    LKTActionIconPathGuard _actGuard;
+    return %orig;
+}
 - (UIImage *)_activitySettingsImage {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
@@ -7763,6 +7776,17 @@ static void LKTInstallShareHooksAllProcess(void);
     LKTStat([NSString stringWithFormat:@"ui.bhFmt%ld:", (long)format], YES);
     return %orig(format, category);
 }
+// v1.7.139：iOS 26.1 起方法签名增加 contentSizeCategory/userInterfaceStyle 两个参数
+- (UIImage *)imageForApplicationIconFormat:(NSInteger)format activityCategory:(NSInteger)category contentSizeCategory:(id)sizeCategory userInterfaceStyle:(NSInteger)style {
+    if (tLKTInHook) return %orig(format, category, sizeCategory, style);
+    LKTShareIconCallTrace(@"bundleHelper4", format, nil);
+    LKTHookTagGuard _tagGuard("bundleHelper4", format);
+    LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
+    LKTStat(@"ui.bundleHelperCall:", YES);
+    LKTStat([NSString stringWithFormat:@"ui.bhFmt%ld:", (long)format], YES);
+    return %orig(format, category, sizeCategory, style);
+}
 %end
 %end
 
@@ -7772,6 +7796,75 @@ static void LKTInstallShareHooksAllProcess(void);
 // 再用 _activityImageForActionRepresentationImage: 着色。我们之前在这里直接返回了主题 App 图标
 // （整块不透明圆角方块），系统按模板把它整体染黑，导致分享面板所有第三方动作行变成纯黑圆角方块。
 // 顶部应用行由 UIActivity/APWUtil/LSApplicationProxy 等路径负责，与这个方法无关；这里放行原生即可。
+
+// ================= v1.7.139：iOS 26 SFUIActivityImageProvider 动作行取图守卫 =================
+// 1.7.138 报告 + iOS 26 SharingUI 实现还原确认：动作行（QQ邮箱/腾讯文档/百度网盘等）在
+// SFUIActivityImageProvider 中以 activityCategory=0 请求 App 图标（iconFormat=10），
+// 内部用 ISImageDescriptor(templateVariant=YES) 让 IconServices 从原生 App 图标生成透明底单色字形。
+// 但 IconServices 在进程内取 App 图标时会走 NSBundle pathForResource:AppIcon* / UIImage
+// imageWithContentsOfFile: 等路径，我们的主题 App 图标兜底把整块不透明主题 PNG 交给 IconServices，
+// 模板变体只能得到整块圆角方块 → 浅色染黑、深色染白。
+// 因此在 actionCategory==0 的取图请求期间（performImageRequest:）全程走原生，其余（category=1 顶部应用行）保持主题替换。
+static BOOL LKTSFUIRequestIsAction(id request) {
+    if (!request) return NO;
+    @try {
+        SEL aSel = NSSelectorFromString(@"activity");
+        id act = [request respondsToSelector:aSel] ? ((id (*)(id, SEL))objc_msgSend)(request, aSel) : nil;
+        if (act && act != (id)[NSNull null]) {
+            SEL cSel = NSSelectorFromString(@"activityCategory");
+            NSInteger cat = 0;
+            if ([act respondsToSelector:cSel]) cat = ((NSInteger (*)(id, SEL))objc_msgSend)(act, cSel);
+            else {
+                Class ac = object_getClass(act);
+                if ([ac respondsToSelector:cSel]) cat = ((NSInteger (*)(id, SEL))objc_msgSend)((id)ac, cSel);
+            }
+            return cat == 0; // UIActivityCategoryAction = 0
+        }
+        SEL cSel = NSSelectorFromString(@"activityCategory");
+        if ([request respondsToSelector:cSel]) {
+            NSInteger cat = ((NSInteger (*)(id, SEL))objc_msgSend)(request, cSel);
+            return cat == 0;
+        }
+        id v = [request valueForKey:@"activityCategory"];
+        if ([v respondsToSelector:@selector(integerValue)]) return [v integerValue] == 0;
+    } @catch (NSException *e) { (void)e; }
+    return NO;
+}
+
+%group SFUIActivityProviderHooks
+%hook SFUIActivityImageProvider
+- (void)performImageRequest:(id)request {
+    if (tLKTInHook) { %orig; return; }
+    BOOL action = LKTSFUIRequestIsAction(request);
+    if (action) {
+        if (gShareTraceEnabled && !tLKTActionIconPath) {
+            NSString *ident = nil;
+            @try { ident = [request valueForKey:@"identifier"]; } @catch (NSException *e) { (void)e; }
+            static NSMutableSet<NSString *> *sSeenSF = nil;
+            NSString *key = ident ?: @"-";
+            @synchronized(gStats) {
+                if (!sSeenSF) sSeenSF = [NSMutableSet set];
+                if (![sSeenSF containsObject:key]) {
+                    if (sSeenSF.count > 80) [sSeenSF removeAllObjects];
+                    [sSeenSF addObject:key];
+                    NSString *line = [NSString stringWithFormat:@"%@ SFUI actionNative ident=%@ proc=%@",
+                                      LKTShareTraceTS(), key, gProcName ?: @"-"];
+                    if (!gShareIconTrace) gShareIconTrace = [NSMutableArray array];
+                    if (gShareIconTrace.count >= 120) [gShareIconTrace removeObjectsInRange:NSMakeRange(0, 40)];
+                    [gShareIconTrace addObject:line];
+                }
+            }
+        }
+        LKTReentryGuard _lktGuard;
+        LKTNoProbeGuard _lktNoProbe;
+        LKTActionIconPathGuard _actGuard;
+        %orig;
+        return;
+    }
+    %orig;
+}
+%end
+%end
 
 @interface APWUtil : NSObject
 + (UIImage *)iconForBundleIdentifier:(NSString *)bid;
@@ -8393,6 +8486,11 @@ static void LKTInstallShareHooksAllProcess(void) {
     if (!gShareBundleHelperHooksInited && objc_getClass("_UIActivityBundleHelper") != NULL) {
         %init(ShareBundleHelperHooks);
         gShareBundleHelperHooksInited = YES;
+    }
+    // v1.7.139：iOS 26 分享面板动作行取图入口（SharingUI.framework）
+    if (!gSFUIActivityProviderHooksInited && objc_getClass("SFUIActivityImageProvider") != NULL) {
+        %init(SFUIActivityProviderHooks);
+        gSFUIActivityProviderHooksInited = YES;
     }
     gShareHelperHooksInited = YES;
     // v1.7.103：UIActivityViewController hook（分享面板出现时触发补装懒加载 hook）
