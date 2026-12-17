@@ -16,37 +16,52 @@ jobs:
       - name: download and mount iOS 16.2 rootfs
         run: |
           set -x
-          curl -fL --retry 3 --retry-delay 5 -o /tmp/fw.ipsw "https://updates.cdn-apple.com/2022FallFCS/fullrestores/032-13992/B2DDFE90-E40A-43AF-BFD1-0458E13D8C0F/iPhone15,3_16.2_20C65_Restore.ipsw"
-          ls -lh /tmp/fw.ipsw
+          curl -fsSL --retry 3 -o /tmp/fw.ipsw "https://updates.cdn-apple.com/2022FallFCS/fullrestores/032-13992/B2DDFE90-E40A-43AF-BFD1-0458E13D8C0F/iPhone15,3_16.2_20C65_Restore.ipsw"
           unzip -o /tmp/fw.ipsw 078-98449-078.dmg -d /tmp
-          ls -lh /tmp/078-98449-078.dmg
+          rm -f /tmp/fw.ipsw
           hdiutil attach -nobrowse -readonly /tmp/078-98449-078.dmg || true
-          df -h | head -20
-          ls -la /Volumes
-          find /Volumes -maxdepth 5 \( -name "Preferences" -o -name "ShareSheet" \) -type f 2>/dev/null | head -20
+          VOL=$(ls -d /Volumes/Sydney* 2>/dev/null | head -1)
+          echo "VOL=$VOL" >> $GITHUB_ENV
+          ls -la "$VOL/Applications/Preferences.app" | head -20 || true
+          ls -la "$VOL/System/Library/PrivateFrameworks/Preferences.framework" 2>&1 | head -20 || true
+          ls -la "$VOL/System/Library/PrivateFrameworks/ShareSheet.framework" 2>&1 | head -20 || true
+          ls -la "$VOL/System/Library/Caches/com.apple.dyld" | head -40 || true
+          df -h /tmp | tail -2
 
-      - name: collect binaries
+      - name: extract from dyld shared cache
         run: |
-          set -e
-          mkdir -p /tmp/out/Applications/Preferences.app
-          cp "/Applications/Preferences.app/Preferences" /tmp/out/ 2>/dev/null || true
-          APP=$(find /Volumes -path "*Preferences.app/Preferences" -type f 2>/dev/null | head -1)
-          if [ -n "$APP" ]; then cp "$APP" /tmp/out/Preferences.app; fi
-          PREF=$(find /Volumes -path "*Preferences.framework/Preferences" -type f 2>/dev/null | head -1)
-          if [ -n "$PREF" ]; then cp "$PREF" /tmp/out/Preferences.framework; fi
-          SHARE=$(find /Volumes -path "*ShareSheet.framework/ShareSheet" -type f 2>/dev/null | head -1)
-          if [ -n "$SHARE" ]; then cp "$SHARE" /tmp/out/ShareSheet; fi
-          ls -lh /tmp/out
-          tar czf /tmp/out/prefs-dump.tgz -C /tmp/out .
+          set -x
+          VOL="$VOL"
+          mkdir -p /tmp/out /tmp/tools
+          cp "$VOL/Applications/Preferences.app/Preferences" /tmp/out/Preferences.app 2>&1 || true
+          cp "$VOL/System/Library/PrivateFrameworks/Preferences.framework/Preferences" /tmp/out/Preferences.framework 2>&1 || true
+          cp "$VOL/System/Library/PrivateFrameworks/ShareSheet.framework/ShareSheet" /tmp/out/ShareSheet 2>&1 || true
+          curl -fsSL -o /tmp/tools/ipsw.tar.gz "https://github.com/blacktop/ipsw/releases/download/v3.1.763/ipsw_3.1.763_macOS_x86_64.tar.gz"
+          tar xzf /tmp/tools/ipsw.tar.gz -C /tmp/tools
+          ls -la /tmp/tools
+          /tmp/tools/ipsw version || true
+          DSC=$(ls "$VOL/System/Library/Caches/com.apple.dyld"/dyld_shared_cache_arm64e 2>/dev/null | head -1)
+          echo "DSC=$DSC"
+          if [ -n "$DSC" ]; then
+            for lib in "/System/Library/PrivateFrameworks/Preferences.framework/Preferences" "/System/Library/PrivateFrameworks/ShareSheet.framework/ShareSheet" "Preferences.framework/Preferences" "ShareSheet.framework/ShareSheet"; do
+              echo "TRY $lib"
+              /tmp/tools/ipsw dyld extract "$DSC" "$lib" -o /tmp/out 2>&1 | tail -5 || true
+            done
+          fi
+          find /tmp/out -type f -maxdepth 3 -ls | head -30
+          tar czf /tmp/prefs-dump.tgz -C /tmp/out .
+          ls -lh /tmp/prefs-dump.tgz
 
       - name: push to dump branch
         run: |
+          set -x
+          ls -lh /tmp/prefs-dump.tgz
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout --orphan dump
           git rm -rf --cached . >/dev/null 2>&1 || true
-          find . -mindepth 1 -maxdepth 1 ! -name prefs-dump.tgz -exec rm -rf {} +
-          cp /tmp/out/prefs-dump.tgz ./prefs-dump.tgz
+          find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp /tmp/prefs-dump.tgz ./prefs-dump.tgz
           git add prefs-dump.tgz
           git commit -m "dump ios 16.2 preferences binaries"
           git push --force origin HEAD:refs/heads/dump
