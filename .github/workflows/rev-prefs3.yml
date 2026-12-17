@@ -1,0 +1,57 @@
+name: rev prefs table cell
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  dump:
+    runs-on: macos-15-intel
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+
+      - name: download and mount
+        run: |
+          set -e
+          curl -fsSL --retry 3 -o /tmp/fw.ipsw "https://updates.cdn-apple.com/2022FallFCS/fullrestores/032-13992/B2DDFE90-E40A-43AF-BFD1-0458E13D8C0F/iPhone15,3_16.2_20C65_Restore.ipsw"
+          unzip -o /tmp/fw.ipsw 078-98815-081.dmg 078-98449-078.dmg -d /tmp
+          rm -f /tmp/fw.ipsw
+          hdiutil attach -nobrowse -readonly /tmp/078-98815-081.dmg
+          hdiutil attach -nobrowse -readonly /tmp/078-98449-078.dmg
+          find /Volumes -maxdepth 3 -name "dyld_shared_cache_arm64e" -type f 2>/dev/null | head -5
+
+      - name: extract and inspect Preferences
+        run: |
+          mkdir -p /tmp/out /tmp/tools /tmp/res
+          touch /tmp/res/dump.txt
+          curl -fsSL -o /tmp/tools/ipsw.tar.gz "https://github.com/blacktop/ipsw/releases/download/v3.1.763/ipsw_3.1.763_macOS_x86_64.tar.gz"
+          tar xzf /tmp/tools/ipsw.tar.gz -C /tmp/tools
+          dsc=$(find /Volumes -path "*com.apple.dyld/dyld_shared_cache_arm64e" -type f 2>/dev/null | head -1)
+          echo "DSC=$dsc" > /tmp/res/dump.txt
+          for lib in "/System/Library/PrivateFrameworks/Preferences.framework/Preferences" "/System/Library/PrivateFrameworks/PreferencesUI.framework/PreferencesUI"; do
+            /tmp/tools/ipsw dyld extract "$dsc" "$lib" -o /tmp/out 2>&1 | tail -1 >> /tmp/res/dump.txt || true
+          done
+          find /tmp/out -type f | head -20 >> /tmp/res/dump.txt
+          echo "aW1wb3J0IHN5cywgc3VicHJvY2VzcywgcmUsIHN0cnVjdAoKZGVmIHBhcnNlX21hY2hvKGRhdGEpOgogICAgbWFnaWMgPSBzdHJ1Y3QudW5wYWNrX2Zyb20oJzxJJywgZGF0YSwgMClbMF0KICAgIGlzNjQgPSAobWFnaWMgPT0gMHhmZWVkZmFjZikKICAgIG5jbWRzID0gc3RydWN0LnVucGFja19mcm9tKCc8SScsIGRhdGEsIDE2KVswXQogICAgb2ZmID0gMzIgaWYgaXM2NCBlbHNlIDI4CiAgICBzZWdzID0gW10KICAgIHNlY3RzID0ge30KICAgIGZvciBfIGluIHJhbmdlKG5jbWRzKToKICAgICAgICBjbWQsIGNtZHNpemUgPSBzdHJ1Y3QudW5wYWNrX2Zyb20oJzxJSScsIGRhdGEsIG9mZikKICAgICAgICBpZiBjbWQgPT0gMHgxOToKICAgICAgICAgICAgbmFtZSA9IGRhdGFbb2ZmKzg6b2ZmKzI0XS5zcGxpdChiJ1wwJylbMF0uZGVjb2RlKCkKICAgICAgICAgICAgdm1hZGRyLCB2bXNpemUsIGZpbGVvZmYsIGZpbGVzaXplID0gc3RydWN0LnVucGFja19mcm9tKCc8UVFRUScsIGRhdGEsIG9mZisyNCkKICAgICAgICAgICAgbnNlY3RzID0gc3RydWN0LnVucGFja19mcm9tKCc8SScsIGRhdGEsIG9mZis2NClbMF0KICAgICAgICAgICAgc2Vncy5hcHBlbmQoKHZtYWRkciwgdm1zaXplLCBmaWxlb2ZmLCBmaWxlc2l6ZSwgbmFtZSkpCiAgICAgICAgICAgIHNvID0gb2ZmICsgNzIKICAgICAgICAgICAgZm9yIF9pIGluIHJhbmdlKG5zZWN0cyk6CiAgICAgICAgICAgICAgICBzbiA9IGRhdGFbc286c28rMTZdLnNwbGl0KGInXDAnKVswXS5kZWNvZGUoKQogICAgICAgICAgICAgICAgYWRkciwgc2l6ZSA9IHN0cnVjdC51bnBhY2tfZnJvbSgnPFFRJywgZGF0YSwgc28rMzIpCiAgICAgICAgICAgICAgICBzb2ZmID0gc3RydWN0LnVucGFja19mcm9tKCc8SScsIGRhdGEsIHNvKzQ4KVswXQogICAgICAgICAgICAgICAgc2VjdHNbc25dID0gKGFkZHIsIHNpemUsIHNvZmYpCiAgICAgICAgICAgICAgICBzbyArPSA4MAogICAgICAgIG9mZiArPSBjbWRzaXplCiAgICByZXR1cm4gc2Vncywgc2VjdHMKCnBhdGggPSBzeXMuYXJndlsxXQpkYXRhID0gb3BlbihwYXRoLCAncmInKS5yZWFkKCkKc2Vncywgc2VjdHMgPSBwYXJzZV9tYWNobyhkYXRhKQoKZGVmIHZtMmZvKHZhKToKICAgIGZvciB2LCB2cywgZm8sIGZzLCBubSBpbiBzZWdzOgogICAgICAgIGlmIHYgPD0gdmEgPCB2ICsgdnM6CiAgICAgICAgICAgIHggPSBmbyArICh2YSAtIHYpCiAgICAgICAgICAgIGlmIDAgPD0geCA8IGxlbihkYXRhKToKICAgICAgICAgICAgICAgIHJldHVybiB4CiAgICByZXR1cm4gTm9uZQoKZGVmIHU2NCh2YSk6CiAgICBmbyA9IHZtMmZvKHZhKQogICAgaWYgZm8gaXMgTm9uZSBvciBmbyArIDggPiBsZW4oZGF0YSk6CiAgICAgICAgcmV0dXJuIDAKICAgIHJldHVybiBzdHJ1Y3QudW5wYWNrX2Zyb20oJzxRJywgZGF0YSwgZm8pWzBdCgpkZWYgcHRyKHZhKToKICAgIHJldHVybiB1NjQodmEpICYgMHhGRkZGRkZGRkYKCmRlZiB1MzIodmEpOgogICAgZm8gPSB2bTJmbyh2YSkKICAgIGlmIGZvIGlzIE5vbmU6IHJldHVybiAwCiAgICByZXR1cm4gc3RydWN0LnVucGFja19mcm9tKCc8SScsIGRhdGEsIGZvKVswXQoKZGVmIGkzMih2YSk6CiAgICBmbyA9IHZtMmZvKHZhKQogICAgaWYgZm8gaXMgTm9uZTogcmV0dXJuIDAKICAgIHJldHVybiBzdHJ1Y3QudW5wYWNrX2Zyb20oJzxpJywgZGF0YSwgZm8pWzBdCgpkZWYgY3N0cih2YSk6CiAgICBmbyA9IHZtMmZvKHZhKQogICAgaWYgZm8gaXMgTm9uZTogcmV0dXJuICc/JwogICAgZSA9IGRhdGEuZmluZChiJ1wwJywgZm8sIGZvICsgMzAwKQogICAgaWYgZSA8IDA6IGUgPSBmbyArIDMwMAogICAgcmV0dXJuIGRhdGFbZm86ZV0uZGVjb2RlKCd1dGYtOCcsICdyZXBsYWNlJykKCnByaW50KCJzZWdzIiwgWyhoZXgoYSksIGhleChzKSwgaGV4KGZvKSwgbm0pIGZvciBhLCBzLCBmbywgZnMsIG5tIGluIHNlZ3NdKQpjbCA9IHNlY3RzLmdldCgnX19vYmpjX2NsYXNzbGlzdCcpCnByaW50KCJjbGFzc2xpc3QiLCBjbCkKY2xhc3NlcyA9IHt9CmlmIGNsOgogICAgdmEsIHN6LCBzbyA9IGNsCiAgICBmb3IgcCBpbiByYW5nZSgwLCBzeiwgOCk6CiAgICAgICAgY3AgPSBwdHIodmEgKyBwKQogICAgICAgIGlmIG5vdCBjcDoKICAgICAgICAgICAgY29udGludWUKICAgICAgICBkYXRhUCA9IHB0cihjcCArIDMyKQogICAgICAgIHJvID0gZGF0YVAgJiB+NwogICAgICAgIG5hbWVwID0gcHRyKHJvICsgMjQpCiAgICAgICAgY25hbWUgPSBjc3RyKG5hbWVwKQogICAgICAgIGJtID0gcHRyKHJvICsgMzIpCiAgICAgICAgbWV0aG9kcyA9IFtdCiAgICAgICAgaWYgYm06CiAgICAgICAgICAgIGZsYWdzID0gdTMyKGJtKQogICAgICAgICAgICBjbnQgPSB1MzIoYm0gKyA0KQogICAgICAgICAgICByZWwgPSBib29sKGZsYWdzICYgMHg4MDAwMDAwMCkKICAgICAgICAgICAgZW50ID0gZmxhZ3MgJiAweEZGRkYKICAgICAgICAgICAgaWYgZW50IDwgMTI6CiAgICAgICAgICAgICAgICBlbnQgPSAxMiBpZiByZWwgZWxzZSAyNAogICAgICAgICAgICBmb3IgaSBpbiByYW5nZShtaW4oY250LCAyMDAwKSk6CiAgICAgICAgICAgICAgICBlID0gYm0gKyA4ICsgaSAqIGVudAogICAgICAgICAgICAgICAgaWYgcmVsOgogICAgICAgICAgICAgICAgICAgIG5vID0gaTMyKGUpCiAgICAgICAgICAgICAgICAgICAgbm0gPSBjc3RyKGUgKyBubykKICAgICAgICAgICAgICAgICAgICB0byA9IGkzMihlICsgNCkKICAgICAgICAgICAgICAgICAgICB0eSA9IGNzdHIoZSArIDQgKyB0bykgaWYgdG8gZWxzZSAnJwogICAgICAgICAgICAgICAgICAgIGlvID0gaTMyKGUgKyA4KQogICAgICAgICAgICAgICAgICAgIGltcCA9IChlICsgOCArIGlvKSAmIDB4RkZGRkZGRkZGRkZGRkZGRgogICAgICAgICAgICAgICAgZWxzZToKICAgICAgICAgICAgICAgICAgICBubSA9IGNzdHIocHRyKGUpKQogICAgICAgICAgICAgICAgICAgIHR5ID0gY3N0cihwdHIoZSArIDgpKQogICAgICAgICAgICAgICAgICAgIGltcCA9IHB0cihlICsgMTYpCiAgICAgICAgICAgICAgICBtZXRob2RzLmFwcGVuZCgobm0sIHR5LCBpbXApKQogICAgICAgIGNsYXNzZXNbY25hbWVdID0geydjcCc6IGNwLCAncm8nOiBybywgJ21ldGhvZHMnOiBtZXRob2RzfQoKcHJpbnQoIm5jbGFzc2VzIiwgbGVuKGNsYXNzZXMpKQprdyA9IHJlLmNvbXBpbGUocidUYWJsZUNlbGx8QmF0dGVyeXxVc2FnZXxJY29uSW1hZ2V8QmFkZ2VkfFNldHRpbmdzSWNvbnxQU0xpc3RDb250cm9sbGVyfFBTVGFibGVWaWV3fFBTQXNzZXR8QWxlcnQnKQpmb3IgbiBpbiBzb3J0ZWQoY2xhc3Nlcyk6CiAgICBpZiBrdy5zZWFyY2gobik6CiAgICAgICAgYyA9IGNsYXNzZXNbbl0KICAgICAgICBwcmludCgiQ0xBU1MiLCBuLCAibm1ldGgiLCBsZW4oY1snbWV0aG9kcyddKSkKICAgICAgICBmb3Igbm0sIHR5LCBpbXAgaW4gY1snbWV0aG9kcyddOgogICAgICAgICAgICBpZiByZS5zZWFyY2gocidsYXlvdXR8aWNvbnxJY29ufHNldEljb258c2l6ZVRoYXRGaXRzfHJlZnJlc2h8aW5pdHxjZWxsRm9yfGhlaWdodCcsIG5tKToKICAgICAgICAgICAgICAgIHByaW50KCIgICBNIiwgbm0sICJ8IiwgdHksICJ8IGltcCIsIGhleChpbXApKQoKaW1wb3J0IHNodXRpbApPQkogPSBzaHV0aWwud2hpY2goJ2xsdm0tb2JqZHVtcCcpIG9yICcvdXNyL2Jpbi9sbHZtLW9iamR1bXAnCnRyeToKICAgIE9CSiA9IHN1YnByb2Nlc3MuY2hlY2tfb3V0cHV0KFsneGNydW4nLCAnLWYnLCAnbGx2bS1vYmpkdW1wJ10pLmRlY29kZSgpLnN0cmlwKCkKZXhjZXB0IEV4Y2VwdGlvbjoKICAgIHBhc3MKZGVmIGRpc2FzbShjbmFtZSwgc2VsX3JlLCBtYXhieXRlcz0weDYwMCk6CiAgICBjID0gY2xhc3Nlcy5nZXQoY25hbWUpCiAgICBpZiBub3QgYzoKICAgICAgICBwcmludCgiTk8gQ0xBU1MiLCBjbmFtZSk7IHJldHVybgogICAgZm9yIG5tLCB0eSwgaW1wIGluIGNbJ21ldGhvZHMnXToKICAgICAgICBpZiBub3QgcmUuc2VhcmNoKHNlbF9yZSwgbm0pIG9yIG5vdCBpbXA6IGNvbnRpbnVlCiAgICAgICAgcHJpbnQoIiMjIyBESVNBU00iLCBjbmFtZSwgbm0sIGhleChpbXApKQogICAgICAgIHMgPSBtYXgoMCwgaW1wIC0gMHg0MCkKICAgICAgICByID0gc3VicHJvY2Vzcy5ydW4oW09CSiwgJy1kJywgJy0tbm8tc2hvdy1yYXctaW5zbicsICctLXN0YXJ0LWFkZHJlc3M9JWQnICUgaW1wLCAnLS1zdG9wLWFkZHJlc3M9JWQnICUgKGltcCArIG1heGJ5dGVzKSwgcGF0aF0sIHN0ZG91dD1zdWJwcm9jZXNzLlBJUEUsIHN0ZGVycj1zdWJwcm9jZXNzLlNURE9VVCkuc3Rkb3V0LmRlY29kZShlcnJvcnM9J2lnbm9yZScpCiAgICAgICAgcHJpbnQoJ1xuJy5qb2luKHIuc3BsaXRsaW5lcygpWzozMDBdKSkKCmRpc2FzbSgnUFNUYWJsZUNlbGwnLCByJ15sYXlvdXRTdWJ2aWV3cyQnLCAweDgwMCkKZGlzYXNtKCdQU1RhYmxlQ2VsbCcsIHInXnNldEljb246JCcsIDB4NDAwKQpkaXNhc20oJ1BTVGFibGVDZWxsJywgcideaWNvbkltYWdlVmlldyQnLCAweDE4MCkKZm9yIGNuYW1lIGluIGNsYXNzZXM6CiAgICBpZiBjbmFtZS5zdGFydHN3aXRoKCdQU1RhYmxlQ2VsbCcpIGFuZCBjbmFtZSAhPSAnUFNUYWJsZUNlbGwnOgogICAgICAgIGRpc2FzbShjbmFtZSwgcidebGF5b3V0U3Vidmlld3MkJywgMHg2MDApCiAgICBpZiByZS5zZWFyY2gocidCYXR0ZXJ5fFVzYWdlJywgY25hbWUpOgogICAgICAgIGRpc2FzbShjbmFtZSwgcideKGxheW91dFN1YnZpZXdzfHNldEljb246fHJlZnJlc2hDZWxsQ29udGVudHNXaXRoU3BlY2lmaWVyOnxzaXplVGhhdEZpdHM6KSQnLCAweDUwMCkK" | base64 -d > /tmp/rev3.py
+          for f in $(find /tmp/out -type f); do
+            echo "###### FILE $f" >> /tmp/res/dump.txt
+            python3 /tmp/rev3.py "$f" >> /tmp/res/dump.txt 2>&1 || true
+          done
+          wc -c /tmp/res/dump.txt >> /tmp/res/dump.txt
+
+      - name: push to branch
+        if: always()
+        run: |
+          wc -c /tmp/res/dump.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan rev3 2>/dev/null || git checkout --orphan rev3
+          git rm -rf --cached . >/dev/null 2>&1 || true
+          find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp /tmp/res/dump.txt ./prefs-rev3.txt
+          git add prefs-rev3.txt
+          git commit -m "rev preferences table cell 3"
+          git push --force origin HEAD:refs/heads/rev3
