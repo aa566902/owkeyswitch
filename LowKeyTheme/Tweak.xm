@@ -31,7 +31,7 @@ extern char **environ;
 // 自定义图标（长按抖动后双击替换）
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 
-#define LKT_VERSION           "1.7.135"
+#define LKT_VERSION           "1.7.136"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -695,7 +695,7 @@ static void LKTShareIconTraceAdd(NSString *line) {
     if (line.length > 900) line = [line substringToIndex:900];
     @synchronized(gStats) {
         if (!gShareIconTrace) gShareIconTrace = [NSMutableArray array];
-        if (gShareIconTrace.count >= 80) return;
+        if (gShareIconTrace.count >= 120) [gShareIconTrace removeObjectsInRange:NSMakeRange(0, 40)];
         [gShareIconTrace addObject:line];
     }
     if (!gCoreProc) {
@@ -730,7 +730,9 @@ static void LKTShareIconCallTrace(NSString *hook, NSInteger format, NSString *bi
 }
 static void LKTShareThemeTrace(NSString *bid) {
     if (!gShareTraceEnabled || bid.length == 0) return;
-    NSString *hookName = tLKTCurrentHook ? [NSString stringWithUTF8String:tLKTCurrentHook] : @"?";
+    // v1.7.136：只记录经由取图 hook 命中的主题图标；桌面/设置批量加载的 via=? 噪音会挤爆 120 条预算
+    if (!tLKTCurrentHook) return;
+    NSString *hookName = [NSString stringWithUTF8String:tLKTCurrentHook];
     NSString *key = [NSString stringWithFormat:@"T|%@|%@|%ld", bid, hookName, (long)tLKTCurrentFmt];
     static NSMutableSet<NSString *> *sSeenT = nil;
     @synchronized(gStats) {
@@ -4601,6 +4603,8 @@ static BOOL LKTIsExtensionBundleID(NSString *bid) {
         for (NSString *k in keys) {
             if ([low rangeOfString:k].location != NSNotFound) { ext = YES; break; }
         }
+        if (!ext && ([low rangeOfString:@"extension"].location != NSNotFound ||
+                     [low rangeOfString:@"plugin"].location != NSNotFound)) ext = YES;
         if (!ext && ([low hasSuffix:@".extension"] || [low hasSuffix:@".share"] ||
                      [low rangeOfString:@".share."].location != NSNotFound)) ext = YES;
         if (!ext && [low hasPrefix:@"com.apple.uiactivity"]) ext = YES;
@@ -4796,6 +4800,144 @@ static NSArray<NSString *> *LKTActivityIdentifierCandidates(id obj) {
         if (ivars) free(ivars);
     } @catch (NSException *e) { (void)e; }
     return out;
+}
+
+// ================= v1.7.136：_iconForResourceProxy: 代理对象识别 =================
+// 1.7.135 诊断确认：iOS 26 分享面板在发起 App 进程内直接调用
+//   +[UIImage _iconForResourceProxy:format:]（WorkBuddy 分享时 format=3 和 6 各一次）。
+// 传入的代理对象对 bundleIdentifier 的 KVC 取值为空（bid=-），导致主题替换完全没发生。
+// 这里用 显式 key / 对象图遍历 / ivar 反射 / description 文本正则 多路提取标识。
+static NSString *LKTFirstBundleIDInText(NSString *s) {
+    if (![s isKindOfClass:[NSString class]] || s.length == 0) return nil;
+    static NSRegularExpression *re = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        re = [NSRegularExpression regularExpressionWithPattern:@"[A-Za-z0-9_\\-]+(?:\\.[A-Za-z0-9_\\-]+)+"
+                                                       options:0 error:NULL];
+    });
+    NSArray<NSTextCheckingResult *> *ms = [re matchesInString:s options:0 range:NSMakeRange(0, s.length)];
+    NSCharacterSet *letters = [NSCharacterSet letterCharacterSet];
+    for (NSTextCheckingResult *m in ms) {
+        NSString *t = [s substringWithRange:m.range];
+        if ([t rangeOfCharacterFromSet:letters].location == NSNotFound) continue;
+        if ([t rangeOfString:@"0x"].location != NSNotFound) continue;
+        if ([t rangeOfString:@"UIKit."].location != NSNotFound) continue;
+        if ([t rangeOfString:@"Foundation."].location != NSNotFound) continue;
+        return t;
+    }
+    return nil;
+}
+static NSArray<NSString *> *LKTProxyIdentCandidates(id proxy) {
+    NSMutableArray<NSString *> *out = [NSMutableArray array];
+    if (!proxy) return out;
+    if ([proxy isKindOfClass:[NSString class]]) {
+        LKTAddActivityIdentString((NSString *)proxy, out);
+        return out;
+    }
+    static NSArray<NSString *> *keys = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        keys = @[@"bundleIdentifier", @"_bundleIdentifier", @"bundleID", @"_bundleID",
+                 @"applicationIdentifier", @"_applicationIdentifier", @"identifier",
+                 @"iconIdentifier", @"containingBundleIdentifier", @"bundlePath",
+                 @"_bundlePath", @"bundleURL", @"localizedName", @"applicationProxy",
+                 @"_applicationProxy", @"extensionRecord", @"pluginKitProxy",
+                 @"proxy", @"_proxy", @"bundleProxy"];
+    });
+    for (NSString *k in keys) {
+        @try {
+            id v = [proxy valueForKey:k];
+            if (!v || v == proxy) continue;
+            if ([v isKindOfClass:[NSString class]]) {
+                LKTAddActivityIdentString((NSString *)v, out);
+            } else if ([v isKindOfClass:[NSURL class]]) {
+                LKTAddActivityIdentString(((NSURL *)v).path, out);
+            } else if (![v isKindOfClass:[NSNumber class]] && ![v isKindOfClass:[UIImage class]]) {
+                LKTAddActivityIdentValue(v, out, 1);
+            }
+        } @catch (NSException *e) { (void)e; }
+    }
+    @try {
+        NSString *desc = [proxy description];
+        if (desc.length) {
+            NSString *tid = LKTFirstBundleIDInText(desc);
+            if (tid.length && ![out containsObject:tid]) [out addObject:tid];
+        }
+    } @catch (NSException *e) { (void)e; }
+    @try {
+        for (NSString *s2 in LKTActivityIdentifierCandidates(proxy)) {
+            if ([s2 isKindOfClass:[NSString class]] && s2.length && ![out containsObject:s2]) [out addObject:s2];
+        }
+    } @catch (NSException *e) { (void)e; }
+    // 类链 ivar 反射：处理没有 KVC 属性、只有 _bundleIdentifier / _bundleProxy 之类槽位的私有代理
+    @try {
+        Class c = [proxy class];
+        int lvl = 0;
+        while (c && c != [NSObject class] && lvl < 4) {
+            unsigned int ic = 0;
+            Ivar *ivars = class_copyIvarList(c, &ic);
+            for (unsigned int i = 0; i < ic; i++) {
+                const char *iname = ivar_getName(ivars[i]);
+                if (!iname) continue;
+                NSString *ns = [NSString stringWithUTF8String:iname];
+                NSString *low = ns.lowercaseString ?: @"";
+                if ([low rangeOfString:@"bundle"].location == NSNotFound &&
+                    [low rangeOfString:@"ident"].location == NSNotFound &&
+                    [low rangeOfString:@"proxy"].location == NSNotFound &&
+                    [low rangeOfString:@"app"].location == NSNotFound) continue;
+                @try {
+                    id v = [proxy valueForKey:ns];
+                    if (!v || v == proxy) continue;
+                    if ([v isKindOfClass:[NSString class]]) LKTAddActivityIdentString((NSString *)v, out);
+                    else if ([v isKindOfClass:[NSURL class]]) LKTAddActivityIdentString(((NSURL *)v).path, out);
+                    else if (![v isKindOfClass:[NSNumber class]] && ![v isKindOfClass:[UIImage class]])
+                        LKTAddActivityIdentValue(v, out, 1);
+                } @catch (NSException *e) { (void)e; }
+            }
+            if (ivars) free(ivars);
+            c = class_getSuperclass(c);
+            lvl++;
+        }
+    } @catch (NSException *e) { (void)e; }
+    return out;
+}
+static BOOL LKTProxyLooksLikeExtension(id proxy, NSArray<NSString *> *ids) {
+    NSString *cn = (NSStringFromClass([proxy class]) ?: @"").lowercaseString;
+    if ([cn rangeOfString:@"plugin"].location != NSNotFound ||
+        [cn rangeOfString:@"extension"].location != NSNotFound) return YES;
+    if (ids.count && LKTIsExtensionBundleID(ids.firstObject)) return YES;
+    return NO;
+}
+static void LKTShareProxyTrace(id proxy, NSInteger format, NSArray<NSString *> *ids) {
+    if (!gShareTraceEnabled) return;
+    NSString *cn = NSStringFromClass([proxy class]) ?: @"?";
+    NSString *ds = @"";
+    @try { ds = [proxy description] ?: @""; } @catch (NSException *e) { (void)e; }
+    if (ds.length > 180) ds = [ds substringToIndex:180];
+    NSString *joined = ids.count ? [ids componentsJoinedByString:@"|"] : @"(none)";
+    if (joined.length > 180) joined = [joined substringToIndex:180];
+    NSString *key = [NSString stringWithFormat:@"P|%ld|%@|%@", (long)format, cn, joined];
+    static NSMutableSet<NSString *> *sSeenP = nil;
+    @synchronized(gStats) {
+        if (!sSeenP) sSeenP = [NSMutableSet set];
+        if ([sSeenP containsObject:key]) return;
+        if (sSeenP.count > 200) [sSeenP removeAllObjects];
+        [sSeenP addObject:key];
+    }
+    NSMutableArray<NSString *> *fr = [NSMutableArray array];
+    @try {
+        NSArray<NSString *> *syms = [NSThread callStackSymbols];
+        for (NSString *l in syms) {
+            if ([l rangeOfString:@"LowKeyTheme"].location != NSNotFound ||
+                [l rangeOfString:@"LKTShare"].location != NSNotFound ||
+                [l rangeOfString:@"callStackSymbols"].location != NSNotFound) continue;
+            [fr addObject:LKTShortStackFrame(l)];
+            if (fr.count >= 5) break;
+        }
+    } @catch (NSException *e) { (void)e; }
+    LKTShareIconTraceAdd([NSString stringWithFormat:@"%@ PROXY fmt=%ld cls=%@ ids=[%@] desc=%@ F=%@ proc=%@",
+                          LKTShareTraceTS(), (long)format, cn, joined, ds,
+                          [fr componentsJoinedByString:@">"], gProcName ?: @"-"]);
 }
 
 // ================= 自定义图标编辑（v1.7.38，SpringBoard） =================
@@ -5791,37 +5933,40 @@ static void LKTFixSearchPillIconsInView(UIView *v, int depth) {
 }
 // v1.7.49：分享面板/扩展通过 LSApplicationProxy 取宿主 App 图标时也返回主题图标
 + (UIImage *)_iconForResourceProxy:(id)proxy format:(int)format {
-    // v1.7.133：format>=8 按调用栈/原生图尺寸区分顶部应用行与应用动作字形。
-    NSString *rbid = nil;
-    @try {
-        id bv = [proxy valueForKey:@"bundleIdentifier"];
-        if ([bv isKindOfClass:[NSString class]]) rbid = (NSString *)bv;
-    } @catch (NSException *e) { (void)e; }
+    // v1.7.136：代理对象多路提取 bundleID（旧版 KVC bundleIdentifier 为空导致整条路径失效）
+    NSArray<NSString *> *ids = nil;
+    @try { ids = LKTProxyIdentCandidates(proxy); } @catch (NSException *e) { ids = nil; }
+    NSString *rbid = ids.firstObject;
     if (tLKTInHook || tLKTActionIconPath) {
         LKTShareIconCallTrace(@"resProxy:guarded", format, rbid);
         LKTShareGuardTrace(@"resProxy", format, rbid, tLKTActionIconPath);
         return %orig;
     }
     LKTShareIconCallTrace(@"resProxy", format, rbid);
+    LKTShareProxyTrace(proxy, format, ids);
     LKTHookTagGuard _tagGuard("resProxy", format);
-    if (LKTIsExtensionBundleID(rbid)) {
+    if (LKTProxyLooksLikeExtension(proxy, ids)) {
         return %orig;
     }
     LKTStat([NSString stringWithFormat:@"ui.resProxyFmtSeen%ld:", (long)format], YES);
     if (format >= 8) {
         UIImage *preOrig = nil;
         @try { preOrig = %orig; } @catch (NSException *e) { preOrig = nil; }
-        if (LKTShareBigFormatShouldBypass(preOrig, format, @"resProxy", nil)) {
+        if (LKTShareBigFormatShouldBypass(preOrig, format, @"resProxy", rbid)) {
             LKTStat([NSString stringWithFormat:@"ui.resProxyFmtSkip%ld:", (long)format], YES);
             return preOrig;
         }
     }
     LKTReentryGuard _lktGuard;
     LKTNoProbeGuard _lktNoProbe;
-    if (gEnabled && !tLKTLoading && !gPanelBypass) {
-        NSString *bid = nil;
-        @try { bid = [proxy valueForKey:@"bundleIdentifier"]; } @catch (NSException *e) { (void)e; }
-        UIImage *t = LKTThemedAppIconForIdentifier(bid);
+    if (gEnabled && !tLKTLoading && !gPanelBypass && ids.count) {
+        UIImage *t = nil;
+        for (NSString *ident in ids) {
+            if (![ident isKindOfClass:[NSString class]] || ident.length == 0) continue;
+            if (LKTIsExtensionBundleID(ident)) continue;
+            t = LKTThemedAppIconForIdentifier(ident);
+            if (t) break;
+        }
         LKTStat(@"ui.iconForResourceProxy:", t != nil);
         if (t) {
             if (gLightProcess) {
