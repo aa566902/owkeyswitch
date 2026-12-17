@@ -704,7 +704,8 @@ static BOOL LKTShareBigFormatShouldBypass(UIImage *orig, NSInteger format, NSStr
     static dispatch_once_t sOnce;
     dispatch_once(&sOnce, ^{
         topKeys = @[@"_activityImageForApplication", @"APWUtil", @"ApplicationExtensionDiscovery",
-                    @"SuggestedApp", @"AppPrediction", @"ShareSheetApp", @"AppIconRow", @"appRow"];
+                    @"SuggestedApp", @"AppSuggestion", @"AppPrediction",
+                    @"Proactive", @"ATX", @"ShareSheetApp", @"AppIconRow", @"appRow"];
         actionKeys = @[@"_UIActivityBundleHelper", @"UIActivityBundleImageConfiguration",
                        @"ApplicationExtensionActivity", @"ExtensionActivity", @"BundleHelper",
                        @"imageForApplicationIconFormat", @"fetchedImage", @"_activityImage",
@@ -732,13 +733,14 @@ static BOOL LKTShareBigFormatShouldBypass(UIImage *orig, NSInteger format, NSStr
         }
     } @catch (NSException *e) { (void)e; }
     BOOL bypass = YES;
-    NSString *why = @"default";
-    if (topHint && !actionHint) { bypass = NO; why = @"top"; }
-    else if (actionHint) { bypass = YES; why = @"action"; }
-    else if (!orig) { bypass = YES; why = @"nilOrig"; }
+    NSString *why = @"defaultNative";
+    // v1.7.133：保守策略——默认保持 1.7.132 的原生放行（动作行已修好，不能回退成黑块）；
+    // 只有调用栈明确命中「顶部应用行」标记且不含动作行标记时，才改走主题替换恢复顶部图标。
+    if (topHint && !actionHint) { bypass = NO; why = @"topHintTheme"; }
+    else if (actionHint) { bypass = YES; why = @"actionHintNative"; }
     else if (tmpl) { bypass = YES; why = @"origTemplate"; }
     else if (small) { bypass = YES; why = @"origSmall"; }
-    else { bypass = NO; why = @"origBigNoHint"; }
+    else { bypass = YES; why = @"bigNoHintNative"; }
     NSString *line = [NSString stringWithFormat:@"%@ fmt=%ld bid=%@ by=%d why=%@ sz=%.0fx%.0f tm=%d th=%d ah=%d F=%@",
                       hook ?: @"?", (long)format, bid ?: @"-", bypass ? 1 : 0, why,
                       orig ? orig.size.width : 0.0, orig ? orig.size.height : 0.0,
