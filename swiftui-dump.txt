@@ -1,0 +1,907 @@
+== CoreUI sections ==
+  sectname __text
+   segname __TEXT
+      addr 0x000000019fd61dbc
+      size 0x000000000009a20c
+    offset 7612
+--
+  sectname __const
+   segname __TEXT
+      addr 0x000000019fe05de0
+      size 0x00000000000044f8
+    offset 679392
+--
+  sectname __const
+   segname __DATA_CONST
+      addr 0x00000001d6789558
+      size 0x000000000000dfa8
+    offset 1000320
+--
+  sectname __const
+   segname __AUTH_CONST
+      addr 0x00000001e07a1710
+      size 0x0000000000002230
+    offset 1114112
+000000019fd75ce0 t ___csiCompressImageProviderCopyImageBlockSetWithOptions
+000000019fd77180 t ___csiCompressImageProviderCopyIOSurfaceWithOptions
+00000001e07a34a8 s _csiCompressDataProviderCallbacks
+00000001e07a34f0 s _csiCompressImageProviderCallbacks
+== CoreGraphics sections ==
+  sectname __text
+   segname __TEXT
+      addr 0x00000001889c36c8
+      size 0x00000000004077f8
+    offset 5832
+--
+  sectname __stubs
+   segname __TEXT
+      addr 0x0000000188dcd460
+      size 0x0000000000000018
+    offset 4240480
+--
+  sectname __const
+   segname __TEXT
+      addr 0x0000000188dcd540
+      size 0x00000000001c24d6
+    offset 4240704
+--
+  sectname __const
+   segname __DATA_CONST
+      addr 0x00000001dc042b50
+      size 0x000000000002e8b8
+    offset 6357536
+--
+  sectname __const
+   segname __AUTH_CONST
+      addr 0x00000001de7a7cb0
+      size 0x000000000000d750
+    offset 6553600
+00000001889f5f1c t _CGPropertiesGetProperty
+== SwiftUI sections ==
+  sectname __text
+   segname __TEXT
+      addr 0x000000018a7c0508
+      size 0x00000000015e40a0
+    offset 13576
+--
+  sectname __const
+   segname __TEXT
+      addr 0x000000018bdd8f30
+      size 0x0000000000111eb0
+    offset 23183152
+--
+  sectname __const
+   segname __DATA_CONST
+      addr 0x00000001dc073a80
+      size 0x0000000000001f88
+    offset 26551640
+--
+  sectname __const
+   segname __AUTH_CONST
+      addr 0x00000001de7bcfa0
+      size 0x00000000000ea150
+    offset 26708128
+### CoreUI csiCompress func (CoreUI off=0x12184 base=0x000000019fd60000)
+## CoreUI imageOffset=0x12184 addr=0x19fd72184
+
+/tmp/out/CoreUI:	file format mach-o arm64
+
+Disassembly of section __TEXT,__text:
+
+000000019fd71e9c <-[CUINamedRenditionInfo setAttributePresent:withValue:]>:
+19fd71f2c:     	b.eq	0x19fd72288 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x3ec>
+19fd71f30:     	b	0x19fd72390 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x4f4>
+19fd71f34:     	cmp	w3, #0x0
+19fd71f38:     	cset	w3, ne
+19fd71f3c:     	ldr	w9, [x8, #0x8]
+19fd71f40:     	cbz	w9, 0x19fd71ed0 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x34>
+19fd71f44:     	mov	w10, #0x0               ; =0
+19fd71f48:     	mov	x1, x3
+19fd71f4c:     	add	x11, x8, w10, uxtw #2
+19fd71f50:     	ldr	w11, [x11, #0xc]
+19fd71f54:     	cmp	w11, w2
+19fd71f58:     	b.eq	0x19fd71f70 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0xd4>
+19fd71f5c:     	add	w10, w10, #0x1
+19fd71f60:     	add	w1, w1, #0x20
+19fd71f64:     	cmp	w9, w10
+19fd71f68:     	b.ne	0x19fd71f4c <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0xb0>
+19fd71f6c:     	b	0x19fd71ed0 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x34>
+19fd71f70:     	cmp	w10, #0x21
+19fd71f74:     	b.lt	0x19fd71f94 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0xf8>
+19fd71f78:     	mov	w8, w3
+19fd71f7c:     	stp	x2, x8, [sp]
+19fd71f80:     	adrp	x1, 0x19fe0d000 <_write+0x19fe0d000>
+19fd71f84:     	add	x1, x1, #0xea0
+19fd71f88:     	mov	w0, #0x4                ; =4
+19fd71f8c:     	bl	0x19fd78c4c <__CUILog>
+19fd71f90:     	b	0x19fd71ed0 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x34>
+19fd71f94:     	tbnz	w1, #0x1f, 0x19fd71ed0 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x34>
+19fd71f98:     	ldr	x0, [x0, #0x8]
+19fd71f9c:     	ldp	x29, x30, [sp, #0x10]
+19fd71fa0:     	add	sp, sp, #0x20
+19fd71fa4:     	autibsp
+19fd71fa8:     	eor	x16, x30, x30, lsl #1
+19fd71fac:     	tbz	x16, #0x3e, 0x19fd71fb4 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x118>
+19fd71fb0:     	brk	#0xc471
+19fd71fb4:     	b	0x19fd81908 <_CUIBitVectorSetBit>
+19fd71fb8:     	cmp	w3, #0x86f
+19fd71fbc:     	b.gt	0x19fd71fe8 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x14c>
+19fd71fc0:     	cmp	w3, #0x1f5
+19fd71fc4:     	b.gt	0x19fd72088 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x1ec>
+19fd71fc8:     	cmp	w3, #0x17f
+19fd71fcc:     	b.gt	0x19fd720fc <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x260>
+19fd71fd0:     	cmp	w3, #0x13f
+19fd71fd4:     	b.gt	0x19fd72204 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x368>
+19fd71fd8:     	cbz	w3, 0x19fd71f3c <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0xa0>
+19fd71fdc:     	cmp	w3, #0xa3
+19fd71fe0:     	b.eq	0x19fd72328 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x48c>
+19fd71fe4:     	b	0x19fd72398 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x4fc>
+19fd71fe8:     	cmp	w3, #0x9e3
+19fd71fec:     	b.gt	0x19fd720ac <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x210>
+19fd71ff0:     	cmp	w3, #0x923
+19fd71ff4:     	b.gt	0x19fd7211c <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x280>
+19fd71ff8:     	cmp	w3, #0x8b9
+19fd71ffc:     	b.gt	0x19fd72224 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x388>
+19fd72000:     	cmp	w3, #0x870
+19fd72004:     	b.eq	0x19fd72368 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x4cc>
+19fd72008:     	cmp	w3, #0x8b0
+19fd7200c:     	b.eq	0x19fd72360 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x4c4>
+19fd72010:     	b	0x19fd72398 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x4fc>
+19fd72014:     	cmp	w3, #0x681
+19fd72018:     	b.eq	0x19fd72150 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x2b4>
+19fd7201c:     	cmp	w3, #0x7ac
+19fd72020:     	b.eq	0x19fd722b4 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x418>
+19fd72024:     	cmp	w3, #0x8ba
+19fd72028:     	b.eq	0x19fd7223c <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x3a0>
+19fd7202c:     	b	0x19fd72390 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x4f4>
+19fd72030:     	cmp	w3, #0x2d0
+19fd72034:     	b.eq	0x19fd721fc <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x360>
+19fd72038:     	cmp	w3, #0xf00
+19fd7203c:     	b.ne	0x19fd72390 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x4f4>
+19fd72040:     	mov	w3, #0x7                ; =7
+19fd72044:     	b	0x19fd71f3c <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0xa0>
+19fd72048:     	sub	x9, x1, #0x1
+19fd7204c:     	cmp	x9, #0x1
+19fd72050:     	b.hi	0x19fd72390 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x4f4>
+19fd72054:     	cmp	w3, #0x953
+19fd72058:     	b.gt	0x19fd720d0 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x234>
+19fd7205c:     	cmp	w3, #0x86f
+19fd72060:     	b.gt	0x19fd721ac <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x310>
+19fd72064:     	cmp	w3, #0x238
+19fd72068:     	b.le	0x19fd72310 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x474>
+19fd7206c:     	cmp	w3, #0x239
+19fd72070:     	b.eq	0x19fd722f8 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x45c>
+19fd72074:     	cmp	w3, #0x23a
+19fd72078:     	b.eq	0x19fd72254 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x3b8>
+19fd7207c:     	cmp	w3, #0x700
+19fd72080:     	b.eq	0x19fd72308 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x46c>
+19fd72084:     	b	0x19fd72390 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x4f4>
+19fd72088:     	cmp	w3, #0x2cf
+19fd7208c:     	b.gt	0x19fd72138 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x29c>
+19fd72090:     	cmp	w3, #0x238
+19fd72094:     	b.gt	0x19fd72244 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x3a8>
+19fd72098:     	cmp	w3, #0x1f6
+19fd7209c:     	b.eq	0x19fd721a4 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x308>
+19fd720a0:     	cmp	w3, #0x238
+19fd720a4:     	b.eq	0x19fd72320 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x484>
+19fd720a8:     	b	0x19fd72398 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x4fc>
+19fd720ac:     	cmp	w3, #0xad9
+19fd720b0:     	b.gt	0x19fd72158 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x2bc>
+19fd720b4:     	cmp	w3, #0xa7f
+19fd720b8:     	b.gt	0x19fd7225c <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x3c0>
+19fd720bc:     	cmp	w3, #0x9e4
+19fd720c0:     	b.eq	0x19fd722d8 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x43c>
+19fd720c4:     	cmp	w3, #0x9fc
+19fd720c8:     	b.eq	0x19fd722e0 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x444>
+19fd720cc:     	b	0x19fd72398 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x4fc>
+19fd720d0:     	cmp	w3, #0xaab
+19fd720d4:     	b.gt	0x19fd721d4 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x338>
+19fd720d8:     	cmp	w3, #0x9e3
+19fd720dc:     	b.le	0x19fd72330 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x494>
+19fd720e0:     	cmp	w3, #0x9e4
+19fd720e4:     	b.eq	0x19fd722d8 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x43c>
+19fd720e8:     	cmp	w3, #0x9fc
+19fd720ec:     	b.eq	0x19fd722e0 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x444>
+19fd720f0:     	cmp	w3, #0xa80
+19fd720f4:     	b.eq	0x19fd72300 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x464>
+19fd720f8:     	b	0x19fd72390 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x4f4>
+19fd720fc:     	cmp	w3, #0x1ad
+19fd72100:     	b.gt	0x19fd72270 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x3d4>
+19fd72104:     	cmp	w3, #0x180
+19fd72108:     	b.eq	0x19fd7218c <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x2f0>
+19fd7210c:     	cmp	w3, #0x186
+19fd72110:     	b.ne	0x19fd72398 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x4fc>
+19fd72114:     	mov	w3, #0xe                ; =14
+19fd72118:     	b	0x19fd71f3c <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0xa0>
+19fd7211c:     	cmp	w3, #0x953
+19fd72120:     	b.gt	0x19fd72290 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x3f4>
+19fd72124:     	cmp	w3, #0x924
+19fd72128:     	b.eq	0x19fd722e8 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x44c>
+19fd7212c:     	cmp	w3, #0x938
+19fd72130:     	b.eq	0x19fd721cc <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x330>
+19fd72134:     	b	0x19fd72398 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x4fc>
+19fd72138:     	cmp	w3, #0x6ff
+19fd7213c:     	b.gt	0x19fd722a4 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x408>
+19fd72140:     	cmp	w3, #0x2d0
+19fd72144:     	b.eq	0x19fd721fc <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x360>
+19fd72148:     	cmp	w3, #0x681
+19fd7214c:     	b.ne	0x19fd72398 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x4fc>
+19fd72150:     	mov	w3, #0x1f               ; =31
+19fd72154:     	b	0x19fd71f3c <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0xa0>
+19fd72158:     	cmp	w3, #0xeff
+19fd7215c:     	b.gt	0x19fd722bc <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x420>
+19fd72160:     	cmp	w3, #0xada
+19fd72164:     	b.eq	0x19fd72380 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x4e4>
+19fd72168:     	cmp	w3, #0xaec
+19fd7216c:     	b.eq	0x19fd722f0 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x454>
+19fd72170:     	b	0x19fd72398 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x4fc>
+19fd72174:     	cmp	w3, #0x140
+19fd72178:     	b.eq	0x19fd7221c <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x380>
+19fd7217c:     	cmp	w3, #0x154
+19fd72180:     	b.eq	0x19fd72214 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x378>
+19fd72184:     	cmp	w3, #0x180
+19fd72188:     	b.ne	0x19fd72390 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x4f4>
+19fd7218c:     	mov	w3, #0x9                ; =9
+19fd72190:     	b	0x19fd71f3c <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0xa0>
+19fd72194:     	cmp	w3, #0x1e4
+19fd72198:     	b.eq	0x19fd72280 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x3e4>
+19fd7219c:     	cmp	w3, #0x1f6
+19fd721a0:     	b.ne	0x19fd72390 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x4f4>
+19fd721a4:     	mov	w3, #0x1c               ; =28
+19fd721a8:     	b	0x19fd71f3c <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0xa0>
+19fd721ac:     	cmp	w3, #0x8d9
+19fd721b0:     	b.le	0x19fd72350 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x4b4>
+19fd721b4:     	cmp	w3, #0x8da
+19fd721b8:     	b.eq	0x19fd72234 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x398>
+19fd721bc:     	cmp	w3, #0x924
+19fd721c0:     	b.eq	0x19fd722e8 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x44c>
+19fd721c4:     	cmp	w3, #0x938
+19fd721c8:     	b.ne	0x19fd72390 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x4f4>
+19fd721cc:     	mov	w3, #0x14               ; =20
+19fd721d0:     	b	0x19fd71f3c <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0xa0>
+19fd721d4:     	cmp	w3, #0xaeb
+19fd721d8:     	b.le	0x19fd72370 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x4d4>
+19fd721dc:     	cmp	w3, #0xaec
+19fd721e0:     	b.eq	0x19fd722f0 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x454>
+19fd721e4:     	cmp	w3, #0xbd0
+19fd721e8:     	b.eq	0x19fd721fc <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x360>
+19fd721ec:     	mov	w9, #0x7e91             ; =32401
+19fd721f0:     	cmp	w3, w9
+19fd721f4:     	b.eq	0x19fd722d0 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x434>
+19fd721f8:     	b	0x19fd72390 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x4f4>
+19fd721fc:     	mov	w3, #0x6                ; =6
+19fd72200:     	b	0x19fd71f3c <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0xa0>
+19fd72204:     	cmp	w3, #0x140
+19fd72208:     	b.eq	0x19fd7221c <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x380>
+19fd7220c:     	cmp	w3, #0x154
+19fd72210:     	b.ne	0x19fd72398 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x4fc>
+19fd72214:     	mov	w3, #0xd                ; =13
+19fd72218:     	b	0x19fd71f3c <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0xa0>
+19fd7221c:     	mov	w3, #0x8                ; =8
+19fd72220:     	b	0x19fd71f3c <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0xa0>
+19fd72224:     	cmp	w3, #0x8ba
+19fd72228:     	b.eq	0x19fd7223c <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x3a0>
+19fd7222c:     	cmp	w3, #0x8da
+19fd72230:     	b.ne	0x19fd72398 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x4fc>
+19fd72234:     	mov	w3, #0x19               ; =25
+19fd72238:     	b	0x19fd71f3c <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0xa0>
+19fd7223c:     	mov	w3, #0x1b               ; =27
+19fd72240:     	b	0x19fd71f3c <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0xa0>
+19fd72244:     	cmp	w3, #0x239
+19fd72248:     	b.eq	0x19fd722f8 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x45c>
+19fd7224c:     	cmp	w3, #0x23a
+19fd72250:     	b.ne	0x19fd72398 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x4fc>
+19fd72254:     	mov	w3, #0x3                ; =3
+19fd72258:     	b	0x19fd71f3c <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0xa0>
+19fd7225c:     	cmp	w3, #0xa80
+19fd72260:     	b.eq	0x19fd72300 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x464>
+19fd72264:     	cmp	w3, #0xaac
+19fd72268:     	b.eq	0x19fd72388 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x4ec>
+19fd7226c:     	b	0x19fd72398 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x4fc>
+19fd72270:     	cmp	w3, #0x1ae
+19fd72274:     	b.eq	0x19fd72288 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x3ec>
+19fd72278:     	cmp	w3, #0x1e4
+19fd7227c:     	b.ne	0x19fd72398 <-[CUINamedRenditionInfo setAttributePresent:withValue:]+0x4fc>
+19fd72280:     	mov	w3, #0x18               ; =24
+### CoreGraphics CGPropertiesGetProperty (CoreGraphics off=0x33f44 base=0x00000001889c2000)
+## CoreGraphics imageOffset=0x33f44 addr=0x1889f5f44
+
+/tmp/out/CoreGraphics:	file format mach-o arm64
+
+Disassembly of section __TEXT,__text:
+
+00000001889f5d18 <_CGFontGetGlyphIdentifiers>:
+1889f5d50:     	mvni.2s	v6, #0x80, lsl #24
+1889f5d54:     	movi.2s	v17, #0x80, lsl #24
+1889f5d58:     	adrp	x11, 0x188dce000 <_xmlXPathNewContext+0x188dce000>
+1889f5d5c:     	ldr	d18, [x11, #0x210]
+1889f5d60:     	mov	x11, #-0x3e20000000000000 ; =-4476578029606273024
+1889f5d64:     	ldp	d19, d21, [x8, #-0x8]
+1889f5d68:     	fmul	d20, d0, d19
+1889f5d6c:     	fmul	d22, d2, d21
+1889f5d70:     	fadd	d20, d20, d22
+1889f5d74:     	fadd	d22, d4, d20
+1889f5d78:     	fmul	d19, d1, d19
+1889f5d7c:     	fmul	d20, d3, d21
+1889f5d80:     	fadd	d19, d19, d20
+1889f5d84:     	fadd	d21, d5, d19
+1889f5d88:     	frintm	d20, d22
+1889f5d8c:     	frintm	d19, d21
+1889f5d90:     	ldrh	w12, [x0]
+1889f5d94:     	sturh	w12, [x10, #-0x2]
+1889f5d98:     	fsub	d22, d22, d20
+1889f5d9c:     	fmul	d22, d22, d7
+1889f5da0:     	fcvtzs	w12, d22
+1889f5da4:     	strb	w12, [x10]
+1889f5da8:     	fsub	d21, d21, d19
+1889f5dac:     	fmul	d21, d21, d16
+1889f5db0:     	fcvtzs	w12, d21
+1889f5db4:     	strb	w12, [x10, #0x1]
+1889f5db8:     	fcmp	d20, d18
+1889f5dbc:     	b.le	0x1889f5dc8 <_CGFontGetGlyphIdentifiers+0xb0>
+1889f5dc0:     	mov	w12, #0x7fffffff        ; =2147483647
+1889f5dc4:     	b	0x1889f5de0 <_CGFontGetGlyphIdentifiers+0xc8>
+1889f5dc8:     	fmov	d21, x11
+1889f5dcc:     	fcmp	d20, d21
+1889f5dd0:     	b.pl	0x1889f5ddc <_CGFontGetGlyphIdentifiers+0xc4>
+1889f5dd4:     	mov	w12, #-0x80000000       ; =-2147483648
+1889f5dd8:     	b	0x1889f5de0 <_CGFontGetGlyphIdentifiers+0xc8>
+1889f5ddc:     	fcvtzs	w12, d20
+1889f5de0:     	stur	w12, [x9, #-0x4]
+1889f5de4:     	fcmp	d19, d18
+1889f5de8:     	b.le	0x1889f5df4 <_CGFontGetGlyphIdentifiers+0xdc>
+1889f5dec:     	mov	w13, #0x7fffffff        ; =2147483647
+1889f5df0:     	b	0x1889f5e0c <_CGFontGetGlyphIdentifiers+0xf4>
+1889f5df4:     	fmov	d20, x11
+1889f5df8:     	fcmp	d19, d20
+1889f5dfc:     	b.pl	0x1889f5e08 <_CGFontGetGlyphIdentifiers+0xf0>
+1889f5e00:     	mov	w13, #-0x80000000       ; =-2147483648
+1889f5e04:     	b	0x1889f5e0c <_CGFontGetGlyphIdentifiers+0xf4>
+1889f5e08:     	fcvtzs	w13, d19
+1889f5e0c:     	str	w13, [x9], #0x8
+1889f5e10:     	fmov	s19, w12
+1889f5e14:     	mov.s	v19[1], w13
+1889f5e18:     	smin.2s	v6, v19, v6
+1889f5e1c:     	smax.2s	v17, v19, v17
+1889f5e20:     	add	x8, x8, #0x10
+1889f5e24:     	add	x0, x0, #0x2
+1889f5e28:     	add	x10, x10, #0x4
+1889f5e2c:     	subs	x3, x3, #0x1
+1889f5e30:     	b.ne	0x1889f5d64 <_CGFontGetGlyphIdentifiers+0x4c>
+1889f5e34:     	b	0x1889f5e40 <_CGFontGetGlyphIdentifiers+0x128>
+1889f5e38:     	mvni.2s	v6, #0x80, lsl #24
+1889f5e3c:     	movi.2s	v17, #0x80, lsl #24
+1889f5e40:     	sub.2s	v0, v17, v6
+1889f5e44:     	stp	d6, d0, [x7]
+1889f5e48:     	ret
+
+00000001889f5e4c <__ZN2CG19DisplayListRecorderD0Ev>:
+1889f5e4c:     	pacibsp
+1889f5e50:     	stp	x29, x30, [sp, #-0x10]!
+1889f5e54:     	mov	x29, sp
+1889f5e58:     	bl	0x188a11998 <__ZN2CG19DisplayListRecorderD2Ev>
+1889f5e5c:     	ldp	x29, x30, [sp], #0x10
+1889f5e60:     	autibsp
+1889f5e64:     	eor	x16, x30, x30, lsl #1
+1889f5e68:     	tbz	x16, #0x3e, 0x1889f5e70 <__ZN2CG19DisplayListRecorderD0Ev+0x24>
+1889f5e6c:     	brk	#0xc471
+1889f5e70:     	b	0x188dcc320 <_xmlXPathNewContext+0x188dcc320>
+
+00000001889f5e74 <_CGDataProviderUnlock>:
+1889f5e74:     	pacibsp
+1889f5e78:     	stp	x20, x19, [sp, #-0x20]!
+1889f5e7c:     	stp	x29, x30, [sp, #0x10]
+1889f5e80:     	add	x29, sp, #0x10
+1889f5e84:     	cbz	x0, 0x1889f5ecc <_CGDataProviderUnlock+0x58>
+1889f5e88:     	mov	x19, x0
+1889f5e8c:     	bl	0x18c90d010 <_objc_msgSend$stringWithUTF8String:+0x393c030>
+1889f5e90:     	mov	x20, x0
+1889f5e94:     	adrp	x8, 0x1da740000 <_CGGetTempDirPath.tempDirPath+0xe8>
+1889f5e98:     	ldr	x8, [x8, #0xe30]
+1889f5e9c:     	cmn	x8, #0x1
+1889f5ea0:     	b.ne	0x1889f5f04 <_CGDataProviderUnlock+0x90>
+1889f5ea4:     	adrp	x8, 0x1dd3e0000 <_RIPDataGetTypeID.data_type_id>
+1889f5ea8:     	ldr	x8, [x8, #0x9f0]
+1889f5eac:     	cmp	x20, x8
+1889f5eb0:     	b.ne	0x1889f5ecc <_CGDataProviderUnlock+0x58>
+1889f5eb4:     	ldr	x8, [x19, #0x98]
+1889f5eb8:     	cbz	x8, 0x1889f5ed4 <_CGDataProviderUnlock+0x60>
+1889f5ebc:     	ldr	x0, [x19, #0x18]
+1889f5ec0:     	blraaz	x8
+1889f5ec4:     	mov	x20, x0
+1889f5ec8:     	b	0x1889f5ee0 <_CGDataProviderUnlock+0x6c>
+1889f5ecc:     	mov	w20, #-0x1              ; =-1
+1889f5ed0:     	b	0x1889f5ee8 <_CGDataProviderUnlock+0x74>
+1889f5ed4:     	ldr	x8, [x19, #0x50]
+1889f5ed8:     	cbz	x8, 0x1889f5ef8 <_CGDataProviderUnlock+0x84>
+1889f5edc:     	mov	w20, #0x0               ; =0
+1889f5ee0:     	mov	x0, x19
+1889f5ee4:     	bl	0x18c90d250 <_objc_msgSend$stringWithUTF8String:+0x393c270>
+1889f5ee8:     	mov	x0, x20
+1889f5eec:     	ldp	x29, x30, [sp, #0x10]
+1889f5ef0:     	ldp	x20, x19, [sp], #0x20
+1889f5ef4:     	retab
+1889f5ef8:     	add	x0, x19, #0xb0
+1889f5efc:     	bl	0x188dccd60 <_xmlXPathNewContext+0x188dccd60>
+1889f5f00:     	b	0x1889f5ec4 <_CGDataProviderUnlock+0x50>
+1889f5f04:     	adrp	x0, 0x1da740000 <_CGGetTempDirPath.tempDirPath+0xe8>
+1889f5f08:     	add	x0, x0, #0xe30
+1889f5f0c:     	adrp	x1, 0x1de7ad000 <_CGPDFArrayGetTypeID.class+0x38>
+1889f5f10:     	add	x1, x1, #0xee8
+1889f5f14:     	bl	0x188dcc790 <_xmlXPathNewContext+0x188dcc790>
+1889f5f18:     	b	0x1889f5ea4 <_CGDataProviderUnlock+0x30>
+
+00000001889f5f1c <_CGPropertiesGetProperty>:
+1889f5f1c:     	pacibsp
+1889f5f20:     	stp	x22, x21, [sp, #-0x30]!
+1889f5f24:     	stp	x20, x19, [sp, #0x10]
+1889f5f28:     	stp	x29, x30, [sp, #0x20]
+1889f5f2c:     	add	x29, sp, #0x20
+1889f5f30:     	mov	x19, x1
+1889f5f34:     	mov	x20, x0
+1889f5f38:     	add	x21, x0, #0x4
+1889f5f3c:     	mov	x0, x21
+1889f5f40:     	bl	0x18c90e740 <_objc_msgSend$stringWithUTF8String:+0x393d760>
+1889f5f44:     	ldr	x0, [x20, #0x8]
+1889f5f48:     	mov	x1, x19
+1889f5f4c:     	bl	0x18c90cf80 <_objc_msgSend$stringWithUTF8String:+0x393bfa0>
+1889f5f50:     	mov	x19, x0
+1889f5f54:     	mov	x0, x21
+1889f5f58:     	bl	0x18c90e750 <_objc_msgSend$stringWithUTF8String:+0x393d770>
+1889f5f5c:     	mov	x0, x19
+1889f5f60:     	ldp	x29, x30, [sp, #0x20]
+1889f5f64:     	ldp	x20, x19, [sp, #0x10]
+1889f5f68:     	ldp	x22, x21, [sp], #0x30
+1889f5f6c:     	retab
+
+00000001889f5f70 <_CGFontNameTableRelease>:
+1889f5f70:     	cbz	x0, 0x1889f601c <_CGFontNameTableRelease+0xac>
+1889f5f74:     	pacibsp
+1889f5f78:     	stp	x20, x19, [sp, #-0x20]!
+1889f5f7c:     	stp	x29, x30, [sp, #0x10]
+1889f5f80:     	add	x29, sp, #0x10
+1889f5f84:     	mov	x19, x0
+1889f5f88:     	ldr	x0, [x0, #0x18]
+1889f5f8c:     	cbz	x0, 0x1889f5fa0 <_CGFontNameTableRelease+0x30>
+1889f5f90:     	ldr	x20, [x0, #0x8]
+1889f5f94:     	bl	0x188dcc900 <_xmlXPathNewContext+0x188dcc900>
+1889f5f98:     	mov	x0, x20
+1889f5f9c:     	cbnz	x20, 0x1889f5f90 <_CGFontNameTableRelease+0x20>
+1889f5fa0:     	ldr	x20, [x19, #0x10]
+1889f5fa4:     	cbz	x20, 0x1889f5fd0 <_CGFontNameTableRelease+0x60>
+1889f5fa8:     	ldr	x0, [x20]
+1889f5fac:     	bl	0x188dcc900 <_xmlXPathNewContext+0x188dcc900>
+1889f5fb0:     	ldr	x20, [x20, #0x8]
+1889f5fb4:     	cbnz	x20, 0x1889f5fa8 <_CGFontNameTableRelease+0x38>
+1889f5fb8:     	ldr	x0, [x19, #0x10]
+1889f5fbc:     	cbz	x0, 0x1889f5fd0 <_CGFontNameTableRelease+0x60>
+1889f5fc0:     	ldr	x20, [x0, #0x8]
+1889f5fc4:     	bl	0x188dcc900 <_xmlXPathNewContext+0x188dcc900>
+1889f5fc8:     	mov	x0, x20
+1889f5fcc:     	cbnz	x20, 0x1889f5fc0 <_CGFontNameTableRelease+0x50>
+1889f5fd0:     	ldr	x0, [x19, #0x38]
+1889f5fd4:     	cbz	x0, 0x1889f5fdc <_CGFontNameTableRelease+0x6c>
+1889f5fd8:     	bl	0x18c90d250 <_objc_msgSend$stringWithUTF8String:+0x393c270>
+1889f5fdc:     	ldr	x0, [x19, #0x48]
+1889f5fe0:     	cbz	x0, 0x1889f5fe8 <_CGFontNameTableRelease+0x78>
+1889f5fe4:     	bl	0x18c90d250 <_objc_msgSend$stringWithUTF8String:+0x393c270>
+1889f5fe8:     	ldr	x0, [x19, #0x28]
+1889f5fec:     	cbz	x0, 0x1889f5ff4 <_CGFontNameTableRelease+0x84>
+1889f5ff0:     	bl	0x18c90d250 <_objc_msgSend$stringWithUTF8String:+0x393c270>
+1889f5ff4:     	ldr	x0, [x19, #0x8]
+1889f5ff8:     	bl	0x188dcc900 <_xmlXPathNewContext+0x188dcc900>
+1889f5ffc:     	mov	x0, x19
+1889f6000:     	ldp	x29, x30, [sp, #0x10]
+1889f6004:     	ldp	x20, x19, [sp], #0x20
+1889f6008:     	autibsp
+1889f600c:     	eor	x16, x30, x30, lsl #1
+1889f6010:     	tbz	x16, #0x3e, 0x1889f6018 <_CGFontNameTableRelease+0xa8>
+1889f6014:     	brk	#0xc471
+1889f6018:     	b	0x188dcc900 <_xmlXPathNewContext+0x188dcc900>
+1889f601c:     	ret
+
+00000001889f6020 <_CGImageTextureDataGetSize>:
+1889f6020:     	add	x8, x0, #0x48
+1889f6024:     	add	x9, x0, #0x50
+1889f6028:     	adrp	x10, 0x188f8d000 <__ZL18interpolate_cmykaf.13392+0x28>
+1889f602c:     	add	x10, x10, #0xf20
+1889f6030:     	cmp	x0, #0x0
+1889f6034:     	csel	x8, x10, x8, eq
+1889f6038:     	add	x10, x10, #0x8
+1889f603c:     	csel	x9, x10, x9, eq
+1889f6040:     	ldr	d1, [x9]
+1889f6044:     	ldr	d0, [x8]
+1889f6048:     	ret
+
+00000001889f604c <__ZL11dl_FinalizePKv>:
+1889f604c:     	pacibsp
+1889f6050:     	stp	x20, x19, [sp, #-0x20]!
+1889f6054:     	stp	x29, x30, [sp, #0x10]
+1889f6058:     	add	x29, sp, #0x10
+1889f605c:     	mov	x19, x0
+1889f6060:     	add	x8, x0, #0x10
+1889f6064:     	adrp	x16, 0x1de7b0000 <___block_literal_global.17.10096+0x8>
+1889f6068:     	add	x16, x16, #0x5a8
+1889f606c:     	add	x16, x16, #0x90
+1889f6070:     	mov	x17, x8
+1889f6074:     	movk	x17, #0x4692, lsl #48
+### SwiftUI caller frame2 (SwiftUI off=0xcc384 base=0x000000018a7bd000)
+## SwiftUI imageOffset=0xcc384 addr=0x18a889384
+
+/tmp/out/SwiftUI:	file format mach-o arm64
+
+Disassembly of section __TEXT,__text:
+
+000000018a88557c <_OUTLINED_FUNCTION_326>:
+18a889000:     	adrp	x8, 0x18240e000 <_write+0x18240e000>
+18a889004:     	add	x1, x8, #0x2e4
+18a889008:     	bl	0x18b99761c <_OUTLINED_FUNCTION_64>
+18a88900c:     	adrp	x8, 0x182db3000 <_write+0x182db3000>
+18a889010:     	add	x1, x8, #0x22e
+18a889014:     	bl	0x18b99761c <_OUTLINED_FUNCTION_64>
+18a889018:     	cmp	x21, #0x1
+18a88901c:     	csinc	x8, x21, xzr, gt
+18a889020:     	cmp	w26, #0x0
+18a889024:     	csel	x2, xzr, x8, ne
+18a889028:     	adrp	x8, 0x183224000 <_write+0x183224000>
+18a88902c:     	add	x1, x8, #0x712
+18a889030:     	mov	x0, x28
+18a889034:     	bl	0x18c91bbf0 <_objc_msgSend$whitespaceCharacterSet+0x80ec10>
+18a889038:     	adrp	x8, 0x182cb4000 <_write+0x182cb4000>
+18a88903c:     	add	x1, x8, #0xa12
+18a889040:     	mov	x0, x28
+18a889044:     	bl	0x18b9972cc <_OUTLINED_FUNCTION_26>
+18a889048:     	adrp	x8, 0x1831d1000 <_write+0x1831d1000>
+18a88904c:     	add	x1, x8, #0x712
+18a889050:     	mov	x0, x28
+18a889054:     	mov	x21, x19
+18a889058:     	mov	x2, x19
+18a88905c:     	bl	0x18c91bbf0 <_objc_msgSend$whitespaceCharacterSet+0x80ec10>
+18a889060:     	adrp	x8, 0x18245b000 <_write+0x18245b000>
+18a889064:     	add	x1, x8, #0x264
+18a889068:     	mov	x0, x28
+18a88906c:     	bl	0x18b997a2c <_OUTLINED_FUNCTION_109>
+18a889070:     	tst	w20, #0x1
+18a889074:     	mov	w8, #0x8                ; =8
+18a889078:     	csel	x2, x8, xzr, ne
+18a88907c:     	adrp	x8, 0x182b07000 <_write+0x182b07000>
+18a889080:     	add	x1, x8, #0xa7b
+18a889084:     	mov	x0, x28
+18a889088:     	bl	0x18c91bbf0 <_objc_msgSend$whitespaceCharacterSet+0x80ec10>
+18a88908c:     	fmov	d0, d9
+18a889090:     	mov	x20, x27
+18a889094:     	bl	0x18a923678 <_OUTLINED_FUNCTION_1115+0xf4c>
+18a889098:     	mov	x19, x0
+18a88909c:     	adrp	x8, 0x1dd42c000 <_OBJC_METACLASS_$_SwiftUIEnvironmentWrapper+0x5840>
+18a8890a0:     	ldr	x8, [x8, #0xec0]
+18a8890a4:     	cmn	x8, #0x1
+18a8890a8:     	b.ne	0x18a8891ac <_OUTLINED_FUNCTION_326+0x3c30>
+18a8890ac:     	adrp	x8, 0x1dd457000 <_write+0x1dd457000>
+18a8890b0:     	ldr	x2, [x8, #0x568]
+18a8890b4:     	adrp	x8, 0x18341f000 <_write+0x18341f000>
+18a8890b8:     	add	x1, x8, #0x34f
+18a8890bc:     	mov	x0, x19
+18a8890c0:     	fmov	d0, d8
+18a8890c4:     	fmov	d1, d11
+18a8890c8:     	fmov	d2, d12
+18a8890cc:     	fmov	d3, d10
+18a8890d0:     	mov	x3, x28
+18a8890d4:     	bl	0x18c91bbf0 <_objc_msgSend$whitespaceCharacterSet+0x80ec10>
+18a8890d8:     	bl	0x18c91bc90 <_objc_msgSend$whitespaceCharacterSet+0x80ecb0>
+18a8890dc:     	mov	x0, x23
+18a8890e0:     	bl	0x18c91bf90 <_objc_msgSend$whitespaceCharacterSet+0x80efb0>
+18a8890e4:     	ldr	x8, [sp]
+18a8890e8:     	bl	0x18c91bd60 <_objc_msgSend$whitespaceCharacterSet+0x80ed80>
+18a8890ec:     	bl	0x18b9970d0 <_OUTLINED_FUNCTION_6>
+18a8890f0:     	mov	x0, x24
+18a8890f4:     	ldr	x19, [sp, #0x8]
+18a8890f8:     	mov	x1, x19
+18a8890fc:     	mov	x2, x25
+18a889100:     	bl	0x18b98dde4 <_OUTLINED_FUNCTION_3+0x6010>
+18a889104:     	mov	x0, x21
+18a889108:     	bl	0x18c91c7a0 <_objc_msgSend$whitespaceCharacterSet+0x80f7c0>
+18a88910c:     	mov	x0, x19
+18a889110:     	mov	x1, x25
+18a889114:     	bl	0x18b994df0 <_block_destroy_helper+0x628>
+18a889118:     	bl	0x18c91bcf0 <_objc_msgSend$whitespaceCharacterSet+0x80ed10>
+18a88911c:     	ldp	x29, x30, [sp, #0x100]
+18a889120:     	ldp	x20, x19, [sp, #0xf0]
+18a889124:     	ldp	x22, x21, [sp, #0xe0]
+18a889128:     	ldp	x24, x23, [sp, #0xd0]
+18a88912c:     	ldp	x26, x25, [sp, #0xc0]
+18a889130:     	ldp	x28, x27, [sp, #0xb0]
+18a889134:     	ldp	d9, d8, [sp, #0xa0]
+18a889138:     	ldp	d11, d10, [sp, #0x90]
+18a88913c:     	ldp	d13, d12, [sp, #0x80]
+18a889140:     	add	sp, sp, #0x110
+18a889144:     	retab
+18a889148:     	ldrb	w9, [x23, #0x32]
+18a88914c:     	ldrb	w8, [x23, #0x33]
+18a889150:     	cbz	w9, 0x18a88916c <_OUTLINED_FUNCTION_326+0x3bf0>
+18a889154:     	cmp	w9, #0x1
+18a889158:     	b.ne	0x18a889178 <_OUTLINED_FUNCTION_326+0x3bfc>
+18a88915c:     	fsub	d0, d13, d12
+18a889160:     	fmov	d1, #0.50000000
+18a889164:     	fmul	d0, d0, d1
+18a889168:     	b	0x18a889184 <_OUTLINED_FUNCTION_326+0x3c08>
+18a88916c:     	movi	d0, #0000000000000000
+18a889170:     	tbnz	w8, #0x0, 0x18a889180 <_OUTLINED_FUNCTION_326+0x3c04>
+18a889174:     	b	0x18a889184 <_OUTLINED_FUNCTION_326+0x3c08>
+18a889178:     	movi	d0, #0000000000000000
+18a88917c:     	tbnz	w8, #0x0, 0x18a889184 <_OUTLINED_FUNCTION_326+0x3c08>
+18a889180:     	fsub	d0, d13, d12
+18a889184:     	fadd	d8, d8, d0
+18a889188:     	b	0x18a888eb4 <_OUTLINED_FUNCTION_326+0x3938>
+18a88918c:     	adrp	x0, 0x1dd42c000 <_OBJC_METACLASS_$_SwiftUIEnvironmentWrapper+0x5840>
+18a889190:     	add	x0, x0, #0xe20
+18a889194:     	adrp	x16, 0x18a9c6000 <_OUTLINED_FUNCTION_257+0x2124>
+18a889198:     	add	x16, x16, #0xe78
+18a88919c:     	paciza	x16
+18a8891a0:     	mov	x1, x16
+18a8891a4:     	bl	0x18c91c630 <_objc_msgSend$whitespaceCharacterSet+0x80f650>
+18a8891a8:     	b	0x18a888d88 <_OUTLINED_FUNCTION_326+0x380c>
+18a8891ac:     	adrp	x0, 0x1dd42c000 <_OBJC_METACLASS_$_SwiftUIEnvironmentWrapper+0x5840>
+18a8891b0:     	add	x0, x0, #0xec0
+18a8891b4:     	adrp	x16, 0x18b98c000 <_OUTLINED_FUNCTION_3+0x422c>
+18a8891b8:     	add	x16, x16, #0x1b0
+18a8891bc:     	paciza	x16
+18a8891c0:     	mov	x1, x16
+18a8891c4:     	bl	0x18c91c630 <_objc_msgSend$whitespaceCharacterSet+0x80f650>
+18a8891c8:     	b	0x18a8890ac <_OUTLINED_FUNCTION_326+0x3b30>
+18a8891cc:     	and	x8, x0, #0x7fffffffffffffff
+18a8891d0:     	cmp	x0, #0x0
+18a8891d4:     	csel	x0, x0, x8, ge
+18a8891d8:     	b	0x18c91c660 <_objc_msgSend$whitespaceCharacterSet+0x80f680>
+18a8891dc:     	add	w8, w2, #0x1
+18a8891e0:     	mov	w9, #0xffff00           ; =16776960
+18a8891e4:     	cmp	w8, w9
+18a8891e8:     	mov	w9, #0x4                ; =4
+18a8891ec:     	mov	w10, #0x2               ; =2
+18a8891f0:     	csel	w9, w10, w9, lo
+18a8891f4:     	lsr	w8, w8, #8
+18a8891f8:     	cmp	w8, #0xff
+18a8891fc:     	csinc	w8, w9, wzr, hs
+18a889200:     	cmp	w2, #0xff
+18a889204:     	csel	w16, wzr, w8, lo
+18a889208:     	cmp	w1, #0xfe
+18a88920c:     	b.hi	0x18a88923c <_OUTLINED_FUNCTION_326+0x3cc0>
+18a889210:     	cmp	x16, #0x4
+18a889214:     	csel	x16, x16, xzr, ls
+18a889218:     	adrp	x17, 0x18b446000 <_OUTLINED_FUNCTION_9+0xa330>
+18a88921c:     	add	x17, x17, #0x7f0
+18a889220:     	ldrsw	x16, [x17, x16, lsl #2]
+18a889224:     	adr	x17, 0x18a889224 <_OUTLINED_FUNCTION_326+0x3ca8>
+18a889228:     	add	x16, x17, x16
+18a88922c:     	br	x16
+18a889230:     	strb	wzr, [x0, #0x1]
+18a889234:     	cbnz	w1, 0x18a88927c <_OUTLINED_FUNCTION_326+0x3d00>
+18a889238:     	b	0x18a889290 <_OUTLINED_FUNCTION_326+0x3d14>
+18a88923c:     	sub	w9, w1, #0xff
+18a889240:     	lsr	w8, w9, #8
+18a889244:     	add	w8, w8, #0x1
+18a889248:     	strb	w9, [x0]
+18a88924c:     	cmp	x16, #0x4
+18a889250:     	csel	x16, x16, xzr, ls
+18a889254:     	adrp	x17, 0x18b446000 <_OUTLINED_FUNCTION_9+0xa330>
+18a889258:     	add	x17, x17, #0x7dc
+18a88925c:     	ldrsw	x16, [x17, x16, lsl #2]
+18a889260:     	adr	x17, 0x18a889260 <_OUTLINED_FUNCTION_326+0x3ce4>
+18a889264:     	add	x16, x17, x16
+18a889268:     	br	x16
+18a88926c:     	strb	w8, [x0, #0x1]
+18a889270:     	b	0x18a889290 <_OUTLINED_FUNCTION_326+0x3d14>
+18a889274:     	sturh	wzr, [x0, #0x1]
+18a889278:     	cbz	w1, 0x18a889290 <_OUTLINED_FUNCTION_326+0x3d14>
+18a88927c:     	add	w8, w1, #0x1
+18a889280:     	strb	w8, [x0]
+18a889284:     	ret
+18a889288:     	stur	wzr, [x0, #0x1]
+18a88928c:     	cbnz	w1, 0x18a88927c <_OUTLINED_FUNCTION_326+0x3d00>
+18a889290:     	ret
+18a889294:     	stur	w8, [x0, #0x1]
+18a889298:     	ret
+18a88929c:     	sturh	w8, [x0, #0x1]
+18a8892a0:     	ret
+18a8892a4:     	brk	#0x1
+18a8892a8:     	b	0x18a95c864 <_OUTLINED_FUNCTION_230+0x14c>
+18a8892ac:     	pacibsp
+18a8892b0:     	stp	x20, x19, [sp, #-0x20]!
+18a8892b4:     	stp	x29, x30, [sp, #0x10]
+18a8892b8:     	add	x29, sp, #0x10
+18a8892bc:     	mov	x19, x0
+18a8892c0:     	ldr	x20, [x0]
+18a8892c4:     	ldr	x0, [x1]
+18a8892c8:     	str	x0, [x19]
+18a8892cc:     	bl	0x18c91c680 <_objc_msgSend$whitespaceCharacterSet+0x80f6a0>
+18a8892d0:     	mov	x0, x20
+18a8892d4:     	bl	0x18c91c660 <_objc_msgSend$whitespaceCharacterSet+0x80f680>
+18a8892d8:     	mov	x0, x19
+18a8892dc:     	ldp	x29, x30, [sp, #0x10]
+18a8892e0:     	ldp	x20, x19, [sp], #0x20
+18a8892e4:     	retab
+18a8892e8:     	pacibsp
+18a8892ec:     	stp	x29, x30, [sp, #-0x10]!
+18a8892f0:     	mov	x29, sp
+18a8892f4:     	bl	0x18c91a620 <_objc_msgSend$whitespaceCharacterSet+0x80d640>
+18a8892f8:     	adrp	x8, 0x1dc073000 <_write+0x1dc073000>
+18a8892fc:     	ldr	x8, [x8, #0x170]
+18a889300:     	ldr	w8, [x8]
+18a889304:     	cmp	w0, w8
+18a889308:     	b.ne	0x18a889314 <_OUTLINED_FUNCTION_326+0x3d98>
+18a88930c:     	ldp	x29, x30, [sp], #0x10
+18a889310:     	retab
+18a889314:     	ldp	x29, x30, [sp], #0x10
+18a889318:     	autibsp
+18a88931c:     	eor	x16, x30, x30, lsl #1
+18a889320:     	tbz	x16, #0x3e, 0x18a889328 <_OUTLINED_FUNCTION_326+0x3dac>
+18a889324:     	brk	#0xc471
+18a889328:     	b	0x18c91a220 <_objc_msgSend$whitespaceCharacterSet+0x80d240>
+18a88932c:     	pacibsp
+18a889330:     	stp	d9, d8, [sp, #-0x40]!
+18a889334:     	stp	x22, x21, [sp, #0x10]
+18a889338:     	stp	x20, x19, [sp, #0x20]
+18a88933c:     	stp	x29, x30, [sp, #0x30]
+18a889340:     	add	x29, sp, #0x30
+18a889344:     	mov	x19, x20
+18a889348:     	mov	x0, x20
+18a88934c:     	bl	0x18c91aab0 <_objc_msgSend$whitespaceCharacterSet+0x80dad0>
+18a889350:     	tbz	w0, #0x0, 0x18a889360 <_OUTLINED_FUNCTION_326+0x3de4>
+18a889354:     	bl	0x18c91be20 <_objc_msgSend$whitespaceCharacterSet+0x80ee40>
+### SwiftUI frame3 (SwiftUI off=0xe760c base=0x000000018a7bd000)
+## SwiftUI imageOffset=0xe760c addr=0x18a8a460c
+
+/tmp/out/SwiftUI:	file format mach-o arm64
+
+Disassembly of section __TEXT,__text:
+
+000000018a8a188c <_OUTLINED_FUNCTION_242>:
+18a8a44e0:     	stp	x24, x23, [sp, #0x140]
+18a8a44e4:     	stp	x22, x21, [sp, #0x150]
+18a8a44e8:     	stp	x20, x19, [sp, #0x160]
+18a8a44ec:     	stp	x29, x30, [sp, #0x170]
+18a8a44f0:     	add	x29, sp, #0x170
+18a8a44f4:     	mov	x19, x20
+18a8a44f8:     	fmov	d11, d1
+18a8a44fc:     	fmov	d9, d0
+18a8a4500:     	ldr	x20, [x0]
+18a8a4504:     	ldrb	w25, [x0, #0x8]
+18a8a4508:     	ldp	d10, d12, [x0, #0x10]
+18a8a450c:     	ldr	d15, [x0, #0x20]
+18a8a4510:     	ldrb	w8, [x0, #0x28]
+18a8a4514:     	ldur	x23, [x0, #0x2c]
+18a8a4518:     	ldur	x22, [x0, #0x34]
+18a8a451c:     	ldrb	w26, [x0, #0x3c]
+18a8a4520:     	ldp	x9, x10, [x0, #0x40]
+18a8a4524:     	ldp	x11, x12, [x0, #0x50]
+18a8a4528:     	ldrb	w13, [x0, #0x60]
+18a8a452c:     	ldrb	w27, [x0, #0x61]
+18a8a4530:     	ldrb	w24, [x0, #0x62]
+18a8a4534:     	cmp	w25, #0xff
+18a8a4538:     	stp	w8, w24, [sp, #0x3c]
+18a8a453c:     	stp	x9, x20, [sp, #0x28]
+18a8a4540:     	stp	x11, x10, [sp, #0x18]
+18a8a4544:     	str	x12, [sp, #0x10]
+18a8a4548:     	str	w13, [sp, #0xc]
+18a8a454c:     	str	w26, [sp, #0x44]
+18a8a4550:     	b.eq	0x18a8a4578 <_OUTLINED_FUNCTION_242+0x2cec>
+18a8a4554:     	cmp	w25, #0x1
+18a8a4558:     	b.eq	0x18a8a4580 <_OUTLINED_FUNCTION_242+0x2cf4>
+18a8a455c:     	cmp	w25, #0x3
+18a8a4560:     	b.eq	0x18a8a45a0 <_OUTLINED_FUNCTION_242+0x2d14>
+18a8a4564:     	cbnz	w25, 0x18a8a45b0 <_OUTLINED_FUNCTION_242+0x2d24>
+18a8a4568:     	tbz	w26, #0x0, 0x18a8a4628 <_OUTLINED_FUNCTION_242+0x2d9c>
+18a8a456c:     	bl	0x18c91be40 <_objc_msgSend$whitespaceCharacterSet+0x80ee60>
+18a8a4570:     	mov	x21, x20
+18a8a4574:     	b	0x18a8a4630 <_OUTLINED_FUNCTION_242+0x2da4>
+18a8a4578:     	mov	x21, #0x0               ; =0
+18a8a457c:     	b	0x18a8a4630 <_OUTLINED_FUNCTION_242+0x2da4>
+18a8a4580:     	mov	w28, #0x1               ; =1
+18a8a4584:     	mov	x0, x20
+18a8a4588:     	mov	w1, #0x1                ; =1
+18a8a458c:     	bl	0x18a8359d8 <_copy_path_iter+0x1dc>
+18a8a4590:     	mov	x26, #0x0               ; =0
+18a8a4594:     	mov	x21, x20
+18a8a4598:     	mov	x20, #0x0               ; =0
+18a8a459c:     	b	0x18a8a463c <_OUTLINED_FUNCTION_242+0x2db0>
+18a8a45a0:     	mov	x21, #0x0               ; =0
+18a8a45a4:     	mov	w28, #0x0               ; =0
+18a8a45a8:     	ldp	x26, x20, [x20, #0x10]
+18a8a45ac:     	b	0x18a8a463c <_OUTLINED_FUNCTION_242+0x2db0>
+18a8a45b0:     	str	x20, [sp, #0x70]
+18a8a45b4:     	strb	w25, [sp, #0x78]
+18a8a45b8:     	stp	d10, d12, [sp, #0x80]
+18a8a45bc:     	str	d15, [sp, #0x90]
+18a8a45c0:     	strb	w8, [sp, #0x98]
+18a8a45c4:     	stur	x23, [sp, #0x9c]
+18a8a45c8:     	stur	x22, [sp, #0xa4]
+18a8a45cc:     	strb	w26, [sp, #0xac]
+18a8a45d0:     	stp	x9, x10, [sp, #0xb0]
+18a8a45d4:     	stp	x11, x12, [sp, #0xc0]
+18a8a45d8:     	strb	w13, [sp, #0xd0]
+18a8a45dc:     	strb	w27, [sp, #0xd1]
+18a8a45e0:     	eor	w0, w26, #0x1
+18a8a45e4:     	strb	w24, [sp, #0xd2]
+18a8a45e8:     	add	x20, sp, #0x70
+18a8a45ec:     	fmov	d0, d9
+18a8a45f0:     	fmov	d1, d11
+18a8a45f4:     	bl	0x18a9ddbd4 <_OUTLINED_FUNCTION_1266+0x5b4>
+18a8a45f8:     	mov	x21, x0
+18a8a45fc:     	tbnz	w26, #0x0, 0x18a8a4630 <_OUTLINED_FUNCTION_242+0x2da4>
+18a8a4600:     	cbz	x21, 0x18a8a4630 <_OUTLINED_FUNCTION_242+0x2da4>
+18a8a4604:     	mov	x20, x21
+18a8a4608:     	bl	0x18a88932c <_OUTLINED_FUNCTION_326+0x3db0>
+18a8a460c:     	mov	x24, x0
+18a8a4610:     	bl	0x18c91bcc0 <_objc_msgSend$whitespaceCharacterSet+0x80ece0>
+18a8a4614:     	mov	x26, #0x0               ; =0
+18a8a4618:     	mov	x20, #0x0               ; =0
+18a8a461c:     	mov	w28, #0x1               ; =1
+18a8a4620:     	mov	x21, x24
+18a8a4624:     	b	0x18a8a463c <_OUTLINED_FUNCTION_242+0x2db0>
+18a8a4628:     	bl	0x18a88932c <_OUTLINED_FUNCTION_326+0x3db0>
+18a8a462c:     	mov	x21, x0
+18a8a4630:     	mov	x26, #0x0               ; =0
+18a8a4634:     	mov	x20, #0x0               ; =0
+18a8a4638:     	mov	w28, #0x1               ; =1
+18a8a463c:     	adrp	x8, 0x183205000 <_write+0x183205000>
+18a8a4640:     	add	x1, x8, #0x612
+18a8a4644:     	mov	x0, x19
+18a8a4648:     	mov	x2, x21
+18a8a464c:     	bl	0x18c91bbf0 <_objc_msgSend$whitespaceCharacterSet+0x80ec10>
+18a8a4650:     	adrp	x24, 0x1dd41f000 <_OBJC_METACLASS_$__TtC7SwiftUI28RBDisplayListEncoderDelegate+0x3f0>
+18a8a4654:     	adrp	x9, 0x1dd41f000 <_OBJC_METACLASS_$__TtC7SwiftUI28RBDisplayListEncoderDelegate+0x3f0>
+18a8a4658:     	tbz	w28, #0x0, 0x18a8a4668 <_OUTLINED_FUNCTION_242+0x2ddc>
+18a8a465c:     	mov	x28, x9
+18a8a4660:     	mov	x20, #0x0               ; =0
+18a8a4664:     	b	0x18a8a46a4 <_OUTLINED_FUNCTION_242+0x2e18>
+18a8a4668:     	bl	0x18b9f8a48 <_OUTLINED_FUNCTION_6>
+18a8a466c:     	fmov	s11, w26
+18a8a4670:     	lsr	x8, x26, #32
+18a8a4674:     	fmov	s12, w8
+18a8a4678:     	fmov	s13, w20
+18a8a467c:     	lsr	x8, x20, #32
+18a8a4680:     	fmov	s14, w8
+18a8a4684:     	ldr	x8, [x24, #0xa60]
+18a8a4688:     	cmn	x8, #0x1
+18a8a468c:     	b.ne	0x18a8a48c8 <_OUTLINED_FUNCTION_242+0x303c>
+18a8a4690:     	mov	x28, x9
+18a8a4694:     	ldr	x20, [x9, #0xa58]
+18a8a4698:     	bl	0x18b9f8a04 <_OUTLINED_FUNCTION_3>
+18a8a469c:     	mov	x20, x0
+18a8a46a0:     	bl	0x18b9f8a5c <_OUTLINED_FUNCTION_7>
+18a8a46a4:     	mov	x26, x27
+18a8a46a8:     	ldr	w27, [sp, #0x44]
+18a8a46ac:     	adrp	x8, 0x1831ac000 <_write+0x1831ac000>
+18a8a46b0:     	add	x1, x8, #0x712
+18a8a46b4:     	bl	0x18b9f89a4 <_OUTLINED_FUNCTION_0>
+18a8a46b8:     	bl	0x18c91bcb0 <_objc_msgSend$whitespaceCharacterSet+0x80ecd0>
+18a8a46bc:     	adrp	x8, 0x1828b6000 <_write+0x1828b6000>
+18a8a46c0:     	add	x1, x8, #0x9a8
+18a8a46c4:     	mov	x0, x19
+18a8a46c8:     	mov	x2, x26
+18a8a46cc:     	bl	0x18c91bbf0 <_objc_msgSend$whitespaceCharacterSet+0x80ec10>
+18a8a46d0:     	cbz	x21, 0x18a8a4708 <_OUTLINED_FUNCTION_242+0x2e7c>
+18a8a46d4:     	adrp	x8, 0x1827c9000 <_write+0x1827c9000>
+18a8a46d8:     	add	x1, x8, #0x392
+18a8a46dc:     	mov	x0, x19
+18a8a46e0:     	fmov	d0, d10
+18a8a46e4:     	bl	0x18c91bbf0 <_objc_msgSend$whitespaceCharacterSet+0x80ec10>
+18a8a46e8:     	tbz	w27, #0x0, 0x18a8a471c <_OUTLINED_FUNCTION_242+0x2e90>
+18a8a46ec:     	adrp	x8, 0x1823ca000 <_write+0x1823ca000>
+18a8a46f0:     	add	x1, x8, #0x44a
+18a8a46f4:     	mov	x0, x19
+18a8a46f8:     	mov	x2, #0x0                ; =0
+18a8a46fc:     	bl	0x18c91bbf0 <_objc_msgSend$whitespaceCharacterSet+0x80ec10>
+18a8a4700:     	ldr	w24, [sp, #0x40]
+18a8a4704:     	b	0x18a8a4768 <_OUTLINED_FUNCTION_242+0x2edc>
+18a8a4708:     	ldp	x29, x30, [sp, #0x170]
+18a8a470c:     	mov	x0, x30
+18a8a4710:     	bl	0x18b9f89bc <_OUTLINED_FUNCTION_1>
+18a8a4714:     	mov	x30, x0
+18a8a4718:     	retab
+18a8a471c:     	bl	0x18b9f8a48 <_OUTLINED_FUNCTION_6>
+18a8a4720:     	fmov	s11, w23
+18a8a4724:     	lsr	x8, x23, #32
+18a8a4728:     	fmov	s12, w8
+18a8a472c:     	fmov	s13, w22
+18a8a4730:     	lsr	x8, x22, #32
+18a8a4734:     	fmov	s14, w8
