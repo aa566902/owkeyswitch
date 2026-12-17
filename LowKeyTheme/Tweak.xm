@@ -4939,6 +4939,8 @@ static UIImage *LKTThemedAppRowIconForBundleHelper(id helper) {
     return nil;
 }
 
+static void LKTShareTraceOnce(NSString *key, NSString *line);
+
 // 从 SFUI 请求里收集可能的 bundleID / 扩展标识（活动对象 + 请求 identifier）
 static NSArray<NSString *> *LKTSFUIActionIdentCandidates(id request) {
     NSMutableArray<NSString *> *out = [NSMutableArray array];
@@ -8237,9 +8239,11 @@ static void LKTSFUIRegisterAppRowIcon(NSString *key, UIImage *img) {
     }
 }
 static UIImage *LKTSFUIAppRowIconForKey(id key) {
-    if (![key isKindOfClass:[NSString class]] || key.length == 0) return nil;
+    if (![key isKindOfClass:[NSString class]]) return nil;
+    NSString *ks = (NSString *)key;
+    if (ks.length == 0) return nil;
     @synchronized([NSValue class]) {
-        id v = gSFUIAppRowIconMap[key];
+        id v = gSFUIAppRowIconMap[ks];
         return [v isKindOfClass:[UIImage class]] ? (UIImage *)v : nil;
     }
 }
