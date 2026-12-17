@@ -53,21 +53,7 @@ jobs:
             name="$1"; off="$2"; before="$3"; after="$4"; tag="$5"
             f=$(find /tmp/out -type f -name "$name" | head -1)
             [ -z "$f" ] && return
-            base=$(python3 - "$f" <<'PY'
-import sys,struct
-data=open(sys.argv[1],'rb').read()
-# parse mach-o 64 header then load commands for __TEXT
-ncmds=struct.unpack_from('<I',data,16)[0]
-off=32
-for _ in range(ncmds):
-    cmd,cmdsize=struct.unpack_from('<II',data,off)
-    if cmd==0x19:
-        vmaddr=struct.unpack_from('<Q',data,off+24)[0]
-        print(vmaddr)
-        break
-    off+=cmdsize
-PY
-)
+            base=$("$OTOOL" -l "$f" | awk '$1=="segname" && $2=="__TEXT"{getline; print $2; exit}')
             echo "### $tag ($name off=$off base=$base)" >> /tmp/res/dump.txt
             start=$((base + off - before))
             stop=$((base + off + after))
