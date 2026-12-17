@@ -137,9 +137,7 @@ static void LKTMetaDiskStore(NSString *name, NSString *root, NSDictionary *meta)
 
 static NSArray<NSString *> *LKTThemeDirectoryList(void) {
     NSMutableArray *dirs = [NSMutableArray array];
-    for (NSString *dir in @[LKT_THEMES_DIR_JB, LKT_THEMES_DIR_LEGACY,
-                            LKT_THEMES_DIR_SB_JB, LKT_THEMES_DIR_SB_LEGACY,
-                            LKT_THEMES_DIR_SB_MOBILE, LKT_THEMES_DIR_SB_ROOT]) {
+    for (NSString *dir in @[LKT_THEMES_DIR_JB, LKT_THEMES_DIR_LEGACY]) {
         BOOL isDir = NO;
         if ([LKTFileManager() fileExistsAtPath:dir isDirectory:&isDir] && isDir && ![dirs containsObject:dir]) {
             [dirs addObject:dir];
