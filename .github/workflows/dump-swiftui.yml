@@ -1,0 +1,95 @@
+name: dump swiftui crash info
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  dump:
+    runs-on: macos-15-intel
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+
+      - name: download and mount
+        run: |
+          set -e
+          curl -fsSL --retry 3 -o /tmp/fw.ipsw "https://updates.cdn-apple.com/2022FallFCS/fullrestores/032-13992/B2DDFE90-E40A-43AF-BFD1-0458E13D8C0F/iPhone15,3_16.2_20C65_Restore.ipsw"
+          unzip -o /tmp/fw.ipsw 078-98815-081.dmg 078-98449-078.dmg -d /tmp
+          rm -f /tmp/fw.ipsw
+          hdiutil attach -nobrowse -readonly /tmp/078-98815-081.dmg
+          hdiutil attach -nobrowse -readonly /tmp/078-98449-078.dmg
+          find /Volumes -name "dyld_shared_cache_arm64e" -type f 2>/dev/null | head -5
+
+      - name: extract and disassemble
+        run: |
+          set -x
+          mkdir -p /tmp/out /tmp/tools /tmp/res
+          curl -fsSL -o /tmp/tools/ipsw.tar.gz "https://github.com/blacktop/ipsw/releases/download/v3.1.763/ipsw_3.1.763_macOS_x86_64.tar.gz"
+          tar xzf /tmp/tools/ipsw.tar.gz -C /tmp/tools
+          dsc=$(find /Volumes -name "dyld_shared_cache_arm64e" -type f 2>/dev/null | head -1)
+          for lib in "/System/Library/PrivateFrameworks/CoreUI.framework/CoreUI" "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics" "/System/Library/Frameworks/SwiftUI.framework/SwiftUI"; do
+            /tmp/tools/ipsw dyld extract "$dsc" "$lib" -o /tmp/out 2>&1 | tail -4 || true
+          done
+          find /tmp/out -type f -ls | head -40
+          OBJ=$(xcrun -f llvm-objdump || true)
+          NM=$(xcrun -f llvm-nm || true)
+          OTOOL=$(xcrun -f otool || true)
+          echo "tools: $OBJ $NM $OTOOL"
+          echo "$OBJ" > /tmp/res/tools.txt
+          for name in CoreUI CoreGraphics SwiftUI; do
+            f=$(find /tmp/out -type f -name "$name" | head -1)
+            echo "FILE $name -> $f"
+            if [ -n "$f" ]; then
+              echo "== $name sections ==" >> /tmp/res/dump.txt
+              "$OTOOL" -l "$f" | grep -A4 -E "sectname (__text|__const|__stubs)" | head -40 >> /tmp/res/dump.txt 2>&1 || true
+              "$NM" -n "$f" 2>/dev/null | grep -i -E "csiCompress|CGPropertiesGetProperty" | head -20 >> /tmp/res/dump.txt 2>&1 || true
+            fi
+          done
+          # helper: compute vmaddr of __TEXT segment and disassemble around imageOffset
+          dis() {
+            name="$1"; off="$2"; before="$3"; after="$4"; tag="$5"
+            f=$(find /tmp/out -type f -name "$name" | head -1)
+            [ -z "$f" ] && return
+            base=$(python3 - "$f" <<'PY'
+import sys,struct
+data=open(sys.argv[1],'rb').read()
+# parse mach-o 64 header then load commands for __TEXT
+ncmds=struct.unpack_from('<I',data,16)[0]
+off=32
+for _ in range(ncmds):
+    cmd,cmdsize=struct.unpack_from('<II',data,off)
+    if cmd==0x19:
+        vmaddr=struct.unpack_from('<Q',data,off+24)[0]
+        print(vmaddr)
+        break
+    off+=cmdsize
+PY
+)
+            echo "### $tag ($name off=$off base=$base)" >> /tmp/res/dump.txt
+            start=$((base + off - before))
+            stop=$((base + off + after))
+            printf '## %s imageOffset=0x%x addr=0x%x\n' "$name" "$off" "$((base+off))" >> /tmp/res/dump.txt
+            "$OBJ" -d --macho --no-show-raw-insn --start-address=0x$(printf '%x' $start) --stop-address=0x$(printf '%x' $stop) "$f" >> /tmp/res/dump.txt 2>&1 || true
+          }
+          dis CoreUI 0x12184 600 500 "CoreUI csiCompress func"
+          dis CoreGraphics 0x33f44 500 600 "CoreGraphics CGPropertiesGetProperty"
+          dis SwiftUI 0xcc384 900 700 "SwiftUI caller frame2"
+          dis SwiftUI 0xe760c 300 300 "SwiftUI frame3"
+          wc -c /tmp/res/dump.txt
+
+      - name: push to dump branch
+        run: |
+          set -x
+          wc -c /tmp/res/dump.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan dump2 2>/dev/null || git checkout --orphan dump2
+          git rm -rf --cached . >/dev/null 2>&1 || true
+          find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp /tmp/res/dump.txt ./swiftui-dump.txt
+          git add swiftui-dump.txt
+          git commit -m "dump swiftui crash disassembly"
+          git push --force origin HEAD:refs/heads/dump2
