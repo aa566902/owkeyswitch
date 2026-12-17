@@ -53,6 +53,15 @@ static NSMutableDictionary<NSString *, NSDictionary *> *LKTThemeMetaCache(void) 
     return cache;
 }
 
+// v1.7.120：主题预览图全局缓存（按主题名）。此前只放在控制器实例的 _previewCache 里，
+// 返回再进入面板时控制器是新建的，而全局 meta 缓存已存在导致跳过后台生成 → 图标消失只剩主题名。
+static NSMutableDictionary<NSString *, UIImage *> *LKTThemePreviewCache(void) {
+    static NSMutableDictionary<NSString *, UIImage *> *cache = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cache = [NSMutableDictionary dictionary]; });
+    return cache;
+}
+
 static NSArray<NSString *> *LKTThemeDirectoryList(void) {
     NSMutableArray *dirs = [NSMutableArray array];
     for (NSString *dir in @[LKT_THEMES_DIR_JB, LKT_THEMES_DIR_LEGACY,
@@ -950,7 +959,15 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
             NSString *display = [plist[@"DisplayName"] isKindOfClass:[NSString class]] ? plist[@"DisplayName"] : name;
             NSString *root = LKTThemeDirectoryForName(name);
             NSDictionary *meta = root ? LKTThemeMetaCache()[root] : nil;
-            if (!meta && root) {
+            UIImage *preview = _previewCache[name];
+            if (!preview) {
+                preview = LKTThemePreviewCache()[name];
+                if (preview) _previewCache[name] = preview;
+            }
+            // v1.7.120：即使 meta 已缓存（第二次进入面板），只要预览图缺失也重新在后台生成。
+            BOOL needMeta = (meta == nil);
+            BOOL needPreview = (preview == nil);
+            if (root && (needMeta || needPreview)) {
                 // v1.7.38：主题资源数量统计/预览图生成放到后台线程，避免首次滑到列表底部
                 // 在主线程递归扫描几千个 PNG 造成数秒卡顿；完成后回主线程刷新该行。
                 if (![_pendingMeta containsObject:root]) {
@@ -964,14 +981,20 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
                             BOOL hm = NO;
                             UIImage *pv = nil;
                             @try {
-                                ic = LKTCountImagesInDirectory([rt stringByAppendingPathComponent:@"Icons"])
-                                   + LKTCountImagesInDirectory([rt stringByAppendingPathComponent:@"IconBundles"]);
-                                uc = LKTCountThemeUI(rt);
-                                hm = LKTThemeHasMask(rt);
+                                if (needMeta) {
+                                    ic = LKTCountImagesInDirectory([rt stringByAppendingPathComponent:@"Icons"])
+                                       + LKTCountImagesInDirectory([rt stringByAppendingPathComponent:@"IconBundles"]);
+                                    uc = LKTCountThemeUI(rt);
+                                    hm = LKTThemeHasMask(rt);
+                                }
                                 pv = LKTPreviewImageForTheme(nm);
                             } @catch (NSException *e) { (void)e; }
                             dispatch_async(dispatch_get_main_queue(), ^{
-                                LKTThemeMetaCache()[rt] = @{@"icons": @(ic), @"ui": @(uc), @"mask": @(hm)};
+                                if (needMeta) {
+                                    LKTThemeMetaCache()[rt] = @{@"icons": @(ic), @"ui": @(uc), @"mask": @(hm)};
+                                }
+                                // 预览图写入全局缓存，返回/重进面板时直接从缓存取，不再消失
+                                if (pv) LKTThemePreviewCache()[nm] = pv;
                                 typeof(self) strongSelf = weakSelf;
                                 if (!strongSelf) return;
                                 if (pv) strongSelf->_previewCache[nm] = pv;
@@ -986,7 +1009,7 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
                         }
                     });
                 }
-                meta = @{@"icons": @(-1), @"ui": @(-1), @"mask": @NO};
+                if (!meta) meta = @{@"icons": @(-1), @"ui": @(-1), @"mask": @NO};
             }
             NSInteger iconCount = [meta[@"icons"] integerValue];
             NSInteger uiCount = [meta[@"ui"] integerValue];
@@ -1002,7 +1025,6 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
                 if (uiCount > 0) [subtitle appendFormat:@" · %ld 张界面图", (long)uiCount];
                 if (hasMask) [subtitle appendString:@" · 含遮罩"];
             }
-            UIImage *preview = _previewCache[name];
             BOOL selected = isActiveRow;
             [cell configureTitle:display subtitle:subtitle preview:preview selected:selected];
         } @catch (NSException *e) {
@@ -1053,8 +1075,7 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
             return;
         }
         if (!name) return;
-        // 点击已启用主题不处理（禁用走左滑）；点击二级菜单里的主题则启用
-        if (![_activeThemes containsObject:name]) [self activateTheme:name];
+        // v1.7.120：点击主题行不再直接启用/替换主题；启用/停用必须左滑后点「启动」/「禁用」。
     } else if (indexPath.section == LKTSectionActions) {
         if (indexPath.row == 0) {
             [self presentImportPicker];
@@ -1200,12 +1221,7 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
 
 - (void)handleEnabledChanged:(BOOL)on {
     _enabled = on;
-    if (on && _activeThemes.count == 0 && _themes.count > 0) {
-        _activeThemes = @[_themes.firstObject];
-        _themeName = _activeThemes.firstObject;
-        LKTWritePref(@"LKTThemes", _activeThemes);
-        LKTWritePref(@"LKTTheme", _themeName);
-    }
+    // v1.7.120：打开总开关不再自动启用排在第一位的主题；切换主题必须左滑点「启动」。
     LKTWritePref(@"Enabled", @(on));
     LKTPublishState(_enabled, _themeName);
     [self loadState];
@@ -1350,6 +1366,7 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
         LKTWritePref(@"LKTTheme", safe);
         LKTWritePref(@"Enabled", @(YES));
         [_previewCache removeAllObjects];
+        [LKTThemePreviewCache() removeAllObjects];
         [LKTThemeMetaCache() removeAllObjects];
         LKTPublishState(_enabled, _themeName);
         [self loadState];
