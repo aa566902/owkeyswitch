@@ -31,7 +31,7 @@ extern char **environ;
 // 自定义图标（长按抖动后双击替换）
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 
-#define LKT_VERSION           "1.7.125"
+#define LKT_VERSION           "1.7.126"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -3242,6 +3242,9 @@ static UIImage *LKTShrinkStatusTinyIcon(UIImage *img, NSString *name) {
 }
 
 static UIImage *LKTThemedUIImage(NSString *name, UIImage *themed, UIImage *orig) {
+    // v1.7.126：分享面板显示期间所有图标走系统原生（对齐 SnowBoard），
+    // 覆盖 imageNamed:/imageWithContentsOfFile:/_UIAssetManager/CUINamedImage 等所有通用出口。
+    if (gShareIconBypass) return nil;
     if (!themed) return nil;
     if (orig && ![orig isKindOfClass:[UIImage class]]) orig = nil;
     BOOL keepNatural = LKTIsCallRelatedThemeName(name);
@@ -7144,6 +7147,9 @@ static void LKTStopShareBurstTimer(void);
 // 用 50ms 短时定时器持续补装（最多 10 秒），确定所有懒加载类都被挂上。
 %hook UIActivityViewController
 - (instancetype)initWithActivityItems:(NSArray *)activityItems applicationActivities:(NSArray *)applicationActivities {
+    // v1.7.126：第三方扩展动作（QQ邮箱/酷狗/百度网盘等）的图标在面板「构造期」就从宿主 App bundle
+    // 读取并缓存，早于 viewWillAppear。必须在 %orig 之前置位 bypass，否则图标早已被替换成主题方块。
+    if (gEnabled) gShareIconBypass = YES;
     if (gEnabled) LKTInstallShareHooksAllProcess();
     id r = %orig;
     if (gEnabled) {
