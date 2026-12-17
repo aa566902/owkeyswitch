@@ -731,7 +731,14 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
 }
 
 - (void)viewDidLoad {
-    [super viewDidLoad];
+    // v1.7.116：PSViewController viewDidLoad 会调用 [[self rootController] logSettingsPath]。
+    // 装有 AppProtect/OSTweaks 时根控制器被换成 OSTweaksListController（没有 logSettingsPath），
+    // 这里直接调用 super 会抛 NSInvalidArgumentException 闪退；捕获后继续初始化本面板。
+    @try {
+        [super viewDidLoad];
+    } @catch (NSException *e) {
+        (void)e;
+    }
     LKTWriteCurrentSummary();
     LKTPanelBypass(YES);
     self.title = @"低调系统主题";
