@@ -31,7 +31,7 @@ extern char **environ;
 // 自定义图标（长按抖动后双击替换）
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 
-#define LKT_VERSION           "1.7.146"
+#define LKT_VERSION           "1.7.147"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -163,6 +163,7 @@ static BOOL          gCoreProc = NO;      // SpringBoard / Preferences / Spotlig
 // v1.7.75：冷启动快路径与耗时统计（内置冷启动快照）
 static BOOL          gAppDiagEnabled = NO;
 static BOOL          gLKTLaunchCacheHit = NO;
+static BOOL          gLKTDeferredBootLoad = NO; // v1.7.147：SpringBoard 无缓存时延迟后台构建，避免启动黑屏
 static CFAbsoluteTime gLKTCtorStart = 0;
 static double        gLKTCfgMs = 0;
 static double        gLKTCtorMs = 0;
@@ -1530,6 +1531,16 @@ static NSString *LKTIndexCacheFilePath(void) {
     return [@"/var/jb/Library/LowKeyTheme" stringByAppendingPathComponent:LKT_INDEX_CACHE_NAME];
 }
 
+// v1.7.147：判断全局索引缓存是否已存在。SpringBoard 冷启动无缓存时不在 %ctor 主线程同步扫描
+// 主题目录（4 主题上万文件 I/O 会阻塞启动 ~5 秒，表现为重新越狱后锁屏黑屏），改为延后后台构建。
+static BOOL LKTGlobalIndexCacheReady(void) {
+    @try {
+        NSString *p = [@"/var/jb/Library/LowKeyTheme" stringByAppendingPathComponent:LKT_INDEX_CACHE_NAME];
+        NSDictionary *a = [[NSFileManager defaultManager] attributesOfItemAtPath:p error:NULL];
+        return a && [a[NSFileSize] unsignedLongLongValue] > 64;
+    } @catch (NSException *e) { return NO; }
+}
+
 static NSString *LKTIndexCacheSignature(NSArray<NSString *> *roots) {
     NSMutableArray<NSString *> *parts = [NSMutableArray arrayWithObject:@"lkt-uiindex-v1"];
     NSFileManager *fm = [NSFileManager defaultManager];
@@ -1773,7 +1784,15 @@ static void LKTWriteMirrorIndexCacheForContainer(NSString *container) {
             [mRoots addObject:mr];
             [pairs addObject:@[root, mr]];
         }
-        NSString *sig = LKTIndexCacheSignature(mRoots);
+        // v1.7.147：缓存签名包含主题目录修改戳 + 当前配置戳；未变化直接跳过，
+        // 不再每次 App 启动/请求镜像都重新序列化 + 写盘（降低 SpringBoard CPU 与掉帧）。
+        NSString *sig = [NSString stringWithFormat:@"%@|%@|%d", LKTIndexCacheSignature(mRoots),
+                         LKTCurrentPlistStamp() ?: @"-", gEnabled ? 1 : 0];
+        NSString *idxPath = [mb stringByAppendingPathComponent:LKT_INDEX_CACHE_NAME];
+        NSString *idxSigPath = [mb stringByAppendingPathComponent:@"uiindex.sig"];
+        NSString *oldIdxSig = [NSString stringWithContentsOfFile:idxSigPath
+                                                       encoding:NSUTF8StringEncoding error:NULL];
+        if ([fm fileExistsAtPath:idxPath] && oldIdxSig.length && [oldIdxSig isEqualToString:sig]) return;
         NSDictionary *(^remap)(NSDictionary *) = ^NSDictionary *(NSDictionary *src) {
             if (![src isKindOfClass:[NSDictionary class]]) return @{};
             NSMutableDictionary *out = [NSMutableDictionary dictionaryWithCapacity:src.count];
@@ -1865,8 +1884,8 @@ static void LKTWriteMirrorIndexCacheForContainer(NSString *container) {
                                                                  options:0 error:NULL];
         if (data.length > 0) {
             [fm createDirectoryAtPath:mb withIntermediateDirectories:YES attributes:nil error:NULL];
-            [data writeToFile:[mb stringByAppendingPathComponent:LKT_INDEX_CACHE_NAME]
-                      options:NSDataWritingAtomic error:NULL];
+            [data writeToFile:idxPath options:NSDataWritingAtomic error:NULL];
+            [sig writeToFile:idxSigPath atomically:YES encoding:NSUTF8StringEncoding error:NULL];
         }
     } @catch (NSException *e) { (void)e; }
 }
@@ -9886,7 +9905,32 @@ static void LKTRestartInCallService(const char *tag) {
                 gHookInstallTimer = ht;
             }
         }
-        LKTLoadConfig();
+        BOOL lktIsSBProc = [gProcName isEqualToString:@"SpringBoard"];
+        if (lktIsSBProc && !LKTGlobalIndexCacheReady()) {
+            // v1.7.147：重新越狱/首次安装尚无索引缓存时，跳过 %ctor 同步全量扫描，
+            // 先让锁屏/桌面快速显示，2 秒后后台线程构建索引再刷新图标。
+            gLKTDeferredBootLoad = YES;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
+                           dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                @autoreleasepool {
+                    LKTLoadConfig();
+                    gLKTDeferredBootLoad = NO;
+                    BOOL en = gEnabled;
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        @autoreleasepool {
+                            if (en) {
+                                LKTRefreshDesktopIcons();
+                                LKTWriteDiag();
+                                notify_post(LKT_RELOAD_NOTE_NAME);
+                                LKTRestartInCallService("deferred");
+                            }
+                        }
+                    });
+                }
+            });
+        } else {
+            LKTLoadConfig();
+        }
         gShareTraceEnabled = LKTReadBool(CFSTR("Diagnostics")) ? YES : NO;
         if ([gProcName isEqualToString:@"SpringBoard"]) {
             // v1.7.121：重启/注销后自愈。
@@ -9896,7 +9940,7 @@ static void LKTRestartInCallService(const char *tag) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{
                 @autoreleasepool {
-                    if (!gEnabled) LKTLoadConfig();
+                    if (!gEnabled && !gLKTDeferredBootLoad) LKTLoadConfig();
                     if (gEnabled) notify_post(LKT_RELOAD_NOTE_NAME);
                 }
             });
