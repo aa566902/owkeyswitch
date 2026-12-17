@@ -38,7 +38,7 @@ extern char **environ;
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.119"
+#define LKT_VERSION           "1.7.120"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -75,6 +75,7 @@ static NSString *gMainBid = nil;
 static NSString *gMainExeNorm = nil;
 static NSString *gMainDisplayNorm = nil;
 static NSString *LKTAppNorm(NSString *s);
+static void LKTClearThemeImageCaches(void);
 static NSDictionary<NSString *, NSString *> *LKTFindBundleUIMap(NSString *bid);
 static BOOL LKTAllowsNonAppleBundle(NSString *bid);
 static NSDictionary<NSString *, NSString *> *gMaskIndex = nil;
@@ -107,6 +108,8 @@ static NSMutableSet<NSString *> *gSetTitleSeen = nil;
 static NSMutableDictionary<NSString *, id> *gPathCache = nil; // 系统路径 -> UIImage/NSNull，避免重复匹配与读盘
 static NSMutableDictionary<NSString *, id> *gImageKeep = nil; // 强持有返回给系统的图像，绝不自动驱逐（防 UAF）
 static NSMutableDictionary<NSString *, UIImage *> *gSetIconTitleCache = nil; // 设置行标题 -> 已缩放主题图标（SnowBoard setIcon 同款缓存）
+static NSMutableDictionary<NSString *, id> *gSettingsIconCache = nil; // v1.7.120：设置图标 key -> 主题原始 UIImage/NSNull（避免滚动时重复查索引）
+static NSMutableDictionary<NSString *, id> *gPKIconResultCache = nil; // v1.7.120：PKIconImageCache 最终图缓存（避免滚动时重复缩放/读盘）
 static BOOL          gSettingsIconHooksInited = NO;
 static BOOL          gTableCellHooksInited = NO;
 static BOOL          gCoreUIHooksInited = NO;
@@ -1181,6 +1184,17 @@ static UIImage *LKTLoadImageAtPath(NSString *path, BOOL isIcon) {
     else if ([lower rangeOfString:@"@2x"].location != NSNotFound ||
              [lower rangeOfString:@"@2."].location != NSNotFound) scale = 2.0;
     else if (isIcon) scale = 3.0;
+    // v1.7.120：同路径已解码过的图直接返回，避免设置列表滚动时每行反复读盘解码造成卡顿。
+    NSString *loadKeepKey = [NSString stringWithFormat:@"load|%@|%.0f", path, scale];
+    UIImage *kept = nil;
+    @synchronized([NSValue class]) {
+        id v = gImageKeep[loadKeepKey];
+        if ([v isKindOfClass:[UIImage class]]) kept = (UIImage *)v;
+    }
+    if (kept) {
+        tLKTLoading = prev;
+        return kept;
+    }
     UIImage *raw = nil;
     @try {
         raw = [UIImage imageWithContentsOfFile:path];
@@ -1370,6 +1384,7 @@ static void LKTApplyCachedIndex(NSDictionary *d) {
     if (gAppKeyCache) { @synchronized(gAppKeyCache) { [gAppKeyCache removeAllObjects]; } }
     gSortedBundleIDs = [[[gUIBundleIndex allKeys] sortedArrayUsingSelector:@selector(compare:)] copy];
     @synchronized([NSValue class]) { [gPathCache removeAllObjects]; }
+    LKTClearThemeImageCaches();
     gDiagMaskFiles = gMaskIndex.count
         ? [[[gMaskIndex allValues] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@" | "]
         : nil;
@@ -1765,6 +1780,7 @@ static void LKTLoadConfig(void) {
     gMaskIndex = [masks copy];
     gSortedBundleIDs = [[[uiBundles allKeys] sortedArrayUsingSelector:@selector(compare:)] copy];
     @synchronized([NSValue class]) { [gPathCache removeAllObjects]; }
+    LKTClearThemeImageCaches();
     gDiagMaskFiles = gMaskIndex.count
         ? [[[gMaskIndex allValues] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@" | "]
         : nil;
@@ -1786,6 +1802,7 @@ static void LKTLoadConfig(void) {
     [gColorCache removeAllObjects];
     [gImageCache removeAllObjects];
     if (gSetIconTitleCache) { @synchronized(gSetIconTitleCache) { [gSetIconTitleCache removeAllObjects]; } }
+    LKTClearThemeImageCaches();
     LKTInstallSettingsHooks();
     gDiagIndexDumpCache = nil;
     gLKTCfgMs = (CFAbsoluteTimeGetCurrent() - tCfg0) * 1000.0;
@@ -2615,15 +2632,29 @@ static NSString *LKTSettingsIconKey(NSString *name) {
     return stem.lowercaseString;
 }
 
+static CGFloat LKTCachedScreenScale(void);
+
 static UIImage *LKTScaledImageToSize(UIImage *img, CGSize size) {
     if (!img || size.width <= 0.5 || size.height <= 0.5) return img;
     @try {
         if (fabs(img.size.width - size.width) < 0.6 && fabs(img.size.height - size.height) < 0.6) return img;
-        UIGraphicsBeginImageContextWithOptions(size, NO, [UIScreen mainScreen].scale);
+        // v1.7.120：结果缓存（源图 + 目标尺寸 + 缩放），设置列表/电池列表滚动时同一图标只重绘一次。
+        CGFloat scale = LKTCachedScreenScale();
+        NSString *ck = [NSString stringWithFormat:@"sc|%p|%.1fx%.1f|%.1fx%.1f@%.0f",
+                        img, img.size.width, img.size.height, size.width, size.height, scale];
+        UIImage *cached = nil;
+        @synchronized([NSValue class]) { cached = gFitCache[ck]; }
+        if ([cached isKindOfClass:[UIImage class]]) return cached;
+        UIGraphicsBeginImageContextWithOptions(size, NO, scale);
         [img drawInRect:CGRectMake(0, 0, size.width, size.height)];
         UIImage *out = UIGraphicsGetImageFromCurrentImageContext();
         UIGraphicsEndImageContext();
         if (out) {
+            @synchronized([NSValue class]) {
+                if (!gFitCache) gFitCache = [NSMutableDictionary dictionary];
+                if (gFitCache.count > (gLightProcess ? 240 : 3000)) [gFitCache removeAllObjects];
+                gFitCache[ck] = out;
+            }
             LKTKeepImage([NSString stringWithFormat:@"setscale|%p|%.1f", img, size.width], out);
             return out;
         }
@@ -2714,8 +2745,33 @@ static UIImage *LKTMakeTemplateImage(UIImage *img) {
 // SquidExtender 键盘工具栏等第三方插件的翻页按钮用 systemImageNamed: 加载它，按钮状态/点击行为依赖真正的
 // SF Symbol 图。之前被主题里的普通 PNG 替换后，箭头既失去 symbol 属性（被画成浅灰小图），按钮也随之失效
 // 无法点击。这里让 chevron 系列一律返回系统原生符号，与参考插件显示一致；其他符号仍按主题替换。
+// v1.7.120：主屏底部「搜索」胶囊里的放大镜是系统 SF Symbol（magnifyingglass）。
+// 主题的 line-系统全局UI 同名的 UIImages 素材是一枚白色圆形徽标，替换后搜索胶囊变成
+// 「圆形主题图标 + 搜索」且把文字挤偏（用户截图对比图一/图二）。SpringBoard 内搜索相关
+// 图标一律保留系统原生符号/图片。
+static BOOL LKTIsSpringBoardSearchGlyphKey(NSString *name) {
+    if (![name isKindOfClass:[NSString class]] || name.length == 0) return NO;
+    if (![gProcName isEqualToString:@"SpringBoard"]) return NO;
+    NSString *lo = name.lowercaseString;
+    NSString *stem = lo.lastPathComponent;
+    NSRange at = [stem rangeOfString:@"@"];
+    if (at.location != NSNotFound) stem = [stem substringToIndex:at.location];
+    NSRange lg = [stem rangeOfString:@"-large"];
+    if (lg.location != NSNotFound) stem = [stem substringToIndex:lg.location];
+    if ([stem.pathExtension isEqualToString:@"png"] || [stem.pathExtension isEqualToString:@"jpg"] ||
+        [stem.pathExtension isEqualToString:@"jpeg"]) stem = stem.stringByDeletingPathExtension;
+    if (stem.length == 0) return NO;
+    if ([stem isEqualToString:@"magnifyingglass"] || [stem hasPrefix:@"magnifyingglass."]) return YES;
+    if ([stem isEqualToString:@"search"] || [stem hasPrefix:@"search."]) return YES;
+    if ([stem isEqualToString:@"spotlight"] || [stem hasPrefix:@"spotlight."]) return YES;
+    if ([stem isEqualToString:@"a.magnify"]) return YES;
+    if ([stem isEqualToString:@"3dtouch_menu_search"]) return YES;
+    return NO;
+}
+
 static BOOL LKTSkipThemeForSymbolName(NSString *name) {
     if (![name isKindOfClass:[NSString class]] || name.length == 0) return NO;
+    if (LKTIsSpringBoardSearchGlyphKey(name)) return YES;
     NSString *lo = name.lowercaseString;
     if ([lo isEqualToString:@"chevron"]) return YES;
     if ([lo hasPrefix:@"chevron."] || [lo hasPrefix:@"chevron.compact"]) return YES;
@@ -3638,23 +3694,45 @@ static NSString *LKTAppBundleForSettingsKey(NSString *key) {
     return nil;
 }
 
+static void LKTClearThemeImageCaches(void) {
+    @synchronized([NSValue class]) {
+        if (gSettingsIconCache) [gSettingsIconCache removeAllObjects];
+        if (gPKIconResultCache) [gPKIconResultCache removeAllObjects];
+    }
+}
+
 static UIImage *LKTThemedSettingsIconForName(NSString *name) {
     if (!gEnabled || gPanelBypass || ![name isKindOfClass:[NSString class]] || name.length == 0) return nil;
     NSString *key = LKTSettingsIconKey(name);
     if (key.length == 0) return nil;
-    NSString *hitPath = LKTSettingsLookupPath(key);
-    if (hitPath) return LKTLoadImageAtPath(hitPath, NO);
-    // 设置图标库里没有 → 试 App 图标（IconBundles），失败则返回 nil 保持原图。
-    NSString *bid = LKTAppBundleForSettingsKey(key);
-    if (bid.length) {
-        UIImage *icon = LKTIconForBundle(bid);
-        if (icon) return icon;
+    // v1.7.120：按归一化 key 缓存命中/未命中结果，避免每次 cell 复用都走别名表 + 图片解码。
+    BOOL memoized = NO;
+    UIImage *memo = nil;
+    @synchronized([NSValue class]) {
+        id v = gSettingsIconCache[key];
+        if (v) { memoized = YES; memo = [v isKindOfClass:[UIImage class]] ? (UIImage *)v : nil; }
     }
-    return nil;
+    if (memoized) return memo;
+    UIImage *result = nil;
+    NSString *hitPath = LKTSettingsLookupPath(key);
+    if (hitPath) {
+        result = LKTLoadImageAtPath(hitPath, NO);
+    } else {
+        // 设置图标库里没有 → 试 App 图标（IconBundles），失败则返回 nil 保持原图。
+        NSString *bid = LKTAppBundleForSettingsKey(key);
+        if (bid.length) result = LKTIconForBundle(bid);
+    }
+    @synchronized([NSValue class]) {
+        if (!gSettingsIconCache) gSettingsIconCache = [NSMutableDictionary dictionary];
+        if (gSettingsIconCache.count > 2000) [gSettingsIconCache removeAllObjects];
+        gSettingsIconCache[key] = result ?: (id)[NSNull null];
+    }
+    return result;
 }
 
 static UIImage *LKTImageNamedWithBundleUnsafe(NSString *name, NSString *bundleID) {
     if (gThemeRoots.count == 0 || ![name isKindOfClass:[NSString class]] || name.length == 0) return nil;
+    if (LKTIsSpringBoardSearchGlyphKey(name)) return nil;
     if (gUIGlobalIndex.count == 0 && gUIBundleIndex.count == 0) return nil;
     // v1.7.107：AppTools 自身资源（含激活状态图标）彻底不碰，原样交给 AppTools/系统
     if (LKTIsAppToolsBundle(bundleID)) return nil;
@@ -3918,6 +3996,7 @@ static UIImage *LKTSystemImageForPathUncached(NSString *path) {
 static UIImage *LKTSystemImageForPath(NSString *path) {
     if (gPanelBypass) return nil;
     if (!gEnabled || ![path isKindOfClass:[NSString class]] || path.length == 0) return nil;
+    if (LKTIsSpringBoardSearchGlyphKey(path)) return nil;
     id cached = nil;
     @synchronized([NSValue class]) {
         cached = gPathCache[path];
@@ -5827,6 +5906,8 @@ static BOOL LKTShouldLookupThemedResource(NSString *name, NSString *ext) {
 
 static NSString *LKTThemedBundleResourcePath(NSString *name, NSString *ext, NSString *bid) {
     if (gPanelBypass) return nil;
+    // v1.7.120：SpringBoard 搜索胶囊的原生放大镜资源不替换成主题素材
+    if (LKTIsSpringBoardSearchGlyphKey(name)) return nil;
     if (!LKTShouldLookupThemedResource(name, ext)) return nil;
     // 第三方 App：仅当主题有该 App 的目录时才替换资源路径
     if (!LKTAllowsNonAppleBundle(bid)) return nil;
@@ -6578,6 +6659,15 @@ static void LKTReloadNotification(CFNotificationCenterRef center, void *observer
         @try {
             NSString *ks = nil;
             ks = [key isKindOfClass:[NSString class]] ? key : [key description];
+            // v1.7.120：缓存最终返回图（key + 原图尺寸），滚动/重绘时同一设置行不再重复查索引/解码/缩放。
+            NSString *pkCacheKey = [NSString stringWithFormat:@"pk|%@|%.1fx%.1f",
+                                    ks ?: @"", orig.size.width, orig.size.height];
+            UIImage *pkCached = nil;
+            @synchronized([NSValue class]) {
+                id v = gPKIconResultCache[pkCacheKey];
+                if (v) pkCached = [v isKindOfClass:[UIImage class]] ? (UIImage *)v : nil;
+            }
+            if (pkCached) return pkCached;
             UIImage *t = nil;
             // SnowBoard 同款第一步：类 SnowBoardThemeLoader -imageForBundleIdentifier:withScale:
             // 当 key 是 bundle id 形态时，先按主题 IconBundles 查找（设置子页面/特殊行会用到）。
@@ -6601,7 +6691,17 @@ static void LKTReloadNotification(CFNotificationCenterRef center, void *observer
                     UIImage *scaled = LKTScaledImageToSize(t, CGSizeMake(29.0, 29.0));
                     if (scaled) t = scaled;
                 }
+                @synchronized([NSValue class]) {
+                    if (!gPKIconResultCache) gPKIconResultCache = [NSMutableDictionary dictionary];
+                    if (gPKIconResultCache.count > 1500) [gPKIconResultCache removeAllObjects];
+                    gPKIconResultCache[pkCacheKey] = t ?: (id)[NSNull null];
+                }
                 return t;
+            }
+            @synchronized([NSValue class]) {
+                if (!gPKIconResultCache) gPKIconResultCache = [NSMutableDictionary dictionary];
+                if (gPKIconResultCache.count > 1500) [gPKIconResultCache removeAllObjects];
+                gPKIconResultCache[pkCacheKey] = [NSNull null];
             }
         } @catch (NSException *e) { (void)e; }
     }
@@ -7391,10 +7491,22 @@ static BOOL LKTIsPrefsTableCellChrome(UIView *v) {
 %group PrefsListAnimGuardHooks
 %hook UIView
 - (void)setTransform:(CGAffineTransform)transform {
+    // v1.7.120：绝大多数 setTransform: 都是单位矩阵，直接放行，避免列表滚动时每次调用都做类判断。
+    if (CGAffineTransformIsIdentity(transform)) {
+        %orig(transform);
+        return;
+    }
     @try {
-        if (LKTIsPrefsTableCellChrome(self)) {
-            %orig(CGAffineTransformIdentity);
-            return;
+        // 仅在 cell 及其直接子视图（contentView 等）上拦截第三方列表动效的旋转/缩放。
+        static Class sPrefsCellCls = Nil;
+        if (!sPrefsCellCls) sPrefsCellCls = NSClassFromString(@"UITableViewCell");
+        Class cellCls = sPrefsCellCls;
+        if (cellCls) {
+            UIView *sv = self.superview;
+            if ([self isKindOfClass:cellCls] || (sv && [sv isKindOfClass:cellCls])) {
+                %orig(CGAffineTransformIdentity);
+                return;
+            }
         }
     } @catch (NSException *e) { (void)e; }
     %orig(transform);
