@@ -25,6 +25,7 @@ jobs:
 
       - name: extract and disassemble
         run: |
+          set +e
           set -x
           mkdir -p /tmp/out /tmp/tools /tmp/res
           curl -fsSL -o /tmp/tools/ipsw.tar.gz "https://github.com/blacktop/ipsw/releases/download/v3.1.763/ipsw_3.1.763_macOS_x86_64.tar.gz"
@@ -67,7 +68,9 @@ jobs:
           wc -c /tmp/res/dump.txt
 
       - name: push to dump branch
+        if: always()
         run: |
+          set +e
           set -x
           wc -c /tmp/res/dump.txt
           git config user.name "github-actions[bot]"
