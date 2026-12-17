@@ -92,7 +92,7 @@ static BOOL ZFindThemeRootInDir(NSString *dir, NSInteger depth, NSString **outRo
             return YES;
         }
     }
-    // 2) 本目录就是 SnowBoard 风格主题目录（含 Icons/IconBundles/UI/Bundles/Mask 等）
+    // 2) 本目录就是主题目录（含 Icons/IconBundles/UI/Bundles/Mask 等）
     for (NSString *subName in @[@"IconBundles", @"Icons", @"UI", @"UIImages", @"Bundles", @"Mask", @"Masks", @"IconMask", @"MaskImages"]) {
         BOOL isDir = NO;
         NSString *cand = [dir stringByAppendingPathComponent:subName];
@@ -352,7 +352,7 @@ BOOL LKTUnzipDataNamed(NSData *data, NSString *destDir, NSString *themeName, NSE
         { ZCleanTmp(tmp); return NO; }
     }
 
-    // 4. 缺少 theme.plist 时自动生成（兼容 SnowBoard 风格纯图标主题）
+    // 4. 缺少 theme.plist 时自动生成（兼容纯图标主题）
     if (!hasPlist) {
         NSString *display = (themeName.length ? themeName : @"ImportedTheme");
         NSDictionary *minimal = @{ @"DisplayName": display, @"Colors": @{} };
