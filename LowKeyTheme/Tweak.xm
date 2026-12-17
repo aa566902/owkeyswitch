@@ -31,7 +31,7 @@ extern char **environ;
 // 自定义图标（长按抖动后双击替换）
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 
-#define LKT_VERSION           "1.7.136"
+#define LKT_VERSION           "1.7.137"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -77,6 +77,7 @@ static BOOL          gExtraHooksInstalled = NO;
 static NSMutableArray<NSString *> *gHookedNames = nil;
 static NSMutableArray<NSString *> *gTrace = nil;
 static NSMutableArray<NSString *> *gShareIconTrace = nil; // v1.7.133：分享图标取图路径与调用栈诊断
+static NSString *gShareClsDump = nil; // v1.7.137：分享面板相关运行类/方法转储（诊断）
 static BOOL          gShareTraceEnabled = NO; // v1.7.134：分享图标诊断在所有进程生效（不再仅限核心进程）
 static __thread const char *tLKTCurrentHook = NULL; // v1.7.135：当前取图 hook 名（诊断用）
 static __thread NSInteger tLKTCurrentFmt = -1;      // v1.7.135：当前取图 format（诊断用）
@@ -663,6 +664,7 @@ static void LKTTrace(NSString *fmt, ...) {
 // 写入诊断（icontrace），下一份诊断可确认两行各自的实际栈。
 static void LKTWriteAppDiag(NSString *tag);
 static BOOL LKTIsExtensionBundleID(NSString *bid);
+static NSString *LKTISIconBundleIdentifier(id icon);
 static BOOL LKTFrameHasAny(NSString *s, NSArray<NSString *> *keys) {
     if (s.length == 0) return NO;
     for (NSString *k in keys) {
@@ -711,6 +713,79 @@ static NSString *LKTShareTraceTS(void) {
     struct tm tmv;
     localtime_r(&now, &tmv);
     return [NSString stringWithFormat:@"%02d:%02d:%02d", tmv.tm_hour, tmv.tm_min, tmv.tm_sec];
+}
+// v1.7.137：ISBundleIdentifierIcon（进程内 IconServices）路径此前完全没有埋点。
+// 1.7.136 报告显示分享时只有 LSDocumentProxy 的 resProxy 调用，UIImage/LSApplicationProxy
+// 等 hook 全部未触发，说明顶部行/动作行图标是在 App 进程内经 IconServices 的 ISIcon 路径取图。
+// 这里记录 bundleID + 描述器全部可读字段，用于区分「顶部应用行彩色图标」与「动作行模板字形」。
+static NSString *LKTISDescriptorSummary(id desc) {
+    if (!desc) return @"nil";
+    NSMutableString *s = [NSMutableString stringWithFormat:@"%@", NSStringFromClass([desc class])];
+    @try {
+        SEL szSel = NSSelectorFromString(@"size");
+        if ([desc respondsToSelector:szSel]) {
+            CGSize sz = ((CGSize (*)(id, SEL))objc_msgSend)(desc, szSel);
+            [s appendFormat:@" sz=%.1fx%.1f", sz.width, sz.height];
+        }
+        SEL scSel = NSSelectorFromString(@"scale");
+        if ([desc respondsToSelector:scSel]) {
+            double sc = ((double (*)(id, SEL))objc_msgSend)(desc, scSel);
+            if (sc > 0.01) [s appendFormat:@" sc=%.2f", sc];
+        }
+        for (NSString *k in @[@"variant", @"appearance", @"tintColor", @"drawBorder", @"shape",
+                              @"languageIdentifier", @"tintColorConfig", @"background", @"foreground",
+                              @"iconFormat", @"format", @"style", @"mask", @"isTemplate", @"template"]) {
+            @try {
+                SEL ks = NSSelectorFromString(k);
+                if (![desc respondsToSelector:ks]) continue;
+                id v = ((id (*)(id, SEL))objc_msgSend)(desc, ks);
+                if (!v) continue;
+                NSString *vs = [v isKindOfClass:[NSString class]] ? (NSString *)v : [NSString stringWithFormat:@"%@", v];
+                if (vs.length > 56) vs = [vs substringToIndex:56];
+                [s appendFormat:@" %@=%@", k, vs];
+            } @catch (NSException *e) { (void)e; }
+        }
+        // ivar 反射：私有描述器字段（_variant/_tintColor/_appearance 等）不在公开属性里
+        unsigned int ic = 0;
+        Ivar *ivars = class_copyIvarList([desc class], &ic);
+        for (unsigned int i = 0; i < ic && i < 18; i++) {
+            const char *nm = ivar_getName(ivars[i]);
+            const char *enc = ivar_getTypeEncoding(ivars[i]);
+            if (!nm || !enc || enc[0] != '@') continue;
+            NSString *n = [NSString stringWithUTF8String:nm];
+            if (n.length == 0 || [s rangeOfString:n].location != NSNotFound) continue;
+            id v = object_getIvar(desc, ivars[i]);
+            if (!v) continue;
+            NSString *vs = [v isKindOfClass:[NSString class]] ? (NSString *)v : [NSString stringWithFormat:@"%@", v];
+            if (vs.length > 44) vs = [vs substringToIndex:44];
+            [s appendFormat:@" %@=%@", n, vs];
+        }
+        if (ivars) free(ivars);
+        NSString *d = [desc description];
+        if (d.length > 0) {
+            d = [[d componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]
+                 componentsJoinedByString:@" "];
+            if (d.length > 170) d = [d substringToIndex:170];
+            [s appendFormat:@" d=%@", d];
+        }
+    } @catch (NSException *e) { (void)e; }
+    return s.length > 520 ? [s substringToIndex:520] : s;
+}
+static void LKTISIconTrace(NSString *hook, id iconObj, id desc) {
+    if (!gShareTraceEnabled || gCoreProc || hook.length == 0) return;
+    NSString *bid = LKTISIconBundleIdentifier(iconObj);
+    NSString *ds = LKTISDescriptorSummary(desc);
+    NSString *key = [NSString stringWithFormat:@"I|%@|%@|%@", hook, bid ?: @"-", ds];
+    static NSMutableSet<NSString *> *sSeenI = nil;
+    @synchronized(gStats) {
+        if (!sSeenI) sSeenI = [NSMutableSet set];
+        if ([sSeenI containsObject:key]) return;
+        if (sSeenI.count > 400) [sSeenI removeAllObjects];
+        [sSeenI addObject:key];
+    }
+    LKTShareIconTraceAdd([NSString stringWithFormat:@"%@ ISICON %@ bid=%@ ext=%d desc=%@ proc=%@",
+                          LKTShareTraceTS(), hook, bid ?: @"-",
+                          LKTIsExtensionBundleID(bid) ? 1 : 0, ds, gProcName ?: @"-"]);
 }
 static void LKTShareIconCallTrace(NSString *hook, NSInteger format, NSString *bid) {
     if (!gShareTraceEnabled || hook.length == 0) return;
@@ -2122,6 +2197,9 @@ static void LKTWriteAppDiag(NSString *tag) {
         if (itr.count > 0) {
             [text appendFormat:@"icontrace(%lu):\n", (unsigned long)itr.count];
             for (NSString *l in itr) [text appendFormat:@"  %@\n", l];
+        }
+        if (gShareClsDump.length > 0) {
+            [text appendFormat:@"--- sharecls ---\n%@\n", gShareClsDump];
         }
         NSString *diagDir = LKT_DIAG_DIR;
         NSString *safeName = [(gProcName ?: @"app") stringByReplacingOccurrencesOfString:@"/" withString:@"_"];
@@ -7119,6 +7197,9 @@ static id LKTISThemedIconImage(id iconObj, CGSize size, double scale, id descrip
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
     LKTNoProbeGuard _lktNoProbe;
+    LKTISIconTrace(@"imageForDescriptor", self, descriptor);
+    NSString *ib = LKTISIconBundleIdentifier(self);
+    if (LKTIsExtensionBundleID(ib)) return %orig; // v1.7.137：扩展/分享插件字形保留原生
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         id out = LKTISThemedIconImage(self, CGSizeZero, 0, descriptor);
         if (out) return out;
@@ -7129,6 +7210,9 @@ static id LKTISThemedIconImage(id iconObj, CGSize size, double scale, id descrip
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
     LKTNoProbeGuard _lktNoProbe;
+    LKTISIconTrace(@"prepareImageForDescriptor", self, descriptor);
+    NSString *ib = LKTISIconBundleIdentifier(self);
+    if (LKTIsExtensionBundleID(ib)) return %orig;
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         id out = LKTISThemedIconImage(self, CGSizeZero, 0, descriptor);
         if (out) return out;
@@ -7139,6 +7223,9 @@ static id LKTISThemedIconImage(id iconObj, CGSize size, double scale, id descrip
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
     LKTNoProbeGuard _lktNoProbe;
+    LKTISIconTrace(@"imageForSize", self, nil);
+    NSString *ib = LKTISIconBundleIdentifier(self);
+    if (LKTIsExtensionBundleID(ib)) return %orig;
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         id out = LKTISThemedIconImage(self, size, scale, nil);
         if (out) return out;
@@ -7743,6 +7830,87 @@ static void LKTInstallShareHooksAllProcess(void);
 static void LKTStartShareBurstTimer(void);
 static void LKTStopShareBurstTimer(void);
 
+// v1.7.137：分享面板出现时（非核心 App 进程），延迟转储运行中与分享/图标相关的类和取图方法名，
+// 写进 app 诊断，用于定位 iOS 26 分享面板实际走的取图类（例如新的 _UIActivityBundleHelper 替代类）。
+static NSString *LKTShareClassDumpText(void) {
+    NSMutableString *out = [NSMutableString string];
+    unsigned int num = 0;
+    Class *classes = objc_copyClassList(&num);
+    if (!classes) return @"(none)";
+    static NSArray<NSString *> *kws = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        kws = @[@"UIActivity", @"SHSheet", @"ShareSheet", @"ShareUI", @"BundleHelper", @"BundleImage",
+                @"APWUtil", @"ISBundleIdentifierIcon", @"ISIcon", @"SUIHostActivity", @"ActivityImage",
+                @"ImageProvider", @"ShareActivity", @"SWShare", @"SUIActivity", @"LSDocumentProxy"];
+    });
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    for (unsigned int i = 0; i < num; i++) {
+        const char *n = class_getName(classes[i]);
+        if (!n) continue;
+        NSString *ns = [NSString stringWithUTF8String:n];
+        if (ns.length < 4) continue;
+        for (NSString *k in kws) {
+            if ([ns rangeOfString:k].location != NSNotFound) { [names addObject:ns]; break; }
+        }
+    }
+    free(classes);
+    [names sortUsingSelector:@selector(compare:)];
+    [out appendFormat:@"shareCls(%lu)=%@\n", (unsigned long)names.count,
+                      [names componentsJoinedByString:@","]];
+    NSUInteger total = out.length;
+    for (NSString *ns in names) {
+        if (total > 5200) break;
+        Class c = NSClassFromString(ns);
+        if (!c) continue;
+        NSMutableArray<NSString *> *ms = [NSMutableArray array];
+        for (int isMeta = 0; isMeta < 2; isMeta++) {
+            Class cc = isMeta ? object_getClass(c) : c;
+            unsigned int mc = 0;
+            Method *ml = class_copyMethodList(cc, &mc);
+            for (unsigned int i = 0; i < mc; i++) {
+                NSString *sel = NSStringFromSelector(method_getName(ml[i]));
+                NSString *low = sel.lowercaseString ?: @"";
+                if ([low rangeOfString:@"image"].location == NSNotFound &&
+                    [low rangeOfString:@"icon"].location == NSNotFound &&
+                    [low rangeOfString:@"config"].location == NSNotFound &&
+                    [low rangeOfString:@"activity"].location == NSNotFound &&
+                    [low rangeOfString:@"share"].location == NSNotFound &&
+                    [low rangeOfString:@"fetch"].location == NSNotFound) continue;
+                NSString *sig = [NSString stringWithFormat:@"%@%@", isMeta ? @"+" : @"-", sel];
+                if (![ms containsObject:sig]) [ms addObject:sig];
+                if (ms.count >= 32) break;
+            }
+            if (ml) free(ml);
+        }
+        NSString *line = nil;
+        if ([ns hasPrefix:@"UIActivity"] || [ns rangeOfString:@"SHSheet"].location != NSNotFound ||
+            [ns rangeOfString:@"BundleHelper"].location != NSNotFound || [ns rangeOfString:@"BundleImage"].location != NSNotFound) {
+            // UIActivity 基类方法太多，只保留含 image/icon/fetch/share/config 的（上面已过滤）
+            line = [NSString stringWithFormat:@"%@: %@\n", ns, [ms componentsJoinedByString:@"; "]];
+        } else {
+            line = [NSString stringWithFormat:@"%@: %@\n", ns, [ms componentsJoinedByString:@"; "]];
+        }
+        if (total + line.length > 6800) break;
+        [out appendString:line]; total += line.length;
+    }
+    return out.length > 7200 ? [out substringToIndex:7200] : out;
+}
+static void LKTScheduleShareClassDump(void) {
+    static BOOL sDone = NO;
+    if (sDone || gCoreProc || !gShareTraceEnabled) return;
+    sDone = YES;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)),
+                   dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW, 0), ^{
+        @autoreleasepool {
+            NSString *d = nil;
+            @try { d = LKTShareClassDumpText(); } @catch (NSException *e) { d = @"(dump exception)"; }
+            gShareClsDump = d;
+            LKTWriteAppDiag(@"sharecls");
+        }
+    });
+}
+
 %group ShareVCHooks
 // v1.7.103：分享面板是懒加载的（ShareSheet/ShareUI 类在首次弹出时才注册），
 // 旧版安装定时器只在进程启动后 60 秒内重试，App 常驻后打开分享面板时
@@ -7769,6 +7937,7 @@ static void LKTStopShareBurstTimer(void);
         LKTInstallShareHooksAllProcess();
         LKTStartShareBurstTimer();
     }
+    LKTScheduleShareClassDump();
     %orig;
 }
 - (void)viewDidDisappear:(BOOL)animated {
