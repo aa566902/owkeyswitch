@@ -31,7 +31,7 @@ extern char **environ;
 // 自定义图标（长按抖动后双击替换）
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 
-#define LKT_VERSION           "1.7.144"
+#define LKT_VERSION           "1.7.145"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -4843,12 +4843,16 @@ static NSInteger LKTActivityCategoryOf(id act) {
     return 0;
 }
 
+static BOOL LKTIsBuiltinSystemActivity(id activity);
 static UIImage *LKTThemedAppRowIconForIdentifier(NSString *ident) {
     if (gPanelBypass || !gEnabled) return nil;
     if (![ident isKindOfClass:[NSString class]] || ident.length == 0) return nil;
     if (gWeTypeExtProcess) return nil;
     NSString *low = ident.lowercaseString;
     if (LKTIsUUIDString(low)) return nil;
+    // v1.7.145：系统内置活动类型（如 com.apple.UIKit.activity.AirDrop）不是 App 分享目标，
+    // 禁止拿去做去尾/前缀回退，否则会把主题里无关图标套到隔空投送等系统动作上变成方块。
+    if ([low hasPrefix:@"com.apple.uikit."]) return nil;
     if ([low rangeOfString:@"."].location == NSNotFound) return nil;
     if ([low rangeOfString:@"/"].location != NSNotFound || [low rangeOfString:@" "].location != NSNotFound) return nil;
     NSMutableArray<NSString *> *cands = [NSMutableArray array];
@@ -4885,6 +4889,7 @@ static UIImage *LKTThemedAppRowIconForIdentifier(NSString *ident) {
 
 static UIImage *LKTThemedAppRowIconForActivity(id activity) {
     if (!activity || activity == (id)[NSNull null]) return nil;
+    if (LKTIsBuiltinSystemActivity(activity)) return nil;
     NSMutableArray<NSString *> *ids = [NSMutableArray array];
     void (^add)(NSString *) = ^(NSString *s) {
         if ([s isKindOfClass:[NSString class]] && s.length >= 3 && ![ids containsObject:s]) [ids addObject:s];
@@ -7662,6 +7667,37 @@ static NSString *LKTActivityTypeOf(id activity) {
     return nil;
 }
 
+// v1.7.145：识别系统内置活动（隔空投送、拷贝、存储到文件、打印等）。
+// 这类活动没有宿主 App 图标，顶部应用行（iOS 26 上 AirDrop 的 category 非 0）必须保持系统原生符号，
+// 不能用主题 App 图标或主题 UIImages 素材替换，否则整块浅底图标被当模板着色会变成方块。
+static BOOL LKTIsBuiltinActivityType(NSString *ty) {
+    if (![ty isKindOfClass:[NSString class]] || ty.length == 0) return NO;
+    NSString *low = ty.lowercaseString;
+    if ([low rangeOfString:@"uikit.activity."].location != NSNotFound) return YES;
+    if ([low hasPrefix:@"com.apple."] && [low rangeOfString:@"activity"].location != NSNotFound) return YES;
+    return NO;
+}
+
+static BOOL LKTIsBuiltinSystemActivity(id activity) {
+    if (!activity || activity == (id)[NSNull null]) return NO;
+    @try {
+        NSString *ty = LKTActivityTypeOf(activity);
+        if (LKTIsBuiltinActivityType(ty)) return YES;
+    } @catch (NSException *e) { (void)e; }
+    NSString *cn = NSStringFromClass([activity class]);
+    if (![cn isKindOfClass:[NSString class]] || cn.length == 0) return NO;
+    // 第三方分享扩展 / 宿主代理属于应用行，允许替换主题 App 图标
+    if ([cn rangeOfString:@"Extension"].location != NSNotFound ||
+        [cn rangeOfString:@"Proxy"].location != NSNotFound ||
+        [cn rangeOfString:@"HostApplication"].location != NSNotFound ||
+        [cn rangeOfString:@"BundleHelper"].location != NSNotFound) return NO;
+    if ([cn rangeOfString:@"AirDrop" options:NSCaseInsensitiveSearch].location != NSNotFound) return YES;
+    if (([cn hasPrefix:@"UI"] || [cn hasPrefix:@"_UI"]) && [cn hasSuffix:@"Activity"]) return YES;
+    if ([cn hasPrefix:@"PU"] || [cn hasPrefix:@"PX"]) return YES;
+    if (([cn hasPrefix:@"SF"] || [cn hasPrefix:@"_SF"]) && [cn hasSuffix:@"Activity"]) return YES;
+    return NO;
+}
+
 // 资源名模糊兜底：在全局 UIImages 索引里找包含 token 的键（如 airdrop → UIActivityAirDrop）
 static NSString *LKTUIFindGlobalKeyContaining(NSString *token) {
     if (token.length < 4 || gUIGlobalIndex.count == 0) return nil;
@@ -7677,6 +7713,8 @@ static NSString *LKTUIFindGlobalKeyContaining(NSString *token) {
 
 static UIImage *LKTThemedActivityImage(id activity) {
     if (!activity) return nil;
+    // v1.7.145：隔空投送等系统内置动作保持原生符号，禁止从主题 UIImages 模糊兜底
+    if (LKTIsBuiltinSystemActivity(activity)) return nil;
     NSMutableArray<NSString *> *names = [NSMutableArray array];
     NSMutableArray<NSString *> *tokens = [NSMutableArray array];
     void (^addName)(NSString *) = ^(NSString *n) {
@@ -7908,6 +7946,10 @@ static void LKTInstallShareHooksAllProcess(void);
     LKTNoProbeGuard _lktNoProbe;
     LKTShareIconCallTrace(@"activityImage", -1, nil);
     LKTHookTagGuard _tagGuard("activityImage", -1);
+    if (gEnabled && !tLKTLoading && !gPanelBypass && LKTIsBuiltinSystemActivity(self)) {
+        // v1.7.145：隔空投送等系统内置动作保持原生符号
+        return %orig;
+    }
     if (!gShareHelperHooksInited || !gShareBundleHelperHooksInited || !gShareCfgHooksInited || !gShareUIHooksInited) LKTInstallShareHooksAllProcess();
     NSInteger _cat = LKTActivityCategoryOf(self);
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
@@ -7955,6 +7997,7 @@ static void LKTInstallShareHooksAllProcess(void);
     LKTShareIconCallTrace(@"activitySettingsImage", -1, nil);
     LKTHookTagGuard _tagGuard("activitySettingsImage", -1);
     NSInteger _cat = LKTActivityCategoryOf(self);
+    if (gEnabled && !tLKTLoading && !gPanelBypass && LKTIsBuiltinSystemActivity(self)) return %orig;
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         UIImage *t = LKTThemedActivityImage(self);
         if (!t && _cat != 0) t = LKTThemedAppRowIconForActivity(self);
@@ -8722,8 +8765,12 @@ static NSString *LKTCfgBundleCandidate(id cfg, NSString **typeOut) {
     NSString *ty = @"-";
     UIImage *t = nil;
     if (gEnabled && !tLKTLoading && !gPanelBypass && cat != 0) {
-        @try { t = LKTThemedAppRowIconForIdentifier(LKTCfgBundleCandidate(self, &ty)); } @catch (NSException *e) { t = nil; }
+        @try {
+            NSString *cand = LKTCfgBundleCandidate(self, &ty);
+            if (cand && !LKTIsBuiltinActivityType(ty)) t = LKTThemedAppRowIconForIdentifier(cand);
+        } @catch (NSException *e) { t = nil; }
     }
+    if (gEnabled && LKTIsBuiltinActivityType(ty)) t = nil;
     UIImage *img = %orig;
     if (t) {
         if (img && img.size.width > 0.5 && img.size.height > 0.5)
@@ -8751,8 +8798,12 @@ static NSString *LKTCfgBundleCandidate(id cfg, NSString **typeOut) {
     NSString *ty = @"-";
     UIImage *t = nil;
     if (gEnabled && !tLKTLoading && !gPanelBypass && cat != 0) {
-        @try { t = LKTThemedAppRowIconForIdentifier(LKTCfgBundleCandidate(self, &ty)); } @catch (NSException *e) { t = nil; }
+        @try {
+            NSString *cand = LKTCfgBundleCandidate(self, &ty);
+            if (cand && !LKTIsBuiltinActivityType(ty)) t = LKTThemedAppRowIconForIdentifier(cand);
+        } @catch (NSException *e) { t = nil; }
     }
+    if (gEnabled && LKTIsBuiltinActivityType(ty)) t = nil;
     UIImage *img = %orig;
     if (t) {
         if (img && img.size.width > 0.5 && img.size.height > 0.5)
