@@ -62,7 +62,7 @@ jobs:
             start=$((base + off - before))
             stop=$((base + off + after))
             printf '## %s imageOffset=0x%x addr=0x%x\n' "$name" "$off" "$((base+off))" >> /tmp/res/dump.txt
-            "$OBJ" -d --macho --no-show-raw-insn --start-address=0x$(printf '%x' $start) --stop-address=0x$(printf '%x' $stop) "$f" >> /tmp/res/dump.txt 2>&1 || true
+            "$OBJ" -d --no-show-raw-insn --start-address=0x$(printf '%x' $start) --stop-address=0x$(printf '%x' $stop) "$f" 2>&1 | head -220 >> /tmp/res/dump.txt || true
           }
           dis CoreUI 0x12184 600 500 "CoreUI csiCompress func"
           dis CoreGraphics 0x33f44 500 600 "CoreGraphics CGPropertiesGetProperty"
