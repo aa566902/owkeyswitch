@@ -27,18 +27,11 @@ extern char **environ;
 #define LKT_MIRROR_READY_NAME "com.yg.lowkeytheme.mirrorready"
 #define LKT_THEMES_DIR_JB     @"/var/jb/Library/LowKeyTheme/Themes"
 #define LKT_THEMES_DIR_LEGACY @"/var/mobile/Library/Application Support/LowKeyTheme/Themes"
-// 兼容参考插件（SnowBoard）主题目录：主题包通常装在 SnowBoard/Themes 下，
-// 直接复用这些目录即可显示已安装的 SnowBoard 主题（Bundles/UIImages/Folders/遮罩结构一致）。
-#define LKT_THEMES_DIR_SB_JB     @"/var/jb/Library/SnowBoard/Themes"
-#define LKT_THEMES_DIR_SB_LEGACY @"/var/jb/Library/Themes"
-#define LKT_THEMES_DIR_SB_MOBILE @"/var/mobile/Library/SnowBoard/Themes"
-#define LKT_THEMES_DIR_SB_ROOT   @"/var/mobile/Library/Themes"
 #define LKT_DIAG_DIR          @"/var/jb/Library/LowKeyTheme/diag"
-// v1.7.38：自定义图标（长按抖动后双击替换），兼容 SnowBoard 的 CustomIcons 目录
+// 自定义图标（长按抖动后双击替换）
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
-#define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.121"
+#define LKT_VERSION           "1.7.122"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -56,9 +49,9 @@ static NSString     *gThemeRoot  = nil;
 static NSArray<NSString *> *gThemeRoots = nil;
 static NSDictionary *gColors     = nil;
 static NSDictionary *gIconIndex  = nil;
-// v1.7.98：锁屏/实时活动/灵动岛 App 图标底层出口替换（SnowBoard 同款，不构造 IFImage）
+// v1.7.98：锁屏/实时活动/灵动岛 App 图标底层资源出口替换（不构造 IFImage）
 static NSMutableDictionary<NSString *, id> *gAppIconPathCache = nil; // App 图标文件路径 -> UIImage/NSNull
-// v1.7.98：照搬 SnowBoard 双击换图标——某 App 在主题里的所有可用图标变体
+// v1.7.98：双击编辑图标——缓存某 App 在主题里的所有可用图标变体
 static NSMutableDictionary<NSString *, NSArray<NSString *> *> *gAltIconCache = nil; // bundleID -> 图标路径数组
 static NSCache      *gColorCache = nil;
 static NSCache      *gImageCache = nil;
@@ -107,7 +100,7 @@ static NSMutableArray<NSString *> *gSetTitleNames = nil; // PSTableCell setIcon:
 static NSMutableSet<NSString *> *gSetTitleSeen = nil;
 static NSMutableDictionary<NSString *, id> *gPathCache = nil; // 系统路径 -> UIImage/NSNull，避免重复匹配与读盘
 static NSMutableDictionary<NSString *, id> *gImageKeep = nil; // 强持有返回给系统的图像，绝不自动驱逐（防 UAF）
-static NSMutableDictionary<NSString *, UIImage *> *gSetIconTitleCache = nil; // 设置行标题 -> 已缩放主题图标（SnowBoard setIcon 同款缓存）
+static NSMutableDictionary<NSString *, UIImage *> *gSetIconTitleCache = nil; // 设置行标题 -> 已缩放主题图标（缓存）
 static NSMutableDictionary<NSString *, id> *gSettingsIconCache = nil; // v1.7.120：设置图标 key -> 主题原始 UIImage/NSNull（避免滚动时重复查索引）
 static NSMutableDictionary<NSString *, id> *gPKIconResultCache = nil; // v1.7.120：PKIconImageCache 最终图缓存（避免滚动时重复缩放/读盘）
 // v1.7.121：UI 资源名查找缓存（name -> 路径/NSNull），系统每次 systemImageNamed/imageNamed 不再重复拼候选名、扫描多层字典
@@ -132,7 +125,7 @@ static UIImage *(*gOrigNCIconFn)(NSString *bid, long long format, long long styl
 static BOOL          gExtraUIKitHooksInited = NO;
 static BOOL          gEditControlHooksInited = NO;
 static BOOL          gShareUIHooksInited = NO;
-static BOOL          gShareHelperHooksInited = NO;  // v1.7.113：_UIActivityBundleHelper 分享面板 App 图标（SnowBoard 同款）
+static BOOL          gShareHelperHooksInited = NO;  // v1.7.113：_UIActivityBundleHelper 分享面板 App 图标
 static BOOL          gSearchPillHooksInited = NO;  // v1.7.115：搜索胶囊居中（仅 SpringBoard 安装）
 static BOOL          gPrefsCrashGuardHooksInited = NO; // v1.7.115：Preferences controllerForSpecifier 闪退兜底
 static BOOL          gPrefsListAnimGuardInited = NO; // v1.7.118：Preferences 列表 cell 变换屏蔽（防第三方列表动效歪斜）
@@ -183,8 +176,8 @@ static char gCrashExcPath[512] = "/var/jb/Library/LowKeyTheme/diag/crash_excepti
 // 大量图片加载+缩放+永久缓存会迅速触发 Jetsam 被系统杀掉（表现为点键盘功能后注销）。
 // 轻量进程里不再缩放/额外加载原图，并限制所有图片强引用缓存上限。
 static BOOL gLightProcess = NO;
-// v1.7.55：通话界面（InCallService 进程）参考插件按主题素材自然尺寸显示，
-// 主题图比系统原图大时不再缩小，避免通话按钮图标明显偏小。
+// v1.7.55：通话界面（InCallService 进程）按主题素材自然尺寸显示，
+// 主题图比系统原图大时不再缩小，避免通话按钮图标偏小。
 static BOOL gCallProcess = NO;
 // v1.7.101：微信输入法（WeType）键盘扩展进程。该扩展的候选栏/工具栏图标是扩展自身 bundle
 // 里的 icon_*.png，且与主题里某个「未适配 App」占位图标同名/同 bundle，被任何一层资源替换
@@ -353,7 +346,7 @@ static void LKTNoteResReq(NSString *tag, NSString *bid, NSString *name, NSString
     }
 }
 
-// 记录 PKIconImageCache imageForKey: 的 key（设置主列表图标入口，照搬 SnowBoardSettingsIconsSB 诊断）
+// 记录 PKIconImageCache imageForKey: 的 key（设置主列表图标入口诊断）
 static void LKTNotePKKey(NSString *key, BOOL hit) {
     if (!gDiagEnabled || !gEnabled) return;
     if (![key isKindOfClass:[NSString class]] || key.length == 0) key = @"(nil)";
@@ -541,9 +534,7 @@ static BOOL LKTIsSafeName(NSString *name) {
 static NSArray<NSString *> *LKTThemeDirectoryList(void) {
     NSMutableArray *dirs = [NSMutableArray array];
     NSFileManager *fm = [NSFileManager defaultManager];
-    for (NSString *dir in @[LKT_THEMES_DIR_JB, LKT_THEMES_DIR_LEGACY,
-                            LKT_THEMES_DIR_SB_JB, LKT_THEMES_DIR_SB_LEGACY,
-                            LKT_THEMES_DIR_SB_MOBILE, LKT_THEMES_DIR_SB_ROOT]) {
+    for (NSString *dir in @[LKT_THEMES_DIR_JB, LKT_THEMES_DIR_LEGACY]) {
         BOOL isDir = NO;
         if ([fm fileExistsAtPath:dir isDirectory:&isDir] && isDir && ![dirs containsObject:dir]) [dirs addObject:dir];
     }
@@ -828,7 +819,7 @@ static void LKTWriteDiag(void) {
                     if ([k isEqualToString:@"ui.lockIconPath:"]) lockPathHit += [gStats[k] count];
                 }
             }
-            [text appendFormat:@"lockIconImg=%lu lockIconPath=%lu (v1.7.98 SnowBoard出口)\n",
+            [text appendFormat:@"lockIconImg=%lu lockIconPath=%lu (v1.7.98 底层资源出口)\n",
              (unsigned long)lockIconHit, (unsigned long)lockPathHit];
         }
         if (gDiagMaskFiles.length) [text appendFormat:@"maskFiles=%@\n", gDiagMaskFiles];
@@ -980,7 +971,7 @@ static NSString *LKTNormalizeIconName(NSString *filename) {
         stem = stem.stringByDeletingPathExtension;
     }
     if (stem.length == 0 || [stem hasPrefix:@"._"]) return nil;
-    // SnowBoard 同款归一（SettingsIconsSB / IconMasks 扩展的反汇编逻辑）：
+    // 统一的资源文件名归一规则：
     // 文件名里只要出现 "@" 就从 "@" 起全部截断（兼容 "日历@3x-1.png"、"App Store@3x (1).png"），
     // 再对 "-large" 做同样截断；最后去掉 ~iphone/~ipad 等设备后缀。
     NSRange rAt = [stem rangeOfString:@"@"];
@@ -2132,7 +2123,7 @@ static void LKTUIStore(NSMutableDictionary<NSString *, NSString *> *d, NSString 
     }
 }
 
-// 任意 bundle 兜底（SnowBoard UITheme imageIdentifierInAnyBundle: 同款思路）：
+// 任意 bundle 兜底（主题图片资源可能归属主 App 或 springboard）：
 // 系统请求的 bundleIdentifier 有时是私有/扩展 bundle，而主题把图放在主 App 或 springboard 目录下。
 static NSString *LKTUILookupAnyBundle(NSString *key) {
     if (key.length < 2) return nil;
@@ -2258,7 +2249,7 @@ static BOOL LKTAllowsNonAppleBundle(NSString *bid) {
         @try { mb = [NSBundle mainBundle].bundleIdentifier.lowercaseString ?: @""; } @catch (NSException *e) { (void)e; }
     }
     if (mb.length > 0 && [lb isEqualToString:mb]) return YES;
-    // 第三方 App/扩展进程：对齐参考插件（SnowBoard）行为——资源名全局匹配主题 UIImages，
+    // 第三方 App/扩展进程：资源名全局匹配主题 UIImages，
     // 让微信/电话/照片/文件以及第三方键盘扩展里的插件 UI 也能显示主题素材。
     // 设置/桌面进程仍走白名单，保护设置里各插件 PreferenceBundle 的通用 icon.png 不被误替换。
     if (!gCoreProc) return YES;
@@ -2341,7 +2332,7 @@ static NSString *LKTUIPathForNameInBundleOptUnsafe(NSString *name, NSString *bun
         return gUIBundleIndex[bid][[@"~" stringByAppendingString:altKey]];
     }
 
-    // 候选名（SnowBoard formattedImageName 同款：资源目录里的层级名 "Group/Name" 在
+    // 候选名（资源目录里的层级名 "Group/Name" 在
     // 主题中被存成 "Group_Name@3x.png"，所以先把 "/" 换成 "_" 再查；同时保留原名和
     // 末段名兜底，兼容旧式扁平命名与真实文件路径）。
     NSMutableArray<NSString *> *cands = [NSMutableArray array];
@@ -2467,8 +2458,8 @@ static BOOL LKTThemeHasIconForBundle(NSString *bundleID) {
     return NO;
 }
 
-// ---------- 自定义图标（v1.7.38）：长按进入编辑后双击图标替换 ----------
-// 优先读取 LowKeyTheme/CustomIcons，其次兼容 SnowBoard 的 CustomIcons 目录与 IconOverrides。
+// ---------- 自定义图标：长按进入编辑后双击图标替换 ----------
+// 只读取本插件自己维护的 CustomIcons 目录。
 static NSString *LKTCustomIconPathForBundle(NSString *bundleID) {
     if (![bundleID isKindOfClass:[NSString class]] || bundleID.length == 0) return nil;
     if ([bundleID rangeOfString:@"/"].location != NSNotFound ||
@@ -2476,31 +2467,10 @@ static NSString *LKTCustomIconPathForBundle(NSString *bundleID) {
     NSFileManager *fm = [NSFileManager defaultManager];
     NSArray<NSString *> *names = @[bundleID, bundleID.lowercaseString];
     NSArray<NSString *> *suffixes = @[@"@3x.png", @"@2x.png", @".png", @".jpg", @".jpeg"];
-    for (NSString *dir in @[LKT_CUSTOM_ICONS_DIR, LKT_SB_CUSTOM_ICONS_DIR]) {
-        for (NSString *name in names) {
-            for (NSString *suf in suffixes) {
-                NSString *p = [dir stringByAppendingPathComponent:[name stringByAppendingString:suf]];
-                if ([fm fileExistsAtPath:p]) return p;
-            }
-        }
-    }
-    // SnowBoard 还会把自定义图标登记在偏好设置 com.spark.snowboardprefs.plist 的
-    // IconOverrides（bundleID -> 文件名/路径）里；这里一并识别。
-    NSDictionary *pl = [NSDictionary dictionaryWithContentsOfFile:
-                        @"/var/jb/var/mobile/Library/Preferences/com.spark.snowboardprefs.plist"];
-    if ([pl isKindOfClass:[NSDictionary class]]) {
-        id ov = pl[@"IconOverrides"];
-        if ([ov isKindOfClass:[NSDictionary class]]) {
-            id val = ov[bundleID] ?: ov[bundleID.lowercaseString];
-            if ([val isKindOfClass:[NSString class]] && ((NSString *)val).length > 0) {
-                NSString *v = (NSString *)val;
-                NSString *p = [v hasPrefix:@"/"]
-                    ? v : [LKT_SB_CUSTOM_ICONS_DIR stringByAppendingPathComponent:v];
-                if (![fm fileExistsAtPath:p] && v.pathExtension.length == 0) {
-                    p = [p stringByAppendingString:@".png"];
-                }
-                if ([fm fileExistsAtPath:p]) return p;
-            }
+    for (NSString *name in names) {
+        for (NSString *suf in suffixes) {
+            NSString *p = [LKT_CUSTOM_ICONS_DIR stringByAppendingPathComponent:[name stringByAppendingString:suf]];
+            if ([fm fileExistsAtPath:p]) return p;
         }
     }
     return nil;
@@ -2605,10 +2575,10 @@ static UIImage *LKTIconForBundle(NSString *bundleID) {
     return img;
 }
 
-// ================= v1.7.98：照搬 SnowBoard 双击换图标——扫描某 App 在主题里的所有可用图标变体 =================
-// SnowBoard 的 alt icon picker 会把主题 Icons/ + IconBundles/ 里所有匹配该 App 的图标
+// ================= v1.7.98：双击编辑图标——扫描某 App 在主题里的所有可用图标变体 =================
+// 把主题 Icons/ + IconBundles/ 里所有匹配该 App 的图标
 // （bundleID 命名、本地化显示名命名、以及 -alt/-2/-3 等变体）列成一个网格供用户选择。
-// 这里照搬该行为：返回去重后的图标文件路径数组（首个为主图标）。
+// 返回去重后的图标文件路径数组（首个为主图标）。
 static NSArray<NSString *> *LKTAltIconPathsForBundle(NSString *bundleID) {
     if (![bundleID isKindOfClass:[NSString class]] || bundleID.length == 0) return @[];
     @synchronized([NSValue class]) {
@@ -2676,13 +2646,13 @@ static NSArray<NSString *> *LKTAltIconPathsForBundle(NSString *bundleID) {
 }
 
 // ---------- 主题 UI 图片按名称查找 ----------
-// ================= 设置主列表图标（照搬 SnowBoardSettingsIconsSB 逻辑） =================
-// SnowBoard 在 Preferences 进程里单独 hook：
+// ================= 设置主列表图标 =================
+// Preferences 进程里单独处理：
 //   1) PKIconImageCache -imageForKey:  —— 设置主列表图标缓存
 //   2) PSTableCell -setIcon:          —— 用 cell.text 匹配主题图片
 // 主题图片来源固定为 Bundles/ 下的三个设置 bundle：
 //   com.apple.preferences-ui-framework / com.apple.preferences-framework / com.apple.Preferences
-// 文件名归一与 SnowBoard 一致：@ 前截断（@3x/@2x）、-large 前截断、去扩展名。
+// 文件名归一规则：@ 前截断（@3x/@2x）、-large 前截断、去扩展名。
 static NSString *LKTSettingsIconKey(NSString *name) {
     if (![name isKindOfClass:[NSString class]] || name.length == 0) return nil;
     // 设置行标题可能带首尾空白/换行，先裁掉（不影响 "@"/-large 截断规则）
@@ -2733,7 +2703,7 @@ static UIImage *LKTScaledImageToSize(UIImage *img, CGSize size) {
     return img;
 }
 
-// 把主题图缩放到系统原图尺寸（SnowBoard imageWithImage:scaledToSize: 同款逻辑）。
+// 把主题图缩放到系统原图尺寸。
 // 主题素材常是 500x500 的大图（如 UIActivityAirDrop、lock.rotation 的 SF Symbol 替换图），
 // 直接返回会被系统按像素尺寸画出来，表现为「图标特别大」。这里按原图 point 尺寸等比缩放并居中。
 // v1.7.32：结果按「源图指针 + 目标尺寸 + scale」缓存，避免 SpringBoard 启动时同一张图
@@ -2758,7 +2728,7 @@ static UIImage *LKTScaleToFitSize(UIImage *img, CGSize size) {
     CGFloat scale0 = LKTCachedScreenScale();
     double px = (double)size.width * (double)size.height * (double)scale0 * (double)scale0;
     // v1.7.51：扩展进程（键盘/分享 appex）之前完全不缩放，键盘工具栏主题图标直接按素材原始
-    // 尺寸（如 60pt）绘制，明显比参考插件大。改为只允许缩放小目标（<=128pt 且位图 <=40 万像素，
+    // 尺寸（如 60pt）绘制，明显偏大。改为只允许缩放小目标（<=128pt 且位图 <=40 万像素，
     // 单张约 1.5MB 以内），大图仍不缩放，避免扩展进程 Jetsam。
     if (gLightProcess) {
         if (size.width > 128.0 || size.height > 128.0 || px > 400000.0) return img;
@@ -2802,7 +2772,7 @@ static UIImage *LKTScaleToFitSize(UIImage *img, CGSize size) {
 // v1.7.41：状态栏 / 控制中心顶部等系统图标在系统里本身是 template 图（闹钟、方向锁定、SF Symbol 等），
 // 系统按 tintColor（深色模式为白色）给它们着色。主题素材是带 alpha 的深色/白色字形 PNG，
 // 之前直接返回原图（renderingMode=Automatic/Original）导致系统不再着色，图标被按素材像素画成黑色
-// （参考插件/SnowBoard 显示为白色）。这里在缩放后继承系统原图的 renderingMode=AlwaysTemplate。
+// （应显示为白色）。这里在缩放后继承系统原图的 renderingMode=AlwaysTemplate。
 static UIImage *LKTMakeTemplateImage(UIImage *img) {
     if (!img) return nil;
     @try {
@@ -2815,7 +2785,7 @@ static UIImage *LKTMakeTemplateImage(UIImage *img) {
 // v1.7.44：chevron 系列（chevron.left / chevron.right / chevron.compact.* 等）是系统原生 SF Symbol 导航箭头，
 // SquidExtender 键盘工具栏等第三方插件的翻页按钮用 systemImageNamed: 加载它，按钮状态/点击行为依赖真正的
 // SF Symbol 图。之前被主题里的普通 PNG 替换后，箭头既失去 symbol 属性（被画成浅灰小图），按钮也随之失效
-// 无法点击。这里让 chevron 系列一律返回系统原生符号，与参考插件显示一致；其他符号仍按主题替换。
+// 无法点击。这里让 chevron 系列一律返回系统原生符号，与原生符号表现一致；其他符号仍按主题替换。
 // v1.7.120：主屏底部「搜索」胶囊里的放大镜是系统 SF Symbol（magnifyingglass）。
 // 主题的 line-系统全局UI 同名的 UIImages 素材是一枚白色圆形徽标，替换后搜索胶囊变成
 // 「圆形主题图标 + 搜索」且把文字挤偏（用户截图对比图一/图二）。SpringBoard 内搜索相关
@@ -2860,9 +2830,9 @@ static BOOL LKTInCallProcess(void) {
     return gInCallContextProc;
 }
 
-// v1.7.56：通话界面按钮图标使用的符号名。参考插件在 SpringBoard/InCallService 里
-// 按主题素材自然尺寸显示这些图标；我们的通用规则会把偏大的主题图缩回系统原图尺寸，
-// 导致静音/拨号键盘/免提等图标明显比参考插件小，这里单独放行。
+// v1.7.56：通话界面按钮图标使用的符号名。这些图标需要按主题素材自然尺寸显示；
+// 通用规则会把偏大的主题图缩回系统原图尺寸，
+// 导致静音/拨号键盘/免提等图标偏小，这里单独放行。
 static BOOL LKTIsCallUISymbolName(NSString *name) {
     if (![name isKindOfClass:[NSString class]] || name.length == 0) return NO;
     if (!LKTInCallProcess()) return NO;
@@ -2887,7 +2857,7 @@ static BOOL LKTIsCallUISymbolName(NSString *name) {
 // 也识别为通话素材，在 SpringBoard/InCallService 中保持自然尺寸。
 static BOOL LKTIsCallRelatedThemeName(NSString *name) {
     if (!LKTInCallProcess()) return NO;
-    // 通话界面进程本身（InCallService）全部按主题自然尺寸显示，与参考插件一致
+    // 通话界面进程本身（InCallService）全部按主题自然尺寸显示
     if (gCallProcess && ([gProcName rangeOfString:@"InCall"].location != NSNotFound ||
                          [gMainBid rangeOfString:@"InCall"].location != NSNotFound)) return YES;
     if (LKTIsCallUISymbolName(name)) return YES;
@@ -2912,7 +2882,7 @@ static UIImage *LKTTemplateAwareResultOpt(UIImage *themed, UIImage *orig, BOOL k
     if (orig && ![orig isKindOfClass:[UIImage class]]) orig = nil;
     // v1.7.43：只在「主题素材比系统原图小」时放大到系统尺寸（修复电话/通话界面素材偏小）；
     // 主题素材本身比系统原图大时保持主题自然尺寸，绝不再被系统原图尺寸反向缩小
-    // （参考插件/SnowBoard 直接按主题素材尺寸显示，所以通话界面按钮图标更大更清晰）。
+    // （主题素材直接按自身尺寸显示，通话界面按钮图标更清晰）。
     UIImage *out = themed;
     if (orig) {
         CGFloat tw = themed.size.width, th = themed.size.height;
@@ -2923,13 +2893,13 @@ static UIImage *LKTTemplateAwareResultOpt(UIImage *themed, UIImage *orig, BOOL k
             // v1.7.47：主题素材比系统原图小 → 放大到系统尺寸（电话界面图标偏小修复）；
             // 主题素材比系统原图大很多（>1.6 倍且两轴都 >1.3 倍，如分享按钮 33x40pt vs 系统 20pt）
             // → 缩回系统尺寸，避免图标被画得巨大；只略大一点（≤1.6 倍）的保持主题自然尺寸，
-            // 兼容参考插件里通话界面图标偏大的观感。
+            // 保持通话界面图标偏大的观感。
             // v1.7.61：keepNatural（通话/InCallService）时任何方向都不缩放，完全按主题素材自然尺寸，
-            // 与参考插件/SnowBoard 直接显示主题素材一致。
+            // 直接显示主题素材。
             // v1.7.63：即使 keepNatural（通话），主题素材比系统原图小时仍放大到原图尺寸
             // （如 circle.fill 主题 22.7pt vs 系统 28.7pt），比系统原图大的保持主题自然尺寸不缩小。
             BOOL tooSmall = (tw < ow - 0.5 && th < oh - 0.5);
-            // v1.7.55：通话界面保持主题素材自然尺寸（参考插件同款），不因比系统原图大而缩小
+            // v1.7.55：通话界面保持主题素材自然尺寸，不因比系统原图大而缩小
             BOOL tooBig = (!keepNatural && !gCallProcess && rmax > 1.6 && rmin > 1.3);
             if (tooSmall || tooBig) out = LKTScaleToFitSize(themed, orig.size);
         }
@@ -3114,7 +3084,7 @@ static BOOL LKTIsRefScaledImage(UIImage *img) {
     return NO;
 }
 
-// v1.7.71：像 SnowBoard 一样，在主题位图“生成时”就直接按参考比例放大（不是等到视图 setImage 时才放大），
+// v1.7.71：在主题位图“生成时”就直接按比例放大（不是等到视图 setImage 时才放大），
 // 让 UIButton / SwiftUI / 布局测量拿到的 intrinsic 尺寸一开始就是放大的，避免布局按小图先算好尺寸。
 static UIImage *LKTFinalizeInCallThemedImage(UIImage *out, UIImage *orig, NSString *name) {
     if (!out) return out;
@@ -3283,9 +3253,9 @@ static UIImage *LKTThemedUIImage(NSString *name, UIImage *themed, UIImage *orig)
     return out;
 }
 
-// v1.7.52：SF Symbol 入口专用：参考插件把主题素材按系统符号原图的 point 尺寸显示，
+// v1.7.52：SF Symbol 入口专用：主题素材按系统符号原图的 point 尺寸显示，
 // 不管是偏大还是偏小都以原图尺寸为准（键盘工具栏等插件用 systemImageNamed:withConfiguration:
-// 加载的图标之前只缩「超 1.6 倍」的大图，略大的主题素材保持自然尺寸，看起来仍比参考插件大）。
+// 加载的图标之前只缩「超 1.6 倍」的大图，略大的主题素材保持自然尺寸会显得偏大）。
 static UIImage *LKTThemedSymbolImage(NSString *name, UIImage *themed, UIImage *orig) {
     if (!themed) return nil;
     if (orig && ![orig isKindOfClass:[UIImage class]]) orig = nil;
@@ -3316,9 +3286,9 @@ static UIImage *LKTThemedSymbolImage(NSString *name, UIImage *themed, UIImage *o
 // v1.7.63：InCallService 里的按钮图标是 SF Symbol（systemImageNamed:/imageNamed: 得到的是
 // 带 symbol 元数据的图，天然尺寸仅 17x20 之类）。UIKit 之后会按按钮的 symbol configuration
 // （pointSize/weight）再渲染放大；我们把主题素材换成普通位图后不再响应 symbol configuration，
-// 于是画出来只有 17x20，看起来比参考插件小。这里给主题结果打上「原始 SF Symbol」标记，
+// 于是画出来只有 17x20，显得偏小。这里给主题结果打上「原始 SF Symbol」标记，
 // 并在 UIImage -imageByApplyingSymbolConfiguration: 被调用时，按系统符号配置后的尺寸等比缩放
-// 主题位图，从而与参考插件显示大小一致。仅对 InCallService 进程启用，避免影响键盘工具栏等。
+// 主题位图，使其显示大小与系统符号一致。仅对 InCallService 进程启用，避免影响键盘工具栏等。
 // v1.7.64：UIKit 只有在 image.isSymbolImage 为真时才会把 preferredSymbolConfiguration
 // 应用到图片上；我们的主题位图不是符号，所以 imageByApplyingSymbolConfiguration: 根本不会被调用
 // （1.7.63 的 symApply 日志因此为空）。改成在 UIImageView/UIButton 设置图片与 symbol 配置时主动
@@ -3356,12 +3326,12 @@ static CGFloat LKTConfigPointSize(id cfg) {
     return ps;
 }
 
-// v1.7.70：参考插件（SnowBoard）里通话图标是系统 SF Symbol，按各自字体/符号配置渲染，
-// 所以不同图标放大比例不同（静音/键盘/通讯录约 2.0×、免提约 1.66×、添加通话约 3.0×，
-// 通话录音与结束通话等大素材 1.0×）。我们的主题位图没有 symbol 属性，尺寸停在素材自然大小。
+// v1.7.70：通话图标是系统 SF Symbol，按各自字体/符号配置渲染，
+// 不同图标放大比例不同（静音/键盘/通讯录约 2.0×、免提约 1.66×、添加通话约 3.0×，
+// 通话录音与结束通话等大素材 1.0×）。主题位图没有 symbol 属性，尺寸停在素材自然大小。
 // 这里：
 //   1) 永远不再把主题素材往小缩（修复 1.7.68/69 把 phone.down.fill 44.7→22.3 等反向缩小）；
-//   2) 目标尺寸 = max(素材自然尺寸 × 参考比例, 系统同名 SF Symbol 在该配置下的尺寸)；
+//   2) 目标尺寸 = max(素材自然尺寸 × 图标比例, 系统同名 SF Symbol 在该配置下的尺寸)；
 //   3) 全部以首次登记的 base 自然尺寸为基准计算，重复触发幂等，不会叠加放大。
 static CGFloat LKTInCallIconReferenceScale(NSString *name) {
     if (![name isKindOfClass:[NSString class]] || name.length == 0) return 1.0;
@@ -3374,7 +3344,7 @@ static CGFloat LKTInCallIconReferenceScale(NSString *name) {
     if ([lo hasPrefix:@"plus."] || [lo hasPrefix:@"person.badge.plus"]) return 2.0;
     if ([lo hasPrefix:@"waveform"]) return 1.2;
     // phone.* / questionmark.video.* 主题素材本身已是系统尺寸的 2 倍，保持自然尺寸；
-    // circle.fill / record / smallcircle 等与参考一致，也保持自然尺寸。
+    // circle.fill / record / smallcircle 等保持自然尺寸。
     return 1.0;
 }
 
@@ -3386,7 +3356,7 @@ static UIImage *LKTScaledForSymbolConfig(UIImage *img, id cfg) {
     if (base.width < 0.5 || base.height < 0.5) base = img.size;
     UIImage *out = img;
     @try {
-        // 目标 1：按参考插件实测比例（基于素材自然尺寸）
+        // 目标 1：按图标比例（基于素材自然尺寸）
         BOOL alreadyScaled = LKTIsRefScaledImage(img);
         CGFloat factor = alreadyScaled ? 1.0 : LKTInCallIconReferenceScale(nm);
         CGSize target = CGSizeMake(base.width * factor, base.height * factor);
@@ -3494,7 +3464,7 @@ static CGImageRef LKTCreateScaledCGImage(CGImageRef src, size_t tw, size_t th) {
 
 // 主题里的设置图标文件名可能是英文资源名（General@3x.png、Bluetooth@3x.png…），
 // 而设置界面行标题在中文系统里是中文（通用、蓝牙…）。这里补一份常见行标题别名，
-// 让 [PSTableCell text] 的中文标题也能命中英文文件名（SnowBoard 遇到这种主题同样会失配）。
+// 让 [PSTableCell text] 的中文标题也能命中英文文件名。
 static NSArray<NSString *> *LKTSettingsKeyAliases(NSString *key) {
     if (key.length == 0) return @[];
     static NSDictionary<NSString *, NSArray<NSString *> *> *map = nil;
@@ -3879,7 +3849,7 @@ static NSString *LKTNameOfNamedImage(id obj) {
 }
 
 // 从 CUIThemeRendition 取资源名（.car 里每张图的最终位图都走 -uncroppedImage，
-// SnowBoard UI 扩展也是这样兜底，能覆盖 CUINamedImage 没覆盖到的系统 UI 图片）
+// 能覆盖 CUINamedImage 没覆盖到的系统 UI 图片）
 static NSString *LKTRenditionNameRaw(id obj) {
     if (!obj) return nil;
     @try {
@@ -3997,7 +3967,7 @@ static UIImage *LKTSystemImageForPathUncachedRaw(NSString *path) {
     // 真实 App 沙盒（微信等）一律不碰
     if ([path rangeOfString:@"/var/containers/Bundle/Application/"].location != NSNotFound) return nil;
     if ([path rangeOfString:@"/var/mobile/Containers/"].location != NSNotFound) return nil;
-    // 允许系统卷 + 越狱插件目录（SnowBoard 同款：按图片名回退匹配主题）。
+    // 允许系统卷 + 越狱插件目录（按图片名回退匹配主题）。
     // 越狱插件 PreferenceBundles 提供的系统 UI 图（如 oneUIPreferences.bundle/Connectivity@3.png）
     // 在 iOS 16 设置里会被系统实际加载，排除 /var/jb 会导致设置内 UI 永远替换不上。
     // 通用名（icon/appicon 等）仍由后面的 LKTIsGenericImageKey 保护，只做精确 bundle 匹配，避免串图。
@@ -4134,12 +4104,12 @@ static NSString *LKTBundleIDForIcon(id icon) {
 // 只保留 %hook UIColor 系统配色（稳定、生效）。用 -Wno-unused-function 允许保留的函数不被调用。
 // ============================================================================
 // ============================================================================
-// v1.7.9 重写主题引擎 —— 参考 SnowBoard 1.5.50 已验证方案
+// 主题引擎 —— 稳定实现
 //
 // 关键改动（针对 A12+/arm64e 点文件夹、进设置即崩）：
 //  1) 改用标准 Logos 生成器（CydiaSubstrate/ElleKit 管理 %orig，正确处理 arm64e PAC），
 //     不再用 internal 生成器自己保存原始函数指针。
-//  2) hook 点全部取自 SnowBoard：UIKit 图片层 + 图标模型层精确方法，
+//  2) hook 点集中在 UIKit 图片层 + 图标模型层的精确方法，
 //     不使用“遍历所有类 + method_setImplementation 强行替换”（无限递归根源）。
 //  3) 移除危险的全局视图 hook：UIImageView setImage: / SBIconImageView drawRect:layoutSubviews，
 //     它们在打开文件夹时对所有图标视图高频触发，是崩溃直接来源。
@@ -4381,9 +4351,8 @@ static UIImage *LKTThemedIconForBid(NSString *bid) {
 }
 
 // v1.7.49：分享面板顶部的应用图标（微信/TrollStore/Filza 等）也按主题 App 图标素材替换。
-// 参考插件 SnowBoard 在 ShareUI 中会对 UIActivity 的 App 图标应用主题图标（IconBundles + 遮罩）；
-// 旧版这里只查 UI 图片（UIActivity<Type>），不会去 IconBundles 找 App 图标，导致分享面板
-// 顶部全是原生图标。这里统一按 bundleID（含扩展 bundleID 逐级回退到宿主 App）取主题图标。
+// 按 bundleID（含扩展 bundleID 逐级回退到宿主 App）在 IconBundles/Icons 中取主题图标，
+// 并应用主题遮罩。
 static UIImage *LKTThemedAppIconForIdentifier(NSString *ident) {
     if (gPanelBypass || !gEnabled) return nil;
     if (![ident isKindOfClass:[NSString class]] || ident.length == 0) return nil;
@@ -4445,7 +4414,7 @@ static void LKTAddActivityIdentValue(id v, NSMutableArray<NSString *> *out, int 
         }
         return;
     }
-    // 许多私有对象单独实现 _bundleIdentifierForActivityImageCreation（SnowBoard 同款）
+    // 许多私有对象单独实现 _bundleIdentifierForActivityImageCreation
     SEL bs = NSSelectorFromString(@"_bundleIdentifierForActivityImageCreation");
     if ([v respondsToSelector:bs]) {
         @try {
@@ -4501,7 +4470,7 @@ static NSArray<NSString *> *LKTActivityIdentifierCandidates(id obj) {
             }
         } @catch (NSException *e) { (void)e; }
     }
-    // iOS 16 相册/分享面板 activity 自身也用该方法提供 bundleID（SnowBoard 同款）
+    // iOS 16 相册/分享面板 activity 自身也用该方法提供 bundleID
     SEL selfBs = NSSelectorFromString(@"_bundleIdentifierForActivityImageCreation");
     if ([obj respondsToSelector:selfBs]) {
         @try { LKTAddActivityIdentValue(((id (*)(id, SEL))objc_msgSend)(obj, selfBs), out, 0); } @catch (NSException *e) { (void)e; }
@@ -4535,7 +4504,7 @@ static NSArray<NSString *> *LKTActivityIdentifierCandidates(id obj) {
 }
 
 // ================= 自定义图标编辑（v1.7.38，SpringBoard） =================
-// 参考 SnowBoard：抖动（编辑）模式下双击图标，弹出操作菜单，可从相册选图替换/恢复默认。
+// 抖动（编辑）模式下双击图标，弹出操作菜单，可从相册选图替换/恢复默认。
 static void LKTRefreshDesktopIcons(void) {
     if (gImageCache) [gImageCache removeAllObjects];
     @synchronized([NSValue class]) {
@@ -4675,7 +4644,7 @@ static UIImage *LKTSquareIconImage(UIImage *src, CGFloat side) {
                                                                    message:bid
                                                             preferredStyle:UIAlertControllerStyleActionSheet];
     __weak typeof(self) weakSelf = self;
-    // v1.7.98：照搬 SnowBoard——首选列出当前主题里该 App 的可用图标（alt icon picker）
+    // v1.7.98：首选列出当前主题里该 App 的可用图标
     if (alts.count > 0) {
         [sheet addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"从主题图标选择 (%lu)", (unsigned long)alts.count]
                                                   style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
@@ -4696,7 +4665,7 @@ static UIImage *LKTSquareIconImage(UIImage *src, CGFloat side) {
     @try { [top presentViewController:sheet animated:YES completion:nil]; } @catch (NSException *e) { (void)e; }
 }
 
-// v1.7.98：照搬 SnowBoard 的「自定义图标」网格面板——列出主题里该 App 的所有图标变体
+// v1.7.98：「自定义图标」网格面板——列出主题里该 App 的所有图标变体
 - (void)presentAltIconPickerForBundle:(NSString *)bid {
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!bid.length) return;
@@ -4903,28 +4872,12 @@ static UIImage *LKTSquareIconImage(UIImage *src, CGFloat side) {
     if (!bid.length) return;
     @try {
         NSFileManager *fm = [NSFileManager defaultManager];
-        NSArray<NSString *> *dirs = @[LKT_CUSTOM_ICONS_DIR, LKT_SB_CUSTOM_ICONS_DIR];
         NSArray<NSString *> *suffixes = @[@"@3x.png", @"@2x.png", @".png", @".jpg", @".jpeg"];
-        for (NSString *dir in dirs) {
-            for (NSString *name in @[bid, bid.lowercaseString]) {
-                for (NSString *suf in suffixes) {
-                    NSString *p = [dir stringByAppendingPathComponent:[name stringByAppendingString:suf]];
-                    if ([fm fileExistsAtPath:p]) [fm removeItemAtPath:p error:NULL];
-                }
+        for (NSString *name in @[bid, bid.lowercaseString]) {
+            for (NSString *suf in suffixes) {
+                NSString *p = [LKT_CUSTOM_ICONS_DIR stringByAppendingPathComponent:[name stringByAppendingString:suf]];
+                if ([fm fileExistsAtPath:p]) [fm removeItemAtPath:p error:NULL];
             }
-        }
-        NSString *sbPref = @"/var/jb/var/mobile/Library/Preferences/com.spark.snowboardprefs.plist";
-        NSMutableDictionary *pl = [NSMutableDictionary dictionaryWithContentsOfFile:sbPref];
-        if (pl) {
-            BOOL changed = NO;
-            for (NSString *k in @[@"IconOverrides", @"Overrides"]) {
-                id ov = pl[k];
-                if ([ov isKindOfClass:[NSMutableDictionary class]]) {
-                    if ([(NSMutableDictionary *)ov objectForKey:bid]) { [(NSMutableDictionary *)ov removeObjectForKey:bid]; changed = YES; }
-                    if ([(NSMutableDictionary *)ov objectForKey:bid.lowercaseString]) { [(NSMutableDictionary *)ov removeObjectForKey:bid.lowercaseString]; changed = YES; }
-                }
-            }
-            if (changed) [pl writeToFile:sbPref atomically:YES];
         }
     } @catch (NSException *e) { (void)e; }
     LKTRefreshDesktopIcons();
@@ -4960,7 +4913,7 @@ static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
     gr.enabled = editing;
 }
 
-// ================= 图标：缓存层（iOS 15/16 真正显示路径，SnowBoard 同款） =================
+// ================= 图标：缓存层（iOS 15/16 真正显示路径） =================
 // 诊断证实：iOS 16.2 主屏图标显示经过 SBHIconImageCache.unmaskedImageForIcon:，
 // 文件夹小图标经过 SBFolderIconImageCache.gridCellImageForIcon:。
 // 这里全部用标准 Logos %hook —— %orig 由 CydiaSubstrate/ElleKit 安全分派，
@@ -5288,7 +5241,7 @@ static void LKTFixSearchPillIcon(UIImageView *iv) {
     iv.transform = CGAffineTransformMake(t.a, t.b, t.c, t.d, t.tx, dy);
 }
 
-// ================= 图标：UIKit 图片层（SnowBoard Snowboard.dylib 同款） =================
+// ================= 图标：UIKit 图片层 =================
 %hook UIImageView
 // v1.7.64/1.7.65：图片视图设置图片或 symbol 配置时，把打了符号标记的主题位图缩放到配置后的尺寸；
 // 同时记录 InCallService 里所有图片视图的类名/是否有配置/是否命中标记，便于定位真实渲染路径。
@@ -5738,12 +5691,11 @@ static void LKTFixSearchPillIconsInView(UIView *v, int depth) {
     return %orig;
 }
 
-// ================= v1.7.98：锁屏 / 实时活动 / 灵动岛 App 图标（SnowBoard 底层资源出口方案） =================
-// 为什么参考插件能实现、我们却注销：
-//   SnowBoard 的 aaaSnowBoardUISB.dylib 只 hook「底层图片 / 资源出口」
-//   （NSBundle pathForResource:、UIImage imageWithContentsOfFile:/initWithContentsOfFile:、
-//    _UIAssetManager、CUINamedImage、LSApplicationProxy _applicationIconImageForFormat:），
-//   按 bundleID 把图标资源替换成主题图片，IFImage / IconServices 图标对象始终由系统自己构造。
+// ================= v1.7.98：锁屏 / 实时活动 / 灵动岛 App 图标（底层资源出口方案） =================
+// 只 hook「底层图片 / 资源出口」
+// （NSBundle pathForResource:、UIImage imageWithContentsOfFile:/initWithContentsOfFile:、
+//  _UIAssetManager、CUINamedImage、LSApplicationProxy _applicationIconImageForFormat:），
+// 按 bundleID 把图标资源替换成主题图片，IFImage / IconServices 图标对象始终由系统自己构造。
 //   之前的 ISIconHooks 直接 class_createInstance(IFImage)+initWithCGImage: 构造私有对象，
 //   在后台队列取图标（微信点拍摄 -> CCUIIconImageForApplicationIdentifier）时 SIGSEGV 注销。
 // 本方案严格不构造 IFImage、不碰 IconServices 私有对象，只返回「图片路径 / 普通 UIImage」，
@@ -5828,7 +5780,7 @@ static UIImage *LKTThemedIconForAppIconPath(NSString *path) {
     return t;
 }
 
-// 按资源名 + bundleID 取主题 App 图标「路径」（NSBundle pathForResource 出口，SnowBoard 主路）
+// 按资源名 + bundleID 取主题 App 图标「路径」（NSBundle pathForResource 出口）
 static NSString *LKTThemeIconPathForAppIconName(NSString *name, NSString *bid) {
     if (!LKTAllowsLockAppIconPathFallback() || gPanelBypass) return nil;
     if (![bid isKindOfClass:[NSString class]] || bid.length == 0) return nil;
@@ -5964,7 +5916,7 @@ static UIImage *LKTThemeAppIconForThemePath(NSString *path) {
 }
 %end
 
-// ================= UI 图片资源路径重定向（SnowBoard aaaSnowBoardUISB 同款） =================
+// ================= UI 图片资源路径重定向 =================
 // 仅处理「明确的图片资源」查询：
 //  - ext 为 png/jpg/jpeg：处理；
 //  - ext 为空（pathForResource:ofType:nil）：仅当 name 自身带图片扩展名才处理。
@@ -6014,7 +5966,7 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
         @try { bid = self.bundleIdentifier; } @catch (NSException *e) { (void)e; }
         if (LKTIsAppToolsBundle(bid)) return %orig;
         // v1.7.98：锁屏/通知/灵动岛 App 图标——App bundle 用 pathForResource 找 AppIcon*.png，
-        // 直接返回主题图标路径（SnowBoard 主路），由系统按该路径加载并构造图标，不注销。
+        // 直接返回主题图标路径，由系统按该路径加载并构造图标，不注销。
         NSString *appIconPath = LKTThemeIconPathForAppIconName(name, bid);
         if (appIconPath) return appIconPath;
         if (LKTShouldLookupThemedResource(name, ext)) {
@@ -6127,7 +6079,7 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
 }
 %end
 
-// ================= iOS 16 系统 UI 图片真实入口：CUINamedImage（SnowBoard aaaSnowBoardUISB 同款） =================
+// ================= iOS 16 系统 UI 图片真实入口：CUINamedImage =================
 // 系统 .car 资源目录里的图片（状态栏、设置面板图标、系统控件底图等）最终都由
 // CUINamedImage 生成 UIImage，仅 hook imageNamed:/_UIAssetManager 抓不全，必须补这一层。
 @interface CUINamedImage : NSObject
@@ -6343,8 +6295,8 @@ static CGImageRef LKTCUINamedImageResultCG(NSString *nm, UIImage *t, CGImageRef 
 %end
 %end
 
-// ================= 图标模型层：SBLeafIcon / SBApplicationIcon（SnowBoard SnowBoardBase 同款） =================
-// generateIconImage: 签名简单（1 个 int 参数），SnowBoard 1.5.50 已验证，arm64e 安全。
+// ================= 图标模型层：SBLeafIcon / SBApplicationIcon =================
+// generateIconImage: 签名简单（1 个 int 参数），arm64e 安全。
 // %orig 由 Substrate 沿继承链分派，不会自我递归。
 %hook SBLeafIcon
 - (UIImage *)generateIconImage:(int)format {
@@ -6724,14 +6676,14 @@ static void LKTReloadNotification(CFNotificationCenterRef center, void *observer
 + (UIColor *)systemGrayColor                  { return LKTColor(@"Gray", %orig); }
 %end
 
-// ================= 设置进程专属 hook（SnowBoardSettingsIconsSB 同款） =================
+// ================= 设置进程专属 hook =================
 %group SettingsIconHooks
 %hook PKIconImageCache
 - (UIImage *)imageForKey:(id)key {
     // 诊断：记录 hook 确实被调用（哪怕后面因为开关/旁路直接返回），用于区分“hook 没装上”与“方法没被调用”
     gPKEnterCount++;
     LKTStat(@"ui.pkIcon.enter", YES);
-    // 与 SnowBoardSettingsIconsSB 完全一致：先走系统原实现拿到原图，再尝试替换。
+    // 先走系统原实现拿到原图，再尝试替换。
     UIImage *orig = %orig;
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         @try {
@@ -6747,19 +6699,17 @@ static void LKTReloadNotification(CFNotificationCenterRef center, void *observer
             }
             if (pkCached) return pkCached;
             UIImage *t = nil;
-            // SnowBoard 同款第一步：类 SnowBoardThemeLoader -imageForBundleIdentifier:withScale:
-            // 当 key 是 bundle id 形态时，先按主题 IconBundles 查找（设置子页面/特殊行会用到）。
+            // 第一步：当 key 是 bundle id 形态时，先按主题 IconBundles 查找（设置子页面/特殊行会用到）。
             if (ks.length > 0 && [ks rangeOfString:@"."].location != NSNotFound) {
                 t = LKTIconForBundle(ks);
             }
-            // 第二步（核心）：SnowBoardSettingsIconsExtension +imagePathNamed: ——
-            // 用 key 按 SnowBoard 归一规则（去扩展名 / @ 前截断 / -large 前截断）
+            // 第二步（核心）：按归一规则（去扩展名 / @ 前截断 / -large 前截断）
             // 在 Bundles/com.apple.preferences-ui-framework 等三个目录里查主题图。
             if (!t) t = LKTThemedSettingsIconForName(ks);
             LKTStat(@"ui.pkIcon:", t != nil);
             LKTNotePKKey(ks, t != nil);
             if (t) {
-                // SnowBoard 同款：按系统原图尺寸缩放（imageWithImage:scaledToSize:）
+                // 按系统原图尺寸缩放
                 if (orig && orig.size.width > 0.5 && orig.size.height > 0.5) {
                     UIImage *scaled = LKTScaledImageToSize(t, orig.size);
                     if (scaled) t = scaled;
@@ -6848,8 +6798,8 @@ static void LKTReloadNotification(CFNotificationCenterRef center, void *observer
 %end
 %end
 
-// ================= 额外系统 UI 控件皮肤（照搬 SnowBoard aaaSnowBoardUISB 的控件 hook） =================
-// SnowBoard 除了 UIImage/NSBundle/CoreUI 外还单独 hook 了开关、滑块、分享面板图标：
+// ================= 额外系统 UI 控件皮肤 =================
+// 除了 UIImage/NSBundle/CoreUI 外还单独处理开关、滑块、分享面板图标：
 //   UISwitchModernVisualElement -_effectiveThumbImage        -> UISwitchKnob
 //   UISlider +_modernThumbImageWithTraitCollection:tintColor: -> UISliderKnob
 //   UIActivity / SUIHostActivityProxy -_activityImage        -> UIActivity<Type>
@@ -6868,7 +6818,7 @@ static void LKTReloadNotification(CFNotificationCenterRef center, void *observer
 @end
 
 // v1.7.113：iOS 16 分享面板 App 行（照片/文件分享面板顶部微信、WorkBuddy 等图标）
-// 实际由 ShareSheet 的 _UIActivityBundleHelper 生成，SnowBoard 也 hook 了此方法。
+// 由 ShareSheet 的 _UIActivityBundleHelper 生成。
 @interface _UIActivityBundleHelper : NSObject
 - (UIImage *)imageForApplicationIconFormat:(NSInteger)format activityCategory:(NSInteger)category;
 @end
@@ -6971,11 +6921,9 @@ static UIImage *LKTThemedActivityImage(id activity) {
             }
         }
     }
-    // v1.7.49：UI 素材没命中时，按 App bundleID 取主题 App 图标（分享面板顶部应用行）
-    for (NSString *ident in LKTActivityIdentifierCandidates(activity)) {
-        UIImage *icon = LKTThemedAppIconForIdentifier(ident);
-        if (icon) return icon;
-    }
+    // 分享面板动作行（拷贝/存储到文件/第三方扩展动作）只匹配主题里的 UIActivity* 动作图标素材。
+    // 没命中就返回 nil 交给系统原生图标；绝不能回退到 App 图标——主题 App 图标是整块浅底+图形，
+    // 按系统模板方式着色会变成整块纯黑圆角方块（所有第三方分享动作都糊成黑块）。
     return nil;
 }
 
@@ -7123,7 +7071,6 @@ static void LKTInstallShareHooksAllProcess(void);
     LKTNoProbeGuard _lktNoProbe;
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         UIImage *t = nil;
-        BOOL isAppIcon = NO;
         @try {
             NSMutableArray<NSString *> *names = [NSMutableArray array];
             void (^addName)(NSString *) = ^(NSString *n) {
@@ -7146,14 +7093,7 @@ static void LKTInstallShareHooksAllProcess(void);
                 UIImage *img = LKTImageNamed(n);
                 if (img) { t = img; break; }
             }
-            // v1.7.49：没查到时按 bundleID 取主题 App 图标（分享面板顶部应用图标）
-            if (!t) {
-                for (NSString *ident in LKTActivityIdentifierCandidates(self)) {
-                    UIImage *icon = LKTThemedAppIconForIdentifier(ident);
-                    if (icon) { t = icon; isAppIcon = YES; LKTStat(@"ui.activityAppIcon:", YES); break; }
-                }
-            }
-            // v1.7.103：再兜底走一遍 UIActivity 类型名/资源名（与 _activityImage 同款逻辑）
+            // 动作图标只查主题动作素材（UIActivity*），不回落 App 图标（避免被当成模板图染黑）。
             if (!t) {
                 UIImage *ui = LKTThemedActivityImage(self);
                 if (ui) t = ui;
@@ -7162,13 +7102,6 @@ static void LKTInstallShareHooksAllProcess(void);
         if (t) {
             LKTStat(@"ui.activityFetched:", YES);
             UIImage *orig = %orig;
-            if (isAppIcon) {
-                // App 图标不需要模板化；按原图尺寸缩放（主题图标通常是 180x180）
-                if (!orig || orig.size.width <= 0 || orig.size.height <= 0) return t;
-                if (fabs(t.size.width - orig.size.width) > 0.5 || fabs(t.size.height - orig.size.height) > 0.5)
-                    return LKTScaleToFitSize(t, orig.size);
-                return t;
-            }
             if (orig) return LKTTemplateAwareResult(t, orig);
             return t;
         }
@@ -7217,7 +7150,7 @@ static void LKTInstallShareHooksAllProcess(void);
 %end
 %end
 
-// v1.7.113：照搬 SnowBoard 1.5.50 的 `_UIActivityBundleHelper -imageForApplicationIconFormat:activityCategory:`。
+// v1.7.113：处理 `_UIActivityBundleHelper -imageForApplicationIconFormat:activityCategory:`。
 // iOS 16 分享面板顶部 App 行（照片/文件分享面板：微信、WorkBuddy、小红书等）由 ShareSheet 的
 // `_UIActivityBundleHelper` 取目标 App 图标；之前的 UIActivity/_UIActivityBundleImageConfiguration
 // 在 iOS 16 上已不是该行的主路径，导致分享面板始终显示原生彩色图标。
@@ -7261,7 +7194,7 @@ static void LKTInstallShareHooksAllProcess(void);
 
 %group APWUtilHooks
 // v1.7.97：iOS 16 相册/文件/分享面板顶部的 App 图标行，由 AppPredictionWidget 的 APWUtil
-// 提供（SnowBoard 1.4.20 的 Widgets/Widgets13 组同样 hook 这两个方法）。
+// 提供。
 // 之前只 hook UIActivity/LSApplicationProxy，相册分享面板那排图标全部走 APWUtil，
 // 因此统计为 0、图标全是原生彩色。这里按 bundleID 返回主题图标（含遮罩）。
 %hook APWUtil
@@ -7547,7 +7480,7 @@ static id LKTCreateLowKeyRootController(id specifier, id host) {
 // ================= v1.7.118：设置/电池列表"歪歪扭扭、图标大小不一"兼容修复 =================
 // 视频诊断：设置首页 App 列表、电池用量列表滚动时，新进入视野的整行内容（图标+文字）
 // 被施加旋转/缩放 CGAffineTransform 飞入（旋转约 60~110°、放大/缩小），黑屏外弹；
-// 滚动停止后又恢复正常。这是列表滚动动效类插件（Cask 3 等同款，hook
+// 滚动停止后又恢复正常。这是列表滚动动效类插件（hook
 // UITableView _createPreparedCellForGlobalRow: 后对 cell 设置
 // CGAffineTransform(rotationAngle: 360) / scale 等动画）造成的，
 // 并非主题图标素材尺寸问题：本插件在设置进程里不设置任何 UIView/CALayer transform。
@@ -7602,7 +7535,7 @@ static void LKTInstallSettingsHooks(void) {
         %init(PrefsCrashGuardHooks);
         gPrefsCrashGuardHooksInited = YES;
     }
-    // v1.7.118：设置/电池列表第三方滚动动效（Cask 3 等）旋转缩放屏蔽，仅 Preferences 安装
+    // v1.7.118：设置/电池列表滚动动效旋转缩放屏蔽，仅 Preferences 安装
     if (!gPrefsListAnimGuardInited && [gProcName isEqualToString:@"Preferences"] &&
         objc_getClass("UITableViewCell") != NULL) {
         %init(PrefsListAnimGuardHooks);
@@ -7669,7 +7602,7 @@ static void LKTInstallShareHooksAllProcess(void) {
         %init(APWUtilHooks);
         gAPWUtilHooksInited = YES;
     }
-    // v1.7.113：ShareSheet 的 _UIActivityBundleHelper（iOS 16 分享面板 App 行主路径，SnowBoard 同款）
+    // v1.7.113：ShareSheet 的 _UIActivityBundleHelper（iOS 16 分享面板 App 行主路径）
     if (!gShareHelperHooksInited && objc_getClass("_UIActivityBundleHelper") != NULL) {
         %init(ShareBundleHelperHooks);
         gShareHelperHooksInited = YES;
