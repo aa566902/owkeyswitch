@@ -1,0 +1,5 @@
+   • Created /tmp/out/CoreUI  
+CoreUI=/tmp/out/CoreUI
+segs [('0x19fd60000', '0xf4000', '0x0', '__TEXT'), ('0x1d67891d8', '0x1c000', '0xf4000', '__DATA_CONST'), ('0x1e07a1710', '0x127e8', '0x110000', '__AUTH_CONST'), ('0x1e07b3ef8', '0x8000', '0x124000', '__OBJC_CONST'), ('0x1de0fd920', '0x4000', '0x12c000', '__AUTH'), ('0x1da9f10a0', '0x4000', '0x130000', '__DATA'), ('0x1dd4024a0', '0x4000', '0x134000', '__DATA_DIRTY'), ('0x21c55c000', '0x80000', '0x138000', '__LINKEDIT')]
+fixups 0 classlist (7893251328, 1064, 1057576)
+     527 /tmp/res/dump.txt
