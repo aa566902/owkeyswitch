@@ -31,7 +31,7 @@ extern char **environ;
 // 自定义图标（长按抖动后双击替换）
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 
-#define LKT_VERSION           "1.7.134"
+#define LKT_VERSION           "1.7.135"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -78,6 +78,8 @@ static NSMutableArray<NSString *> *gHookedNames = nil;
 static NSMutableArray<NSString *> *gTrace = nil;
 static NSMutableArray<NSString *> *gShareIconTrace = nil; // v1.7.133：分享图标取图路径与调用栈诊断
 static BOOL          gShareTraceEnabled = NO; // v1.7.134：分享图标诊断在所有进程生效（不再仅限核心进程）
+static __thread const char *tLKTCurrentHook = NULL; // v1.7.135：当前取图 hook 名（诊断用）
+static __thread NSInteger tLKTCurrentFmt = -1;      // v1.7.135：当前取图 format（诊断用）
 static NSMutableDictionary<NSString *, NSNumber *> *gExtBidCache = nil; // v1.7.134：扩展/插件 bundleID 判定缓存
 static BOOL          gTraceFull = NO;
 static BOOL          gTraceEnabled = NO;
@@ -217,6 +219,16 @@ struct LKTReentryGuard {
     ~LKTReentryGuard() {
         if (active) tLKTInHook = NO;
     }
+};
+// v1.7.135：记录当前进入的是哪个取图 hook / format，供 THEME 诊断行标注来源
+struct LKTHookTagGuard {
+    const char *oldHook;
+    NSInteger oldFmt;
+    LKTHookTagGuard(const char *h, NSInteger f) : oldHook(tLKTCurrentHook), oldFmt(tLKTCurrentFmt) {
+        tLKTCurrentHook = h;
+        tLKTCurrentFmt = f;
+    }
+    ~LKTHookTagGuard() { tLKTCurrentHook = oldHook; tLKTCurrentFmt = oldFmt; }
 };
 // v1.7.133（照搬 SnowBoard）：动作图标出口 hook 执行期间置位，令底层 App 图标 hook 放行原生。
 struct LKTActionIconPathGuard {
@@ -650,6 +662,7 @@ static void LKTTrace(NSString *fmt, ...) {
 // 判断：只有像「动作单色字形」才放行原生，其余继续走主题替换；同时把每次判定与调用栈
 // 写入诊断（icontrace），下一份诊断可确认两行各自的实际栈。
 static void LKTWriteAppDiag(NSString *tag);
+static BOOL LKTIsExtensionBundleID(NSString *bid);
 static BOOL LKTFrameHasAny(NSString *s, NSArray<NSString *> *keys) {
     if (s.length == 0) return NO;
     for (NSString *k in keys) {
@@ -679,16 +692,68 @@ static NSString *LKTShortStackFrame(NSString *s) {
 }
 static void LKTShareIconTraceAdd(NSString *line) {
     if (!gShareTraceEnabled || line.length == 0) return;
-    if (line.length > 760) line = [line substringToIndex:760];
+    if (line.length > 900) line = [line substringToIndex:900];
     @synchronized(gStats) {
         if (!gShareIconTrace) gShareIconTrace = [NSMutableArray array];
-        if (gShareIconTrace.count >= 40) return;
+        if (gShareIconTrace.count >= 80) return;
         [gShareIconTrace addObject:line];
     }
     if (!gCoreProc) {
         static int sWrites = 0;
-        if (sWrites < 10) { sWrites++; LKTWriteAppDiag(@"icontrace"); }
+        if (sWrites < 20) { sWrites++; LKTWriteAppDiag(@"icontrace"); }
     }
+}
+// v1.7.135：每次进入取图 hook 都记录（不再只记 format>=8）；去重后最多 80 条。
+// 1.7.134 报告里零 icontrace，是因为分享流程实际走 format=0 的取图调用，
+// 而旧埋点只记 format>=8 的路径，导致完全看不到顶部行/动作行的真实调用。
+static NSString *LKTShareTraceTS(void) {
+    time_t now = time(NULL);
+    struct tm tmv;
+    localtime_r(&now, &tmv);
+    return [NSString stringWithFormat:@"%02d:%02d:%02d", tmv.tm_hour, tmv.tm_min, tmv.tm_sec];
+}
+static void LKTShareIconCallTrace(NSString *hook, NSInteger format, NSString *bid) {
+    if (!gShareTraceEnabled || hook.length == 0) return;
+    BOOL ext = LKTIsExtensionBundleID(bid);
+    NSString *key = [NSString stringWithFormat:@"C|%@|%ld|%@|%d|%d", hook, (long)format,
+                     bid ?: @"-", ext ? 1 : 0, tLKTInHook ? 1 : 0];
+    static NSMutableSet<NSString *> *sSeen = nil;
+    @synchronized(gStats) {
+        if (!sSeen) sSeen = [NSMutableSet set];
+        if ([sSeen containsObject:key]) return;
+        if (sSeen.count > 400) [sSeen removeAllObjects];
+        [sSeen addObject:key];
+    }
+    LKTShareIconTraceAdd([NSString stringWithFormat:@"%@ CALL %@ fmt=%ld bid=%@ ext=%d inHook=%d proc=%@",
+                          LKTShareTraceTS(), hook, (long)format, bid ?: @"-", ext ? 1 : 0,
+                          tLKTInHook ? 1 : 0, gProcName ?: @"-"]);
+}
+static void LKTShareThemeTrace(NSString *bid) {
+    if (!gShareTraceEnabled || bid.length == 0) return;
+    NSString *hookName = tLKTCurrentHook ? [NSString stringWithUTF8String:tLKTCurrentHook] : @"?";
+    NSString *key = [NSString stringWithFormat:@"T|%@|%@|%ld", bid, hookName, (long)tLKTCurrentFmt];
+    static NSMutableSet<NSString *> *sSeenT = nil;
+    @synchronized(gStats) {
+        if (!sSeenT) sSeenT = [NSMutableSet set];
+        if ([sSeenT containsObject:key]) return;
+        if (sSeenT.count > 400) [sSeenT removeAllObjects];
+        [sSeenT addObject:key];
+    }
+    LKTShareIconTraceAdd([NSString stringWithFormat:@"%@ THEME bid=%@ via=%@ fmt=%ld proc=%@",
+                          LKTShareTraceTS(), bid, hookName, (long)tLKTCurrentFmt, gProcName ?: @"-"]);
+}
+static void LKTShareExtSkipTrace(NSString *bid) {
+    if (!gShareTraceEnabled || bid.length == 0) return;
+    NSString *key = [NSString stringWithFormat:@"E|%@", bid];
+    static NSMutableSet<NSString *> *sSeenE = nil;
+    @synchronized(gStats) {
+        if (!sSeenE) sSeenE = [NSMutableSet set];
+        if ([sSeenE containsObject:key]) return;
+        if (sSeenE.count > 200) [sSeenE removeAllObjects];
+        [sSeenE addObject:key];
+    }
+    LKTShareIconTraceAdd([NSString stringWithFormat:@"%@ EXTSKIP ident=%@ via=%s fmt=%ld proc=%@",
+                          LKTShareTraceTS(), bid, tLKTCurrentHook ?: @"?", (long)tLKTCurrentFmt, gProcName ?: @"-"]);
 }
 static void LKTShareGuardTrace(NSString *hook, NSInteger format, NSString *bid, BOOL actionPath) {
     if (format < 8 || !gShareTraceEnabled) return;
@@ -2047,6 +2112,11 @@ static void LKTWriteAppDiag(NSString *tag) {
             gLKTCfgMs, gLKTCtorMs, gLKTLaunchCacheHit ? 1 : 0,
             [req componentsJoinedByString:@","] ?: @"",
             [miss componentsJoinedByString:@","] ?: @""];
+        [text appendFormat:@"shareHooks=uk%d shareui%d act%d cfg%d proxy%d apw%d helper%d trace%d\n",
+         gExtraUIKitHooksInited ? 1 : 0, gShareUIHooksInited ? 1 : 0,
+         gShareActivityHooksInited ? 1 : 0, gShareCfgHooksInited ? 1 : 0,
+         gAppProxyHooksInited ? 1 : 0, gAPWUtilHooksInited ? 1 : 0,
+         gShareHelperHooksInited ? 1 : 0, gShareTraceEnabled ? 1 : 0];
         if (itr.count > 0) {
             [text appendFormat:@"icontrace(%lu):\n", (unsigned long)itr.count];
             for (NSString *l in itr) [text appendFormat:@"  %@\n", l];
@@ -4556,6 +4626,7 @@ static UIImage *LKTThemedIconForBid(NSString *bid) {
     UIImage *themed = LKTIconForBundle(bid);
     if (!themed) return nil;
     LKTStat(@"icon.themed", YES);
+    LKTShareThemeTrace(bid);
     NSString *mk = [@"masked:" stringByAppendingString:(bid.lowercaseString ?: @"")];
     // v1.7.82：通知图标在后台队列取图，和主线程缓存读写并发，这里加锁避免字典竞态
     @synchronized([NSValue class]) {
@@ -4573,6 +4644,13 @@ static UIImage *LKTThemedIconForBid(NSString *bid) {
 static UIImage *LKTThemedAppIconForIdentifier(NSString *ident) {
     if (gPanelBypass || !gEnabled) return nil;
     if (![ident isKindOfClass:[NSString class]] || ident.length == 0) return nil;
+    // v1.7.135：修复 1.7.134 的漏洞——旧版只逐个候选检查扩展标记，
+    // 扩展 ID 的候选列表会回退到宿主 App ID，LKTThemedIconForBid(宿主) 命中并返回整块主题图标，
+    // 系统再把它当模板染黑/染白。这里先按原始 ident 判定：扩展一律不套用主题 App 图标。
+    if (LKTIsExtensionBundleID(ident)) {
+        LKTShareExtSkipTrace(ident);
+        return nil;
+    }
     NSArray<NSString *> *cands = LKTAppIdentifierCandidates(ident);
     for (NSString *c in cands) {
         UIImage *img = LKTThemedIconForBid(c);
@@ -5632,11 +5710,13 @@ static void LKTFixSearchPillIconsInView(UIView *v, int depth) {
     // v1.7.133：format>=8 时先取原生 %orig 判定来源：顶部应用行调用栈/大尺寸原图继续主题替换；
     // 动作行单色字形（调用栈含 BundleHelper/ExtensionActivity/_activityImage 或原生小图/template）放行原生。
     if (tLKTInHook || tLKTActionIconPath) {
+        LKTShareIconCallTrace(@"appIconScale:guarded", format, bid);
         LKTShareGuardTrace(@"appIconScale", format, bid, tLKTActionIconPath);
         return %orig;
     }
+    LKTShareIconCallTrace(@"appIconScale", format, bid);
+    LKTHookTagGuard _tagGuard("appIconScale", format);
     if (LKTIsExtensionBundleID(bid)) {
-        LKTShareIconTraceAdd([NSString stringWithFormat:@"appIconScale extNative fmt=%ld bid=%@", (long)format, bid ?: @"-"]);
         return %orig;
     }
     LKTStat([NSString stringWithFormat:@"ui.appIconFmtSeen%ld:", (long)format], YES);
@@ -5673,11 +5753,13 @@ static void LKTFixSearchPillIconsInView(UIView *v, int depth) {
 + (UIImage *)_applicationIconImageForBundleIdentifier:(NSString *)bid format:(int)format {
     // v1.7.133：同 scale 版本，按调用栈/原生图尺寸区分顶部应用行（主题）与动作字形（原生）。
     if (tLKTInHook || tLKTActionIconPath) {
+        LKTShareIconCallTrace(@"appIcon:guarded", format, bid);
         LKTShareGuardTrace(@"appIcon", format, bid, tLKTActionIconPath);
         return %orig;
     }
+    LKTShareIconCallTrace(@"appIcon", format, bid);
+    LKTHookTagGuard _tagGuard("appIcon", format);
     if (LKTIsExtensionBundleID(bid)) {
-        LKTShareIconTraceAdd([NSString stringWithFormat:@"appIcon extNative fmt=%ld bid=%@", (long)format, bid ?: @"-"]);
         return %orig;
     }
     LKTStat([NSString stringWithFormat:@"ui.appIconFmtSeen%ld:", (long)format], YES);
@@ -5716,11 +5798,13 @@ static void LKTFixSearchPillIconsInView(UIView *v, int depth) {
         if ([bv isKindOfClass:[NSString class]]) rbid = (NSString *)bv;
     } @catch (NSException *e) { (void)e; }
     if (tLKTInHook || tLKTActionIconPath) {
+        LKTShareIconCallTrace(@"resProxy:guarded", format, rbid);
         LKTShareGuardTrace(@"resProxy", format, rbid, tLKTActionIconPath);
         return %orig;
     }
+    LKTShareIconCallTrace(@"resProxy", format, rbid);
+    LKTHookTagGuard _tagGuard("resProxy", format);
     if (LKTIsExtensionBundleID(rbid)) {
-        LKTShareIconTraceAdd([NSString stringWithFormat:@"resProxy extNative fmt=%ld bid=%@", (long)format, rbid ?: @"-"]);
         return %orig;
     }
     LKTStat([NSString stringWithFormat:@"ui.resProxyFmtSeen%ld:", (long)format], YES);
@@ -7283,6 +7367,8 @@ static void LKTInstallShareHooksAllProcess(void);
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
     LKTNoProbeGuard _lktNoProbe;
+    LKTShareIconCallTrace(@"activityAppRow", 0, bundleIdentifier);
+    LKTHookTagGuard _tagGuard("activityAppRow", 0);
     if (!gShareHelperHooksInited || !gShareBundleHelperHooksInited || !gShareCfgHooksInited || !gShareUIHooksInited) LKTInstallShareHooksAllProcess();
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         UIImage *t = LKTThemedAppIconForIdentifier(bundleIdentifier);
@@ -7308,6 +7394,8 @@ static void LKTInstallShareHooksAllProcess(void);
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
     LKTNoProbeGuard _lktNoProbe;
+    LKTShareIconCallTrace(@"activityImage", -1, nil);
+    LKTHookTagGuard _tagGuard("activityImage", -1);
     LKTActionIconPathGuard _actGuard; // v1.7.133：%orig 内部取 App 图标时放行原生，供系统提取单色字形
     if (!gShareHelperHooksInited || !gShareBundleHelperHooksInited || !gShareCfgHooksInited || !gShareUIHooksInited) LKTInstallShareHooksAllProcess();
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
@@ -7327,6 +7415,8 @@ static void LKTInstallShareHooksAllProcess(void);
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
     LKTNoProbeGuard _lktNoProbe;
+    LKTShareIconCallTrace(@"activitySettingsImage", -1, nil);
+    LKTHookTagGuard _tagGuard("activitySettingsImage", -1);
     LKTActionIconPathGuard _actGuard; // v1.7.133
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         UIImage *t = LKTThemedActivityImage(self);
@@ -7350,6 +7440,8 @@ static void LKTInstallShareHooksAllProcess(void);
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
     LKTNoProbeGuard _lktNoProbe;
+    LKTShareIconCallTrace(@"fetchedImage", -1, nil);
+    LKTHookTagGuard _tagGuard("fetchedImage", -1);
     // v1.7.133（照搬 SnowBoard）：动作行图标必须由系统从原生 App 图标提取单色字形。
     // 整段（含 %orig 及其内部 App 图标加载）放行原生，避免主题 App 图标方块被染成纯黑块。
     LKTActionIconPathGuard _actGuard;
@@ -7381,6 +7473,8 @@ static void LKTInstallShareHooksAllProcess(void);
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
     LKTNoProbeGuard _lktNoProbe;
+    LKTShareIconCallTrace(@"shareActivityImage", -1, nil);
+    LKTHookTagGuard _tagGuard("shareActivityImage", -1);
     LKTActionIconPathGuard _actGuard; // v1.7.133
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         UIImage *t = LKTThemedActivityImage(self);
@@ -7399,6 +7493,8 @@ static void LKTInstallShareHooksAllProcess(void);
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
     LKTNoProbeGuard _lktNoProbe;
+    LKTShareIconCallTrace(@"shareActivitySettingsImage", -1, nil);
+    LKTHookTagGuard _tagGuard("shareActivitySettingsImage", -1);
     LKTActionIconPathGuard _actGuard; // v1.7.133
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         UIImage *t = LKTThemedActivityImage(self);
@@ -7426,6 +7522,8 @@ static void LKTInstallShareHooksAllProcess(void);
 %hook _UIActivityBundleHelper
 - (UIImage *)imageForApplicationIconFormat:(NSInteger)format activityCategory:(NSInteger)category {
     if (tLKTInHook) return %orig(format, category);
+    LKTShareIconCallTrace(@"bundleHelper", format, nil);
+    LKTHookTagGuard _tagGuard("bundleHelper", format);
     LKTReentryGuard _lktGuard;
     LKTNoProbeGuard _lktNoProbe;
     LKTStat(@"ui.bundleHelperCall:", YES);
@@ -7457,6 +7555,8 @@ static void LKTInstallShareHooksAllProcess(void);
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
     LKTNoProbeGuard _lktNoProbe;
+    LKTShareIconCallTrace(@"apwIcon", 0, bid);
+    LKTHookTagGuard _tagGuard("apwIcon", 0);
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         UIImage *t = LKTThemedAppIconForIdentifier(bid);
         LKTStat(@"ui.apwIcon:", t != nil);
@@ -7475,6 +7575,8 @@ static void LKTInstallShareHooksAllProcess(void);
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
     LKTNoProbeGuard _lktNoProbe;
+    LKTShareIconCallTrace(@"apwIconFmt", format, bid);
+    LKTHookTagGuard _tagGuard("apwIconFmt", format);
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         UIImage *t = LKTThemedAppIconForIdentifier(bid);
         LKTStat(@"ui.apwIconFmt:", t != nil);
@@ -7543,11 +7645,13 @@ static void LKTStopShareBurstTimer(void);
         if ([bv isKindOfClass:[NSString class]]) pbid0 = (NSString *)bv;
     } @catch (NSException *e) { (void)e; }
     if (tLKTInHook || tLKTActionIconPath) {
+        LKTShareIconCallTrace(@"appProxy:guarded", format, pbid0);
         LKTShareGuardTrace(@"appProxy", format, pbid0, tLKTActionIconPath);
         return %orig;
     }
+    LKTShareIconCallTrace(@"appProxy", format, pbid0);
+    LKTHookTagGuard _tagGuard("appProxy", format);
     if (LKTIsExtensionBundleID(pbid0)) {
-        LKTShareIconTraceAdd([NSString stringWithFormat:@"appProxy extNative fmt=%ld bid=%@", (long)format, pbid0 ?: @"-"]);
         return %orig;
     }
     LKTStat([NSString stringWithFormat:@"ui.proxyFmtSeen%ld:", (long)format], YES);
