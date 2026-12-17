@@ -1,0 +1,20 @@
+DSC=/Volumes/SydneyC20C65.D74SystemCryptex/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e
+   • Created /tmp/out/Preferences
+   • Created /tmp/out/PreferencesUI
+/tmp/out/Preferences
+/tmp/out/PreferencesUI
+###### FILE /tmp/out/Preferences
+segs [('0x1a38cb000', '0x148000', '0x0', '__TEXT'), ('0x1d6ae3980', '0x1c000', '0x148000', '__DATA_CONST'), ('0x1e0ad5718', '0xe878', '0x164000', '__AUTH_CONST'), ('0x1e0ae3f90', '0xc000', '0x174000', '__OBJC_CONST'), ('0x1de14bf60', '0x4000', '0x180000', '__AUTH'), ('0x1daab49a0', '0x8000', '0x184000', '__DATA'), ('0x1dd4ff890', '0x4000', '0x18c000', '__DATA_DIRTY'), ('0x21c55c000', '0xd0000', '0x190000', '__LINKEDIT')]
+classlist (7896725968, 1928, 1359952)
+nclasses 1
+NO CLASS PSTableCell
+NO CLASS PSTableCell
+NO CLASS PSTableCell
+###### FILE /tmp/out/PreferencesUI
+segs [('0x20b35b000', '0x60000', '0x0', '__TEXT'), ('0x2132c8068', '0xc000', '0x60000', '__DATA_CONST'), ('0x21a1d0dc0', '0x4878', '0x6c000', '__AUTH_CONST'), ('0x21a1d5638', '0x4000', '0x74000', '__OBJC_CONST'), ('0x2188003e0', '0x4000', '0x78000', '__AUTH'), ('0x216ba36b8', '0x4000', '0x7c000', '__DATA'), ('0x217dda5e8', '0x4000', '0x80000', '__DATA_DIRTY'), ('0x21c55c000', '0x38000', '0x84000', '__LINKEDIT')]
+classlist (8911623360, 208, 398424)
+nclasses 1
+NO CLASS PSTableCell
+NO CLASS PSTableCell
+NO CLASS PSTableCell
+    1354 /tmp/res/dump.txt
