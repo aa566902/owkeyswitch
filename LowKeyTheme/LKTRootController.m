@@ -525,7 +525,7 @@ static NSString *LKTBuildDiagnosticsReport(void) {
                 if (sysctl(mib, 4, procs, &sz, NULL, 0) == 0) {
                     int n = (int)(sz / sizeof(struct kinfo_proc));
                     NSArray *kws = @[@"Share", @"share", @"SpringBoard", @"sharing", @"Icon", @"icon",
-                                     @"Activity", @"activity", @"Runner", @"WeChat"];
+                                     @"Activity", @"activity", @"Runner", @"WeChat", @"Photo", @"photo"];
                     for (int i = 0; i < n; i++) {
                         const char *p = procs[i].kp_proc.p_comm;
                         if (!p) continue;

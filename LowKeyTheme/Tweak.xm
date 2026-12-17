@@ -31,7 +31,7 @@ extern char **environ;
 // 自定义图标（长按抖动后双击替换）
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 
-#define LKT_VERSION           "1.7.143"
+#define LKT_VERSION           "1.7.144"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -2169,6 +2169,12 @@ static void LKTWriteAppDiag(NSString *tag) {
         BOOL diagOn = NO;
         if (gLKTLaunchCacheHit && gReloadCount <= 1) diagOn = gAppDiagEnabled;
         else diagOn = LKTReadBool(CFSTR("Diagnostics"));
+        // v1.7.144：相册（Photos/MobileSlideShow）系统 App 沙盒更严，即使读不到诊断配置也强制写入，
+        // 便于确认相册分享面板到底跑在哪个进程、配置/主题是否加载成功。
+        if (!diagOn) {
+            NSString *pn0 = gProcName ?: @"";
+            if ([pn0 isEqualToString:@"Photos"] || [pn0 isEqualToString:@"MobileSlideShow"]) diagOn = YES;
+        }
         if (!diagOn) return;
         NSString *mirror = LKTMirrorBaseDir();
         NSString *mirrorCfg = @"0";
@@ -5033,7 +5039,8 @@ static void LKTAddActivityIdentValue(id v, NSMutableArray<NSString *> *out, int 
                  @"_bundlePath", @"containingBundle", @"activityBundleHelper", @"_activityBundleHelper",
                  @"configuration", @"_configuration", @"activityConfiguration", @"_activityConfiguration",
                  @"activity", @"_activity", @"activityProxy", @"_activityProxy",
-                 @"applicationExtensionRecord", @"extensionRecord"];
+                 @"applicationExtensionRecord", @"extensionRecord",
+                 @"applicationExtension", @"_applicationExtension", @"extension", @"_extension"];
     });
     for (NSString *k in keys) {
         @try {
@@ -5055,6 +5062,7 @@ static NSArray<NSString *> *LKTActivityIdentifierCandidates(id obj) {
                           @"identifier", @"type", @"bundleID", @"bundle",
                           @"bundleProxy", @"_bundleProxy", @"bundlePath", @"_bundlePath",
                           @"activityBundleHelper", @"_activityBundleHelper",
+                          @"applicationExtension", @"_applicationExtension", @"extension", @"_extension",
                           @"configuration", @"_configuration"]) {
         @try { LKTAddActivityIdentValue([obj valueForKey:k], out, 0); } @catch (NSException *e) { (void)e; }
     }
@@ -7842,6 +7850,58 @@ static void LKTInstallShareHooksAllProcess(void);
     }
     return %orig;
 }
+// v1.7.144：iOS 26 顶部应用行（分享扩展）实际走
+// +[UIActivity _activityImageForApplicationBundleIdentifier:userInterfaceStyle:]（_activityImage 内部调用）。
+// 之前只 hook 了旧版 +_activityImageForApplication:bundleID 和 _UIActivityBundleHelper，
+// 相册分享面板那排 Gmail/千问/QQ邮箱/抖音/支付宝 仍然拿到原生 App 图标。这里直接返回主题图标并记录埋点。
++ (UIImage *)_activityImageForApplicationBundleIdentifier:(NSString *)bundleIdentifier userInterfaceStyle:(long long)style {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
+    LKTShareIconCallTrace(@"activityAppRow2", (int)style, bundleIdentifier);
+    LKTHookTagGuard _tagGuard("activityAppRow2", (int)style);
+    if (gEnabled && !tLKTLoading && !gPanelBypass &&
+        [bundleIdentifier isKindOfClass:[NSString class]] && [(NSString *)bundleIdentifier length]) {
+        UIImage *t = nil;
+        @try { t = LKTThemedAppRowIconForIdentifier((NSString *)bundleIdentifier); } @catch (NSException *e) { t = nil; }
+        if (t) {
+            UIImage *orig = nil;
+            @try { orig = %orig(bundleIdentifier, style); } @catch (NSException *e) { orig = nil; }
+            if (orig && orig.size.width > 0.5 && orig.size.height > 0.5)
+                t = LKTScaleToFitSize(t, orig.size) ?: t;
+            LKTShareTraceOnce([NSString stringWithFormat:@"ARCls|%@", bundleIdentifier],
+                [NSString stringWithFormat:@"%@ SFUI appRowCls id=%@ ext=%d sz=%.0fx%.0f orig=%@ proc=%@",
+                 LKTShareTraceTS(), bundleIdentifier, LKTIsExtensionBundleID(bundleIdentifier) ? 1 : 0,
+                 t.size.width, t.size.height,
+                 orig ? [NSString stringWithFormat:@"%.0fx%.0f", orig.size.width, orig.size.height] : @"nil",
+                 gProcName ?: @"-"]);
+            return t;
+        } else if (gShareTraceEnabled) {
+            LKTShareTraceOnce([NSString stringWithFormat:@"ARClsM|%@", bundleIdentifier],
+                [NSString stringWithFormat:@"%@ SFUI appRowClsMiss id=%@ ext=%d proc=%@",
+                 LKTShareTraceTS(), bundleIdentifier, LKTIsExtensionBundleID(bundleIdentifier) ? 1 : 0, gProcName ?: @"-"]);
+        }
+    }
+    return %orig;
+}
++ (UIImage *)_activitySettingsImageForApplicationBundleIdentifier:(NSString *)bundleIdentifier userInterfaceStyle:(long long)style {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
+    if (gEnabled && !tLKTLoading && !gPanelBypass &&
+        [bundleIdentifier isKindOfClass:[NSString class]] && [(NSString *)bundleIdentifier length]) {
+        UIImage *t = nil;
+        @try { t = LKTThemedAppRowIconForIdentifier((NSString *)bundleIdentifier); } @catch (NSException *e) { t = nil; }
+        if (t) {
+            UIImage *orig = nil;
+            @try { orig = %orig(bundleIdentifier, style); } @catch (NSException *e) { orig = nil; }
+            if (orig && orig.size.width > 0.5 && orig.size.height > 0.5)
+                t = LKTScaleToFitSize(t, orig.size) ?: t;
+            return t;
+        }
+    }
+    return %orig;
+}
 - (UIImage *)_activityImage {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
@@ -8253,6 +8313,32 @@ static CGSize LKTSFUIImageSizeOf(id image) {
     @try {
         if ([image respondsToSelector:@selector(size)]) sz = ((CGSize (*)(id, SEL))objc_msgSend)(image, @selector(size));
     } @catch (NSException *e) { (void)e; }
+    // v1.7.144：COSImage/ISImage 的 size 可能为 0，回退读取 CGImage 宽高/scale
+    if (sz.width < 0.5 || sz.height < 0.5) {
+        @try {
+            SEL cgSel = NSSelectorFromString(@"CGImage");
+            if ([image respondsToSelector:cgSel]) {
+                CGImageRef cg = ((CGImageRef (*)(id, SEL))objc_msgSend)(image, cgSel);
+                if (cg) {
+                    CGFloat scale = 1.0;
+                    SEL scSel = NSSelectorFromString(@"scale");
+                    if ([image respondsToSelector:scSel]) {
+                        double v = ((double (*)(id, SEL))objc_msgSend)(image, scSel);
+                        if (v > 0.1) scale = (CGFloat)v;
+                    }
+                    sz = CGSizeMake(CGImageGetWidth(cg) / scale, CGImageGetHeight(cg) / scale);
+                }
+            }
+        } @catch (NSException *e) { (void)e; }
+        if (sz.width < 0.5 || sz.height < 0.5) {
+            @try {
+                if ([image respondsToSelector:@selector(size)]) {
+                    CGSize s2 = ((CGSize (*)(id, SEL))objc_msgSend)(image, @selector(size));
+                    if (s2.width > 0.5) sz = s2;
+                }
+            } @catch (NSException *e) { (void)e; }
+        }
+    }
     return sz;
 }
 static NSString *LKTSFUIActivityUUIDKey(id activity) {
@@ -8265,6 +8351,41 @@ static NSString *LKTSFUIActivityUUIDKey(id activity) {
         }
     } @catch (NSException *e) { (void)e; }
     return [k isKindOfClass:[NSString class]] && k.length ? k : nil;
+}
+
+static NSString *LKTCfgBundleCandidate(id cfg, NSString **typeOut) {
+    NSMutableArray<NSString *> *cands = [NSMutableArray array];
+    NSString *ty = nil;
+    @try {
+        id v = [cfg valueForKey:@"activityType"];
+        if ([v isKindOfClass:[NSString class]]) {
+            ty = (NSString *)v;
+            if ([(NSString *)v length] && ![cands containsObject:(NSString *)v]) [cands addObject:(NSString *)v];
+        }
+    } @catch (NSException *e) { (void)e; }
+    for (NSString *k in @[@"bundleIdentifier", @"extensionBundleIdentifier", @"applicationBundleIdentifier",
+                          @"activityIdentifier", @"identifier"]) {
+        @try {
+            id v = [cfg valueForKey:k];
+            if ([v isKindOfClass:[NSString class]] && [(NSString *)v length] && ![cands containsObject:(NSString *)v])
+                [cands addObject:(NSString *)v];
+        } @catch (NSException *e) { (void)e; }
+    }
+    NSString *desc = nil;
+    @try { desc = [cfg description]; } @catch (NSException *e) { desc = nil; }
+    if ([desc isKindOfClass:[NSString class]] && desc.length) {
+        NSString *bid = LKTFirstBundleIDInText(desc);
+        if (bid.length && ![cands containsObject:bid]) [cands addObject:bid];
+    }
+    for (NSString *c in cands) {
+        UIImage *img = LKTThemedAppRowIconForIdentifier(c);
+        if (img) {
+            if (typeOut) *typeOut = ty ?: c;
+            return c;
+        }
+    }
+    if (typeOut) *typeOut = ty ?: @"-";
+    return nil;
 }
 
 %group SFUIActivityProviderHooks
@@ -8292,17 +8413,18 @@ static NSString *LKTSFUIActivityUUIDKey(id activity) {
         @try { t = LKTThemedAppRowIconForIdentifier((NSString *)identifier); } @catch (NSException *e) { t = nil; }
         if (t) {
             LKTSFUIRegisterAppRowIcon((NSString *)identifier, t);
-            if (cacheHit && cacheHit.size.width > 4.0 && cacheHit.size.height > 4.0) {
-                UIImage *use = LKTSFUIScaledTo(t, cacheHit.size);
-                LKTShareTraceOnce([NSString stringWithFormat:@"ARB|%@", identifier],
-                    [NSString stringWithFormat:@"%@ SFUI appRowB id=%@ cache=%.0fx%.0f sz=%.0fx%.0f proc=%@",
-                     LKTShareTraceTS(), identifier, cacheHit.size.width, cacheHit.size.height,
-                     use.size.width, use.size.height, gProcName ?: @"-"]);
-                LKTReentryGuard _lktGuard;
-                LKTNoProbeGuard _lktNoProbe;
-                LKTSFUIDeliverResult(handler, use, synchronous);
-                return 0;
-            }
+            CGSize tsz = (cacheHit && cacheHit.size.width > 4.0 && cacheHit.size.height > 4.0)
+                         ? cacheHit.size : CGSizeMake(64.0, 64.0);
+            UIImage *use = LKTSFUIScaledTo(t, tsz);
+            LKTShareTraceOnce([NSString stringWithFormat:@"ARB|%@", identifier],
+                [NSString stringWithFormat:@"%@ SFUI appRowB id=%@ cache=%@ sz=%.0fx%.0f proc=%@",
+                 LKTShareTraceTS(), identifier,
+                 cacheHit ? [NSString stringWithFormat:@"%.0fx%.0f", cacheHit.size.width, cacheHit.size.height] : @"NO",
+                 use.size.width, use.size.height, gProcName ?: @"-"]);
+            LKTReentryGuard _lktGuard;
+            LKTNoProbeGuard _lktNoProbe;
+            LKTSFUIDeliverResult(handler, use, synchronous);
+            return 0;
         } else if (gShareTraceEnabled) {
             LKTShareTraceOnce([NSString stringWithFormat:@"ARM|%@", identifier],
                 [NSString stringWithFormat:@"%@ SFUI appRowMissB id=%@ ext=%d proc=%@",
@@ -8333,19 +8455,18 @@ static NSString *LKTSFUIActivityUUIDKey(id activity) {
         @try { t = LKTThemedAppRowIconForIdentifier((NSString *)identifier); } @catch (NSException *e) { t = nil; }
         if (t) {
             LKTSFUIRegisterAppRowIcon((NSString *)identifier, t);
-            if (cacheHit && cacheHit.size.width > 4.0 && cacheHit.size.height > 4.0) {
-                UIImage *use = LKTSFUIScaledTo(t, cacheHit.size);
-                LKTShareTraceOnce([NSString stringWithFormat:@"ARB5|%@", identifier],
-                    [NSString stringWithFormat:@"%@ SFUI appRowB5 id=%@ sz=%.0fx%.0f proc=%@",
-                     LKTShareTraceTS(), identifier, use.size.width, use.size.height, gProcName ?: @"-"]);
-                LKTReentryGuard _lktGuard;
-                LKTNoProbeGuard _lktNoProbe;
-                LKTSFUIDeliverResult(handler, use, synchronous);
-                return 0;
-            }
-            LKTShareTraceOnce([NSString stringWithFormat:@"ARW|%@", identifier],
-                [NSString stringWithFormat:@"%@ SFUI appRowWait id=%@ ext=%d proc=%@",
-                 LKTShareTraceTS(), identifier, LKTIsExtensionBundleID(identifier) ? 1 : 0, gProcName ?: @"-"]);
+            CGSize tsz = (cacheHit && cacheHit.size.width > 4.0 && cacheHit.size.height > 4.0)
+                         ? cacheHit.size : CGSizeMake(64.0, 64.0);
+            UIImage *use = LKTSFUIScaledTo(t, tsz);
+            LKTShareTraceOnce([NSString stringWithFormat:@"ARB5|%@", identifier],
+                [NSString stringWithFormat:@"%@ SFUI appRowB5 id=%@ cache=%@ sz=%.0fx%.0f proc=%@",
+                 LKTShareTraceTS(), identifier,
+                 cacheHit ? [NSString stringWithFormat:@"%.0fx%.0f", cacheHit.size.width, cacheHit.size.height] : @"NO",
+                 use.size.width, use.size.height, gProcName ?: @"-"]);
+            LKTReentryGuard _lktGuard;
+            LKTNoProbeGuard _lktNoProbe;
+            LKTSFUIDeliverResult(handler, use, synchronous);
+            return 0;
         } else if (gShareTraceEnabled) {
             LKTShareTraceOnce([NSString stringWithFormat:@"ARM|%@", identifier],
                 [NSString stringWithFormat:@"%@ SFUI appRowMissB id=%@ ext=%d proc=%@",
@@ -8374,19 +8495,18 @@ static NSString *LKTSFUIActivityUUIDKey(id activity) {
         @try { t = LKTThemedAppRowIconForIdentifier((NSString *)identifier); } @catch (NSException *e) { t = nil; }
         if (t) {
             LKTSFUIRegisterAppRowIcon((NSString *)identifier, t);
-            if (cacheHit && cacheHit.size.width > 4.0 && cacheHit.size.height > 4.0) {
-                UIImage *use = LKTSFUIScaledTo(t, cacheHit.size);
-                LKTShareTraceOnce([NSString stringWithFormat:@"ARB4|%@", identifier],
-                    [NSString stringWithFormat:@"%@ SFUI appRowB4 id=%@ sz=%.0fx%.0f proc=%@",
-                     LKTShareTraceTS(), identifier, use.size.width, use.size.height, gProcName ?: @"-"]);
-                LKTReentryGuard _lktGuard;
-                LKTNoProbeGuard _lktNoProbe;
-                LKTSFUIDeliverResult(handler, use, NO);
-                return 0;
-            }
-            LKTShareTraceOnce([NSString stringWithFormat:@"ARW|%@", identifier],
-                [NSString stringWithFormat:@"%@ SFUI appRowWait id=%@ ext=%d proc=%@",
-                 LKTShareTraceTS(), identifier, LKTIsExtensionBundleID(identifier) ? 1 : 0, gProcName ?: @"-"]);
+            CGSize tsz = (cacheHit && cacheHit.size.width > 4.0 && cacheHit.size.height > 4.0)
+                         ? cacheHit.size : CGSizeMake(64.0, 64.0);
+            UIImage *use = LKTSFUIScaledTo(t, tsz);
+            LKTShareTraceOnce([NSString stringWithFormat:@"ARB4|%@", identifier],
+                [NSString stringWithFormat:@"%@ SFUI appRowB4 id=%@ cache=%@ sz=%.0fx%.0f proc=%@",
+                 LKTShareTraceTS(), identifier,
+                 cacheHit ? [NSString stringWithFormat:@"%.0fx%.0f", cacheHit.size.width, cacheHit.size.height] : @"NO",
+                 use.size.width, use.size.height, gProcName ?: @"-"]);
+            LKTReentryGuard _lktGuard;
+            LKTNoProbeGuard _lktNoProbe;
+            LKTSFUIDeliverResult(handler, use, NO);
+            return 0;
         } else if (gShareTraceEnabled) {
             LKTShareTraceOnce([NSString stringWithFormat:@"ARM|%@", identifier],
                 [NSString stringWithFormat:@"%@ SFUI appRowMissB id=%@ ext=%d proc=%@",
@@ -8448,40 +8568,62 @@ static NSString *LKTSFUIActivityUUIDKey(id activity) {
 }
 // 原生取图完成后（模板染色前）：顶部应用行（category=1）替换为主题 App 图标，
 // 尺寸对齐原生结果；动作行（category=0）保持原生单色字形。
+// v1.7.144：修正 selector！iOS 26.1 实际为 8 参 `_handleIconImage:identifier:activityCategory:contentSizeCategory:iconFormat:placeholder:uti:`，
+// 1.7.143 误写成旧版 5 参 `bundleIdentifier:`，导致缓存未命中路径完全没被替换（顶部行仍原生）。
+- (void)_handleIconImage:(id)image identifier:(id)identifier activityCategory:(long long)category contentSizeCategory:(id)sizeCategory iconFormat:(int)format placeholder:(BOOL)placeholder uti:(id)uti {
+    if (tLKTInHook) { %orig(image, identifier, category, sizeCategory, format, placeholder, uti); return; }
+    if (gEnabled && !tLKTLoading && !gPanelBypass && category == 1) {
+        NSString *ident = [identifier isKindOfClass:[NSString class]] ? (NSString *)identifier : nil;
+        UIImage *t = nil;
+        if (ident.length) @try { t = LKTThemedAppRowIconForIdentifier(ident); } @catch (NSException *e) { t = nil; }
+        if (!t && uti && [uti isKindOfClass:[NSString class]] && [(NSString *)uti length])
+            @try { t = LKTThemedAppRowIconForIdentifier((NSString *)uti); } @catch (NSException *e) { t = nil; }
+        if (t) {
+            if (ident.length) LKTSFUIRegisterAppRowIcon(ident, t);
+            CGSize sz = LKTSFUIImageSizeOf(image);
+            if (sz.width > 4.0 && sz.height > 4.0) t = LKTSFUIScaledTo(t, sz) ?: t;
+            LKTShareTraceOnce([NSString stringWithFormat:@"ARH|%@|%lld", ident ?: @"-", (long long)format],
+                [NSString stringWithFormat:@"%@ SFUI appRowH id=%@ ext=%d fmt=%d uti=%@ sz=%.0fx%.0f proc=%@",
+                 LKTShareTraceTS(), ident ?: @"-", LKTIsExtensionBundleID(ident) ? 1 : 0, format,
+                 [uti isKindOfClass:[NSString class]] ? (NSString *)uti : @"-",
+                 t.size.width, t.size.height, gProcName ?: @"-"]);
+            LKTReentryGuard _lktGuard;
+            LKTNoProbeGuard _lktNoProbe;
+            %orig(t, identifier, category, sizeCategory, format, placeholder, uti);
+            return;
+        } else if (gShareTraceEnabled) {
+            NSString *joined = @"-";
+            if (ident.length) @try {
+                NSArray<NSString *> *cands = LKTAppIdentifierCandidates(ident);
+                if (cands.count) joined = [cands componentsJoinedByString:@"|"];
+            } @catch (NSException *e) { (void)e; }
+            if (joined.length > 120) joined = [joined substringToIndex:120];
+            LKTShareTraceOnce([NSString stringWithFormat:@"ARMH|%@|%lld", ident ?: @"-", (long long)format],
+                [NSString stringWithFormat:@"%@ SFUI appRowHMiss id=%@ ext=%d fmt=%d imgCls=%@ sz=%.0fx%.0f cands=[%@] proc=%@",
+                 LKTShareTraceTS(), ident ?: @"-", LKTIsExtensionBundleID(ident) ? 1 : 0, format,
+                 NSStringFromClass([image class]), LKTSFUIImageSizeOf(image).width, LKTSFUIImageSizeOf(image).height,
+                 joined, gProcName ?: @"-"]);
+        }
+    }
+    %orig(image, identifier, category, sizeCategory, format, placeholder, uti);
+}
+// 兼容旧版系统 5 参签名（iOS 26 上不会命中，保留不碍事）
 - (void)_handleIconImage:(id)image bundleIdentifier:(id)bundleIdentifier activityCategory:(long long)category contentSizeCategory:(id)sizeCategory placeholder:(BOOL)placeholder {
-    if (tLKTInHook) { %orig; return; }
+    if (tLKTInHook) { %orig(image, bundleIdentifier, category, sizeCategory, placeholder); return; }
     if (gEnabled && !tLKTLoading && !gPanelBypass && category == 1 &&
         [bundleIdentifier isKindOfClass:[NSString class]] && [(NSString *)bundleIdentifier length]) {
-        CGSize sz = LKTSFUIImageSizeOf(image);
         UIImage *t = nil;
         @try { t = LKTThemedAppRowIconForIdentifier((NSString *)bundleIdentifier); } @catch (NSException *e) { t = nil; }
         if (t) {
-            LKTSFUIRegisterAppRowIcon((NSString *)bundleIdentifier, t);
-            if (sz.width > 4.0 && sz.height > 4.0) {
-                UIImage *use = LKTSFUIScaledTo(t, sz);
-                LKTShareTraceOnce([NSString stringWithFormat:@"ARH|%@", bundleIdentifier],
-                    [NSString stringWithFormat:@"%@ SFUI appRowH id=%@ ext=%d sz=%.0fx%.0f proc=%@",
-                     LKTShareTraceTS(), bundleIdentifier, LKTIsExtensionBundleID(bundleIdentifier) ? 1 : 0,
-                     use.size.width, use.size.height, gProcName ?: @"-"]);
-                LKTReentryGuard _lktGuard;
-                LKTNoProbeGuard _lktNoProbe;
-                %orig(use, bundleIdentifier, category, sizeCategory, placeholder);
-                return;
-            }
-        } else if (gShareTraceEnabled) {
-            NSString *joined = @"-";
-            @try {
-                NSArray<NSString *> *cands = LKTAppIdentifierCandidates((NSString *)bundleIdentifier);
-                if (cands.count) joined = [cands componentsJoinedByString:@"|"];
-            } @catch (NSException *e) { (void)e; }
-            if (joined.length > 100) joined = [joined substringToIndex:100];
-            LKTShareTraceOnce([NSString stringWithFormat:@"ARMH|%@", bundleIdentifier],
-                [NSString stringWithFormat:@"%@ SFUI appRowHMiss id=%@ ext=%d imgCls=%@ sz=%.0fx%.0f cands=[%@] proc=%@",
-                 LKTShareTraceTS(), bundleIdentifier, LKTIsExtensionBundleID(bundleIdentifier) ? 1 : 0,
-                 NSStringFromClass([image class]), sz.width, sz.height, joined, gProcName ?: @"-"]);
+            CGSize sz = LKTSFUIImageSizeOf(image);
+            if (sz.width > 4.0 && sz.height > 4.0) t = LKTSFUIScaledTo(t, sz) ?: t;
+            LKTReentryGuard _lktGuard;
+            LKTNoProbeGuard _lktNoProbe;
+            %orig(t, bundleIdentifier, category, sizeCategory, placeholder);
+            return;
         }
     }
-    %orig;
+    %orig(image, bundleIdentifier, category, sizeCategory, placeholder);
 }
 // 以 UTI 请求图标（动作行或资源）：保持原生；动作行加守卫避免被主题方块污染
 - (int)requestImageForUTI:(id)uti activityCategory:(long long)category contentSizeCategory:(id)sizeCategory userInterfaceStyle:(long long)style iconFormat:(int)format synchronous:(BOOL)synchronous resultHandler:(id)handler {
@@ -8495,6 +8637,27 @@ static NSString *LKTSFUIActivityUUIDKey(id activity) {
         LKTNoProbeGuard _lktNoProbe;
         LKTActionIconPathGuard _actGuard;
         return %orig;
+    }
+    // v1.7.144：顶部应用行若以 UTI 请求，UTI 恰好是 bundle/扩展 ID 时也直接投递主题图标
+    if (gEnabled && !tLKTLoading && !gPanelBypass && category == 1 &&
+        [uti isKindOfClass:[NSString class]] && [(NSString *)uti length]) {
+        NSString *u = (NSString *)uti;
+        if ([u rangeOfString:@"."].location != NSNotFound &&
+            ![u hasPrefix:@"public."] && ![u hasPrefix:@"dyn."] && ![u hasPrefix:@"com.apple."]) {
+            UIImage *t = nil;
+            @try { t = LKTThemedAppRowIconForIdentifier(u); } @catch (NSException *e) { t = nil; }
+            if (t) {
+                LKTSFUIRegisterAppRowIcon(u, t);
+                UIImage *use = LKTSFUIScaledTo(t, CGSizeMake(64.0, 64.0));
+                LKTShareTraceOnce([NSString stringWithFormat:@"ARUB|%@", u],
+                    [NSString stringWithFormat:@"%@ SFUI appRowUB uti=%@ sz=%.0fx%.0f proc=%@",
+                     LKTShareTraceTS(), u, use.size.width, use.size.height, gProcName ?: @"-"]);
+                LKTReentryGuard _lktGuard;
+                LKTNoProbeGuard _lktNoProbe;
+                LKTSFUIDeliverResult(handler, use, synchronous);
+                return 0;
+            }
+        }
     }
     return %orig;
 }
@@ -8549,21 +8712,34 @@ static NSString *LKTSFUIActivityUUIDKey(id activity) {
 // 进程预生成并通过 XPC 传入）的 actionImage/activityImage 直接取，则 SFUI 请求不会出现；
 // 这里记录 getter 命中，确认是否属于该路径。
 %hook UISUIActivityConfiguration
+// v1.7.144：category=1（顶部应用行）时替换成主题 App 图标；category=0 动作行保持原生。
+
 - (UIImage *)actionImage {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
     LKTNoProbeGuard _lktNoProbe;
+    NSInteger cat = LKTActivityCategoryOf(self);
+    NSString *ty = @"-";
+    UIImage *t = nil;
+    if (gEnabled && !tLKTLoading && !gPanelBypass && cat != 0) {
+        @try { t = LKTThemedAppRowIconForIdentifier(LKTCfgBundleCandidate(self, &ty)); } @catch (NSException *e) { t = nil; }
+    }
     UIImage *img = %orig;
+    if (t) {
+        if (img && img.size.width > 0.5 && img.size.height > 0.5)
+            t = LKTScaleToFitSize(t, img.size) ?: t;
+        if (gShareTraceEnabled) {
+            LKTShareTraceOnce([NSString stringWithFormat:@"CFGA|%@|%.0f", ty, img.size.width],
+                [NSString stringWithFormat:@"%@ SFUI cfgAction type=%@ cat=%ld repl=1 sz=%.0fx%.0f orig=%@ proc=%@",
+                 LKTShareTraceTS(), ty, (long)cat, t.size.width, t.size.height,
+                 img ? [NSString stringWithFormat:@"%.0fx%.0f", img.size.width, img.size.height] : @"nil", gProcName ?: @"-"]);
+        }
+        return t;
+    }
     if (gShareTraceEnabled && [img isKindOfClass:[UIImage class]]) {
-        NSString *ty = @"-";
-        @try {
-            id selfObj = (id)self;
-            id v = [selfObj valueForKey:@"activityType"];
-            if ([v isKindOfClass:[NSString class]]) ty = (NSString *)v;
-        } @catch (NSException *e) { (void)e; }
         LKTShareTraceOnce([NSString stringWithFormat:@"CFGA|%@|%.0f", ty, img.size.width],
-            [NSString stringWithFormat:@"%@ SFUI cfgAction type=%@ sz=%.0fx%.0f rm=%ld proc=%@",
-             LKTShareTraceTS(), ty, img.size.width, img.size.height, (long)img.renderingMode, gProcName ?: @"-"]);
+            [NSString stringWithFormat:@"%@ SFUI cfgAction type=%@ cat=%ld repl=0 sz=%.0fx%.0f rm=%ld proc=%@",
+             LKTShareTraceTS(), ty, (long)cat, img.size.width, img.size.height, (long)img.renderingMode, gProcName ?: @"-"]);
     }
     return img;
 }
@@ -8571,17 +8747,28 @@ static NSString *LKTSFUIActivityUUIDKey(id activity) {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
     LKTNoProbeGuard _lktNoProbe;
+    NSInteger cat = LKTActivityCategoryOf(self);
+    NSString *ty = @"-";
+    UIImage *t = nil;
+    if (gEnabled && !tLKTLoading && !gPanelBypass && cat != 0) {
+        @try { t = LKTThemedAppRowIconForIdentifier(LKTCfgBundleCandidate(self, &ty)); } @catch (NSException *e) { t = nil; }
+    }
     UIImage *img = %orig;
+    if (t) {
+        if (img && img.size.width > 0.5 && img.size.height > 0.5)
+            t = LKTScaleToFitSize(t, img.size) ?: t;
+        if (gShareTraceEnabled) {
+            LKTShareTraceOnce([NSString stringWithFormat:@"CFGI|%@|%.0f", ty, img.size.width],
+                [NSString stringWithFormat:@"%@ SFUI cfgActivity type=%@ cat=%ld repl=1 sz=%.0fx%.0f orig=%@ proc=%@",
+                 LKTShareTraceTS(), ty, (long)cat, t.size.width, t.size.height,
+                 img ? [NSString stringWithFormat:@"%.0fx%.0f", img.size.width, img.size.height] : @"nil", gProcName ?: @"-"]);
+        }
+        return t;
+    }
     if (gShareTraceEnabled && [img isKindOfClass:[UIImage class]]) {
-        NSString *ty = @"-";
-        @try {
-            id selfObj = (id)self;
-            id v = [selfObj valueForKey:@"activityType"];
-            if ([v isKindOfClass:[NSString class]]) ty = (NSString *)v;
-        } @catch (NSException *e) { (void)e; }
         LKTShareTraceOnce([NSString stringWithFormat:@"CFGI|%@|%.0f", ty, img.size.width],
-            [NSString stringWithFormat:@"%@ SFUI cfgActivity type=%@ sz=%.0fx%.0f rm=%ld proc=%@",
-             LKTShareTraceTS(), ty, img.size.width, img.size.height, (long)img.renderingMode, gProcName ?: @"-"]);
+            [NSString stringWithFormat:@"%@ SFUI cfgActivity type=%@ cat=%ld repl=0 sz=%.0fx%.0f rm=%ld proc=%@",
+             LKTShareTraceTS(), ty, (long)cat, img.size.width, img.size.height, (long)img.renderingMode, gProcName ?: @"-"]);
     }
     return img;
 }
