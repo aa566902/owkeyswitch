@@ -38,7 +38,7 @@ extern char **environ;
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.118"
+#define LKT_VERSION           "1.7.119"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -5307,7 +5307,21 @@ static void LKTFixSearchPillIconsInView(UIView *v, int depth) {
     LKTNoProbeGuard _lktNoProbe;
     UIImage *t = LKTThemedIconForBid(bid);
     LKTStat(@"ui.appIconForBundle:", t != nil);
-    if (t) return t;
+    if (t) {
+        // v1.7.119：设置 > 电池「App 的电池用量」等系统行按 UIImage.size 排版。
+        // 旧版直接返回主题素材原尺寸（不同主题图标 13~170pt 不等），整行高度被撑大、
+        // 标题被挤到图标下方居中，表现为「图标在左上、名称在下面居中、行距巨大」。
+        // 这里先取系统原图尺寸，把主题图等比缩放到与原图完全一致再返回。
+        UIImage *orig = nil;
+        @try { orig = %orig; } @catch (NSException *e) { orig = nil; }
+        if (orig && orig.size.width > 0.5 && orig.size.height > 0.5)
+            return LKTScaleToFitSize(t, orig.size) ?: t;
+        if (t.size.width > 64.5 || t.size.height > 64.5) {
+            CGSize fb = (format > 0 && format <= 2) ? CGSizeMake(29.0, 29.0) : CGSizeMake(60.0, 60.0);
+            return LKTScaleToFitSize(t, fb) ?: t;
+        }
+        return t;
+    }
     return %orig;
 }
 + (UIImage *)_applicationIconImageForBundleIdentifier:(NSString *)bid format:(int)format {
@@ -5316,7 +5330,17 @@ static void LKTFixSearchPillIconsInView(UIView *v, int depth) {
     LKTNoProbeGuard _lktNoProbe;
     UIImage *t = LKTThemedIconForBid(bid);
     LKTStat(@"ui.appIconForBundle:", t != nil);
-    if (t) return t;
+    if (t) {
+        UIImage *orig = nil;
+        @try { orig = %orig; } @catch (NSException *e) { orig = nil; }
+        if (orig && orig.size.width > 0.5 && orig.size.height > 0.5)
+            return LKTScaleToFitSize(t, orig.size) ?: t;
+        if (t.size.width > 64.5 || t.size.height > 64.5) {
+            CGSize fb = (format > 0 && format <= 2) ? CGSizeMake(29.0, 29.0) : CGSizeMake(60.0, 60.0);
+            return LKTScaleToFitSize(t, fb) ?: t;
+        }
+        return t;
+    }
     return %orig;
 }
 // v1.7.49：分享面板/扩展通过 LSApplicationProxy 取宿主 App 图标时也返回主题图标
@@ -6571,6 +6595,11 @@ static void LKTReloadNotification(CFNotificationCenterRef center, void *observer
                 if (orig && orig.size.width > 0.5 && orig.size.height > 0.5) {
                     UIImage *scaled = LKTScaledImageToSize(t, orig.size);
                     if (scaled) t = scaled;
+                } else if (t.size.width > 40.5 || t.size.height > 40.5) {
+                    // v1.7.119：原图缺失（缓存未命中）时不能把主题素材原尺寸直接返回，
+                    // 否则设置/电池列表按 image.size 排版会被撑成巨大行高。按设置行图标 29pt 归一。
+                    UIImage *scaled = LKTScaledImageToSize(t, CGSizeMake(29.0, 29.0));
+                    if (scaled) t = scaled;
                 }
                 return t;
             }
@@ -6606,8 +6635,13 @@ static void LKTReloadNotification(CFNotificationCenterRef center, void *observer
         }
         if ([txt isKindOfClass:[NSString class]] && txt.length > 0) {
             if (!gSetIconTitleCache) gSetIconTitleCache = [NSMutableDictionary dictionary];
+            // v1.7.119：原图尺寸异常巨大（>64pt，正常设置行图标 29pt/40pt）时按 29pt 归一，
+            // 防止上游某个出口把主题素材原尺寸传给 cell 后整行被撑高、标题被挤到图标下方。
+            CGSize wantSize = icon.size;
+            if (wantSize.width > 64.5 || wantSize.height > 64.5) wantSize = CGSizeMake(29.0, 29.0);
+            NSString *ck = [NSString stringWithFormat:@"%@|%.1fx%.1f", txt, wantSize.width, wantSize.height];
             UIImage *cached = nil;
-            @synchronized(gSetIconTitleCache) { cached = gSetIconTitleCache[txt]; }
+            @synchronized(gSetIconTitleCache) { cached = gSetIconTitleCache[ck]; }
             if (cached) {
                 LKTStat(@"ui.tableCellIcon:", YES);
                 LKTNoteSetTitle(txt, YES);
@@ -6618,9 +6652,9 @@ static void LKTReloadNotification(CFNotificationCenterRef center, void *observer
             LKTStat(@"ui.tableCellIcon:", t != nil);
             LKTNoteSetTitle(txt, t != nil);
             if (t) {
-                UIImage *scaled = LKTScaledImageToSize(t, icon.size);
+                UIImage *scaled = LKTScaledImageToSize(t, wantSize);
                 if (scaled) {
-                    @synchronized(gSetIconTitleCache) { gSetIconTitleCache[txt] = scaled; }
+                    @synchronized(gSetIconTitleCache) { gSetIconTitleCache[ck] = scaled; }
                     LKTKeepImage([NSString stringWithFormat:@"seticon|%@", txt], scaled);
                     %orig(scaled);
                     return;
@@ -7157,6 +7191,10 @@ static void LKTStopShareBurstTimer(void);
             if (orig && orig.size.width > 0 && orig.size.height > 0 &&
                 (fabs(t.size.width - orig.size.width) > 0.5 || fabs(t.size.height - orig.size.height) > 0.5))
                 return LKTScaleToFitSize(t, orig.size);
+            if (orig && orig.size.width > 0.5 && orig.size.height > 0.5) return t;
+            // v1.7.119：原图为空时也不让超大主题图直接透出，避免设置/电池行高被撑大
+            if (t.size.width > 64.5 || t.size.height > 64.5)
+                return LKTScaleToFitSize(t, CGSizeMake(60.0, 60.0)) ?: t;
             return t;
         }
     }
