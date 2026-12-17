@@ -31,7 +31,7 @@ extern char **environ;
 // 自定义图标（长按抖动后双击替换）
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 
-#define LKT_VERSION           "1.7.123"
+#define LKT_VERSION           "1.7.124"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -7026,38 +7026,14 @@ static void LKTInstallShareHooksAllProcess(void);
     return %orig;
 }
 - (UIImage *)_activityImage {
-    if (tLKTInHook) return %orig;
-    LKTReentryGuard _lktGuard;
-    LKTNoProbeGuard _lktNoProbe;
-    if (!gShareHelperHooksInited || !gShareCfgHooksInited || !gShareUIHooksInited) LKTInstallShareHooksAllProcess();
-    if (gEnabled && !tLKTLoading && !gPanelBypass) {
-        UIImage *t = LKTThemedActivityImage(self);
-        LKTStat(@"ui.activityIcon:", t != nil);
-        if (t) {
-            if (gLightProcess) {
-                UIImage *orig = LKTAllowLightOrigLookup(t.size) ? %orig : nil;
-                return LKTFinishLight(nil, t, orig);
-            }
-            UIImage *orig = %orig; return LKTTemplateAwareResult(t, orig);
-        }
-    }
+    // v1.7.124：动作行图标对齐参考插件 SnowBoard —— 放行系统原生 template 字形。
+    // 主题素材为不透明圆角方块，系统按 AlwaysTemplate 用 tintColor 着色时会整块染黑，
+    // 导致分享面板所有动作行变成黑色方块。动作图标一律不参与主题替换；
+    // 顶部应用行图标仍由 +_activityImageForApplication:/APWUtil/LSApplicationProxy 负责主题化。
     return %orig;
 }
 - (UIImage *)_activitySettingsImage {
-    if (tLKTInHook) return %orig;
-    LKTReentryGuard _lktGuard;
-    LKTNoProbeGuard _lktNoProbe;
-    if (gEnabled && !tLKTLoading && !gPanelBypass) {
-        UIImage *t = LKTThemedActivityImage(self);
-        LKTStat(@"ui.activitySettingsIcon:", t != nil);
-        if (t) {
-            if (gLightProcess) {
-                UIImage *orig = LKTAllowLightOrigLookup(t.size) ? %orig : nil;
-                return LKTFinishLight(nil, t, orig);
-            }
-            UIImage *orig = %orig; return LKTTemplateAwareResult(t, orig);
-        }
-    }
+    // v1.7.124：动作行图标保留系统原生，不参与主题替换（避免整块染黑）。
     return %orig;
 }
 %end
@@ -7066,46 +7042,7 @@ static void LKTInstallShareHooksAllProcess(void);
 %group ShareUIActivityConfigHooks
 %hook _UIActivityBundleImageConfiguration
 - (UIImage *)fetchedImage {
-    if (tLKTInHook) return %orig;
-    LKTReentryGuard _lktGuard;
-    LKTNoProbeGuard _lktNoProbe;
-    if (gEnabled && !tLKTLoading && !gPanelBypass) {
-        UIImage *t = nil;
-        @try {
-            NSMutableArray<NSString *> *names = [NSMutableArray array];
-            void (^addName)(NSString *) = ^(NSString *n) {
-                if ([n isKindOfClass:[NSString class]] && n.length > 0 && ![names containsObject:n]) [names addObject:n];
-            };
-            for (NSString *k in @[@"activityType", @"activityIdentifier", @"bundleIdentifier", @"type", @"identifier", @"imageName", @"name"]) {
-                id v = nil;
-                @try { v = [self valueForKey:k]; } @catch (NSException *e) { (void)e; }
-                if ([v isKindOfClass:[NSString class]] && [(NSString *)v length] > 0) {
-                    NSString *s = (NSString *)v;
-                    addName(s);
-                    NSString *last = [s componentsSeparatedByString:@"."].lastObject;
-                    if (last.length > 0) {
-                        addName(last);
-                        addName([@"UIActivity" stringByAppendingString:last]);
-                    }
-                }
-            }
-            for (NSString *n in names) {
-                UIImage *img = LKTImageNamed(n);
-                if (img) { t = img; break; }
-            }
-            // 动作图标只查主题动作素材（UIActivity*），不回落 App 图标（避免被当成模板图染黑）。
-            if (!t) {
-                UIImage *ui = LKTThemedActivityImage(self);
-                if (ui) t = ui;
-            }
-        } @catch (NSException *e) { (void)e; }
-        if (t) {
-            LKTStat(@"ui.activityFetched:", YES);
-            UIImage *orig = %orig;
-            if (orig) return LKTTemplateAwareResult(t, orig);
-            return t;
-        }
-    }
+    // v1.7.124：动作图标配置保留系统原生，不参与主题替换（避免整块染黑）。
     return %orig;
 }
 %end
@@ -7114,37 +7051,11 @@ static void LKTInstallShareHooksAllProcess(void);
 %group ShareUIHooks
 %hook SUIHostActivityProxy
 - (UIImage *)_activityImage {
-    if (tLKTInHook) return %orig;
-    LKTReentryGuard _lktGuard;
-    LKTNoProbeGuard _lktNoProbe;
-    if (gEnabled && !tLKTLoading && !gPanelBypass) {
-        UIImage *t = LKTThemedActivityImage(self);
-        LKTStat(@"ui.shareActivityIcon:", t != nil);
-        if (t) {
-            if (gLightProcess) {
-                UIImage *orig = LKTAllowLightOrigLookup(t.size) ? %orig : nil;
-                return LKTFinishLight(nil, t, orig);
-            }
-            UIImage *orig = %orig; return LKTTemplateAwareResult(t, orig);
-        }
-    }
+    // v1.7.124：ShareUI 动作行图标保留系统原生，不参与主题替换（避免整块染黑）。
     return %orig;
 }
 - (UIImage *)_activitySettingsImage {
-    if (tLKTInHook) return %orig;
-    LKTReentryGuard _lktGuard;
-    LKTNoProbeGuard _lktNoProbe;
-    if (gEnabled && !tLKTLoading && !gPanelBypass) {
-        UIImage *t = LKTThemedActivityImage(self);
-        LKTStat(@"ui.shareActivitySettingsIcon:", t != nil);
-        if (t) {
-            if (gLightProcess) {
-                UIImage *orig = LKTAllowLightOrigLookup(t.size) ? %orig : nil;
-                return LKTFinishLight(nil, t, orig);
-            }
-            UIImage *orig = %orig; return LKTTemplateAwareResult(t, orig);
-        }
-    }
+    // v1.7.124：ShareUI 动作行图标保留系统原生，不参与主题替换（避免整块染黑）。
     return %orig;
 }
 %end
