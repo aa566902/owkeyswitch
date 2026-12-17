@@ -28,10 +28,12 @@ jobs:
           set +e
           set -x
           mkdir -p /tmp/out /tmp/tools /tmp/res
+          touch /tmp/res/dump.txt
           curl -fsSL -o /tmp/tools/ipsw.tar.gz "https://github.com/blacktop/ipsw/releases/download/v3.1.763/ipsw_3.1.763_macOS_x86_64.tar.gz"
           tar xzf /tmp/tools/ipsw.tar.gz -C /tmp/tools
-          find /Volumes -name "dyld_shared_cache_arm64e" -type f -ls 2>/dev/null | head -10
-          dsc=$(find /Volumes -name "dyld_shared_cache_arm64e" -type f -exec ls -S {} + 2>/dev/null | head -1)
+          find /Volumes -name "dyld_shared_cache*" -type f -size +50M -exec ls -lh {} \; 2>/dev/null | head -20
+          dsc=$(find /Volumes -name "dyld_shared_cache*" -type f -size +50M -exec ls -S {} + 2>/dev/null | head -1)
+          echo "DSC=$dsc"
           for lib in "/System/Library/PrivateFrameworks/CoreUI.framework/CoreUI" "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics" "/System/Library/Frameworks/SwiftUI.framework/SwiftUI"; do
             /tmp/tools/ipsw dyld extract "$dsc" "$lib" -o /tmp/out 2>&1 | tail -4 || true
           done
