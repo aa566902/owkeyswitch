@@ -13,42 +13,40 @@ jobs:
       - name: checkout
         uses: actions/checkout@v4
 
-      - name: download and mount iOS 16.2 rootfs
+      - name: download and mount cryptex
         run: |
           set -x
-          curl -fsSL --retry 3 -o /tmp/fw.ipsw "https://updates.cdn-apple.com/2022FallFCS/fullrestores/032-13992/B2DDFE90-E40A-43AF-BFD1-0458E13D8C0F/iPhone15,3_16.2_20C65_Restore.ipsw"
-          unzip -o /tmp/fw.ipsw 078-98449-078.dmg -d /tmp
-          rm -f /tmp/fw.ipsw
-          hdiutil attach -nobrowse -readonly /tmp/078-98449-078.dmg || true
-          VOL=$(ls -d /Volumes/Sydney* 2>/dev/null | head -1)
-          echo "VOL=$VOL" >> $GITHUB_ENV
-          ls -la "$VOL/Applications/Preferences.app" | head -20 || true
-          ls -la "$VOL/System/Library/PrivateFrameworks/Preferences.framework" 2>&1 | head -20 || true
-          ls -la "$VOL/System/Library/PrivateFrameworks/ShareSheet.framework" 2>&1 | head -20 || true
-          ls -la "$VOL/System/Library/Caches/com.apple.dyld" | head -40 || true
-          df -h /tmp | tail -2
+          curl -fsSL --retry 3 -o /tmp/cryptex.dmg "https://updates.cdn-apple.com/2022FallFCS/fullrestores/032-13992/B2DDFE90-E40A-43AF-BFD1-0458E13D8C0F/078-98815-081.dmg"
+          ls -lh /tmp/cryptex.dmg
+          hdiutil attach -nobrowse -readonly /tmp/cryptex.dmg || true
+          ls -la /Volumes
+          df -h | grep -i volumes || true
+          for v in /Volumes/*; do
+            echo "== $v"
+            ls "$v" | head -20
+          done
+          find /Volumes -name "dyld_shared_cache*" -type f 2>/dev/null | head -20 || true
+          find /Volumes -path "*Preferences.framework/Preferences" -type f 2>/dev/null | head -10 || true
+          find /Volumes -path "*ShareSheet.framework/ShareSheet" -type f 2>/dev/null | head -10 || true
 
-      - name: extract from dyld shared cache
+      - name: extract binaries
         run: |
           set -x
-          VOL="$VOL"
           mkdir -p /tmp/out /tmp/tools
-          cp "$VOL/Applications/Preferences.app/Preferences" /tmp/out/Preferences.app 2>&1 || true
-          cp "$VOL/System/Library/PrivateFrameworks/Preferences.framework/Preferences" /tmp/out/Preferences.framework 2>&1 || true
-          cp "$VOL/System/Library/PrivateFrameworks/ShareSheet.framework/ShareSheet" /tmp/out/ShareSheet 2>&1 || true
+          cp /tmp/pdump/Preferences.app /tmp/out/ 2>/dev/null || true
+          for f in $(find /Volumes -path "*Preferences.framework/Preferences" -type f 2>/dev/null | head -2); do cp "$f" /tmp/out/Preferences.framework; done
+          for f in $(find /Volumes -path "*ShareSheet.framework/ShareSheet" -type f 2>/dev/null | head -2); do cp "$f" /tmp/out/ShareSheet; done
           curl -fsSL -o /tmp/tools/ipsw.tar.gz "https://github.com/blacktop/ipsw/releases/download/v3.1.763/ipsw_3.1.763_macOS_x86_64.tar.gz"
           tar xzf /tmp/tools/ipsw.tar.gz -C /tmp/tools
-          ls -la /tmp/tools
-          /tmp/tools/ipsw version || true
-          DSC=$(ls "$VOL/System/Library/Caches/com.apple.dyld"/dyld_shared_cache_arm64e 2>/dev/null | head -1)
-          echo "DSC=$DSC"
-          if [ -n "$DSC" ]; then
-            for lib in "/System/Library/PrivateFrameworks/Preferences.framework/Preferences" "/System/Library/PrivateFrameworks/ShareSheet.framework/ShareSheet" "Preferences.framework/Preferences" "ShareSheet.framework/ShareSheet"; do
+          ls -la /tmp/tools | head
+          for dsc in $(find /Volumes -name "dyld_shared_cache_arm64e" -type f 2>/dev/null | head -2); do
+            echo "DSC=$dsc"
+            for lib in "/System/Library/PrivateFrameworks/Preferences.framework/Preferences" "/System/Library/PrivateFrameworks/ShareSheet.framework/ShareSheet"; do
               echo "TRY $lib"
-              /tmp/tools/ipsw dyld extract "$DSC" "$lib" -o /tmp/out 2>&1 | tail -5 || true
+              /tmp/tools/ipsw dyld extract "$dsc" "$lib" -o /tmp/out 2>&1 | tail -8 || true
             done
-          fi
-          find /tmp/out -type f -maxdepth 3 -ls | head -30
+          done
+          find /tmp/out -maxdepth 4 -type f -ls | head -30
           tar czf /tmp/prefs-dump.tgz -C /tmp/out .
           ls -lh /tmp/prefs-dump.tgz
 
