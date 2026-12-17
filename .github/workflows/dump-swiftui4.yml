@@ -1,0 +1,67 @@
+name: dump swiftui crash info 4
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  dump:
+    runs-on: macos-15-intel
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+
+      - name: download and mount
+        run: |
+          set -e
+          curl -fsSL --retry 3 -o /tmp/fw.ipsw "https://updates.cdn-apple.com/2022FallFCS/fullrestores/032-13992/B2DDFE90-E40A-43AF-BFD1-0458E13D8C0F/iPhone15,3_16.2_20C65_Restore.ipsw"
+          unzip -o /tmp/fw.ipsw 078-98815-081.dmg 078-98449-078.dmg -d /tmp
+          rm -f /tmp/fw.ipsw
+          hdiutil attach -nobrowse -readonly /tmp/078-98815-081.dmg
+          hdiutil attach -nobrowse -readonly /tmp/078-98449-078.dmg
+          find /Volumes -maxdepth 3 -name "dyld_shared_cache_arm64e" -type f 2>/dev/null | head -5
+
+      - name: extract and disassemble
+        run: |
+          mkdir -p /tmp/out /tmp/tools /tmp/res
+          touch /tmp/res/dump.txt
+          curl -fsSL -o /tmp/tools/ipsw.tar.gz "https://github.com/blacktop/ipsw/releases/download/v3.1.763/ipsw_3.1.763_macOS_x86_64.tar.gz"
+          tar xzf /tmp/tools/ipsw.tar.gz -C /tmp/tools
+          dsc=$(find /Volumes -path "*com.apple.dyld/dyld_shared_cache_arm64e" -type f 2>/dev/null | head -1)
+          echo "DSC=$dsc" > /tmp/res/dump.txt
+          for lib in "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics" "/System/Library/Frameworks/SwiftUI.framework/SwiftUI"; do
+            /tmp/tools/ipsw dyld extract "$dsc" "$lib" -o /tmp/out 2>&1 | tail -1 >> /tmp/res/dump.txt || true
+          done
+          OBJ=$(xcrun -f llvm-objdump || true)
+          NM=$(xcrun -f llvm-nm || true)
+          OTOOL=$(xcrun -f otool || true)
+          fsw=$(find /tmp/out -type f -name SwiftUI | head -1)
+          echo "SwiftUI file=$fsw" >> /tmp/res/dump.txt
+          "$NM" -u "$fsw" 2>/dev/null | grep -i -E "CGImage|CGProperties|CUI|UIImage" | head -60 >> /tmp/res/dump.txt || true
+          basesw=$("$OTOOL" -l "$fsw" | awk '$1=="segname" && $2=="__TEXT"{getline; print $2; exit}')
+          bh=${basesw#0x}
+          echo "SwiftUI __TEXT vmaddr=$basesw" >> /tmp/res/dump.txt
+          for off in 0xcc384 0xe760c 0x1379758 0x91efd0 0x2ecf8 0x629d4 0x357b8 0xfaa7d8; do
+            a=$((0x$bh + off))
+            s=$((a - 0x60))
+            e=$((a + 0x80))
+            echo "### SwiftUI frame off=$off addr=$a" >> /tmp/res/dump.txt
+            "$OBJ" -d --no-show-raw-insn --start-address=$s --stop-address=$e "$fsw" 2>&1 | head -140 >> /tmp/res/dump.txt || true
+          done
+          wc -c /tmp/res/dump.txt >> /tmp/res/dump.txt
+
+      - name: push to dump branch
+        if: always()
+        run: |
+          wc -c /tmp/res/dump.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan dump4 2>/dev/null || git checkout --orphan dump4
+          git rm -rf --cached . >/dev/null 2>&1 || true
+          find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp /tmp/res/dump.txt ./swiftui-dump4.txt
+          git add swiftui-dump4.txt
+          git commit -m "dump swiftui crash disassembly 4"
+          git push --force origin HEAD:refs/heads/dump4
