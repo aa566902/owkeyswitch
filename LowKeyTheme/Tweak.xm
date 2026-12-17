@@ -6161,9 +6161,8 @@ static void LKTFixSearchPillIconsInView(UIView *v, int depth) {
     }
     LKTShareIconCallTrace(@"appIconScale", format, bid);
     LKTHookTagGuard _tagGuard("appIconScale", format);
-    if (LKTIsExtensionBundleID(bid)) {
-        return %orig;
-    }
+    // v1.7.143：不再按扩展 ID 直接放行（会把分享面板顶部应用行也退回原生）；
+    // 动作行模板字形由外层 SFUI/LKTActionIconPath 守卫放行原生。
     LKTStat([NSString stringWithFormat:@"ui.appIconFmtSeen%ld:", (long)format], YES);
     if (format >= 8) {
         UIImage *preOrig = nil;
@@ -6176,7 +6175,7 @@ static void LKTFixSearchPillIconsInView(UIView *v, int depth) {
     LKTReentryGuard _lktGuard;
     LKTNoProbeGuard _lktNoProbe;
     LKTStat([NSString stringWithFormat:@"ui.appIconFmt%ld:", (long)format], YES);
-    UIImage *t = LKTThemedIconForBid(bid);
+    UIImage *t = LKTThemedAppRowIconForIdentifier(bid);
     LKTStat(@"ui.appIconForBundle:", t != nil);
     if (t) {
         // v1.7.119：设置 > 电池「App 的电池用量」等系统行按 UIImage.size 排版。
@@ -6204,9 +6203,7 @@ static void LKTFixSearchPillIconsInView(UIView *v, int depth) {
     }
     LKTShareIconCallTrace(@"appIcon", format, bid);
     LKTHookTagGuard _tagGuard("appIcon", format);
-    if (LKTIsExtensionBundleID(bid)) {
-        return %orig;
-    }
+    // v1.7.143：同上，扩展 ID 回退宿主 App，顶部应用行恢复主题图标
     LKTStat([NSString stringWithFormat:@"ui.appIconFmtSeen%ld:", (long)format], YES);
     if (format >= 8) {
         UIImage *preOrig = nil;
@@ -6219,7 +6216,7 @@ static void LKTFixSearchPillIconsInView(UIView *v, int depth) {
     LKTReentryGuard _lktGuard;
     LKTNoProbeGuard _lktNoProbe;
     LKTStat([NSString stringWithFormat:@"ui.appIconFmt%ld:", (long)format], YES);
-    UIImage *t = LKTThemedIconForBid(bid);
+    UIImage *t = LKTThemedAppRowIconForIdentifier(bid);
     LKTStat(@"ui.appIconForBundle:", t != nil);
     if (t) {
         UIImage *orig = nil;
@@ -6248,9 +6245,8 @@ static void LKTFixSearchPillIconsInView(UIView *v, int depth) {
     LKTShareIconCallTrace(@"resProxy", format, rbid);
     LKTShareProxyTrace(proxy, format, ids);
     LKTHookTagGuard _tagGuard("resProxy", format);
-    if (LKTProxyLooksLikeExtension(proxy, ids)) {
-        return %orig;
-    }
+    // v1.7.143：不再整段跳过扩展代理（分享面板顶部应用行常以扩展代理取宿主 App 图标）；
+    // 动作行由 SFUI/LKTActionIconPath 守卫保持原生。
     LKTStat([NSString stringWithFormat:@"ui.resProxyFmtSeen%ld:", (long)format], YES);
     if (format >= 8) {
         UIImage *preOrig = nil;
@@ -6266,8 +6262,7 @@ static void LKTFixSearchPillIconsInView(UIView *v, int depth) {
         UIImage *t = nil;
         for (NSString *ident in ids) {
             if (![ident isKindOfClass:[NSString class]] || ident.length == 0) continue;
-            if (LKTIsExtensionBundleID(ident)) continue;
-            t = LKTThemedAppIconForIdentifier(ident);
+            t = LKTThemedAppRowIconForIdentifier(ident);
             if (t) break;
         }
         LKTStat(@"ui.iconForResourceProxy:", t != nil);
@@ -8870,9 +8865,7 @@ static void LKTScheduleShareClassDump(void) {
     }
     LKTShareIconCallTrace(@"appProxy", format, pbid0);
     LKTHookTagGuard _tagGuard("appProxy", format);
-    if (LKTIsExtensionBundleID(pbid0)) {
-        return %orig;
-    }
+    // v1.7.143：分享面板顶部应用行可能用扩展代理取宿主 App 图标，扩展 ID 不允许直接放行
     LKTStat([NSString stringWithFormat:@"ui.proxyFmtSeen%ld:", (long)format], YES);
     if (format >= 8) {
         UIImage *preOrig = nil;
@@ -8893,7 +8886,7 @@ static void LKTScheduleShareClassDump(void) {
         NSString *bid = nil;
         @try { bid = [(id)self valueForKey:@"bundleIdentifier"]; } @catch (NSException *e) { (void)e; }
         if (![bid isKindOfClass:[NSString class]]) bid = nil;
-        UIImage *t = LKTThemedAppIconForIdentifier(bid);
+        UIImage *t = LKTThemedAppRowIconForIdentifier(bid);
         LKTStat(@"ui.proxyAppIcon:", t != nil);
         if (t) {
             if (gLightProcess) {
