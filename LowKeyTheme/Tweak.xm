@@ -38,7 +38,7 @@ extern char **environ;
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.116"
+#define LKT_VERSION           "1.7.117"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -5950,9 +5950,52 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
 - (NSString *)imageName;
 - (UIImage *)UIImageWithAsset:(id)asset configuration:(id)configuration
            flippedHorizontally:(BOOL)flipped optionalVectorImage:(id)optionalVector;
-- (UIImage *)image;
-- (UIImage *)croppedImage;
+// v1.7.117：iOS 16 这两个方法实际返回 CGImageRef（^{CGImage=}），不是 UIImage；
+// 声明为 void* 避免 ARC 误把 CF 指针当对象管理（运行时再按方法类型编码自适应）。
+- (void *)image;
+- (void *)croppedImage;
 @end
+
+// v1.7.117：CUINamedImage 的 -image/-croppedImage 在 iOS 16 返回 CGImageRef。
+// 旧版声明成 UIImage* 并把主题 UIImage 返回给系统，SwiftUI 取到后按 CGImageRef 使用，
+// 调 CGImageGetProperty(cgImage, kCGImagePropertyOrientation) 读取 CGImage+0xE0 时
+// 读到 UIImage 对象内存（0x1ba1e3184 等 CoreUI 函数地址）→ os_unfair_lock_lock SIGBUS。
+// 这里按运行时类型编码自适应：CGImageRef 分支返回真正持有/缩放好的 CGImageRef。
+static BOOL LKTMethodReturnsCGImageType(Class cls, SEL sel) {
+    if (!cls || !sel) return NO;
+    Method m = class_getInstanceMethod(cls, sel);
+    if (!m) return NO;
+    const char *t = method_getTypeEncoding(m);
+    if (!t || !t[0]) return NO;
+    if ((t[0] == '^' || t[0] == '{') && strstr(t, "CGImage") != NULL) return YES;
+    return NO;
+}
+
+static void *LKTAutoreleasedRawPointer(id obj) {
+    if (!obj) return NULL;
+    CFRetain((__bridge CFTypeRef)obj);
+    CFAutorelease((__bridge CFTypeRef)obj);
+    return (__bridge void *)obj;
+}
+
+static CGImageRef LKTCUINamedImageResultCG(NSString *nm, UIImage *t, CGImageRef orig) {
+    if (!t || !t.CGImage) return orig;
+    if (nm.length == 0 || LKTIsCoreGlyphsSymbolName(nm)) return orig;
+    CGImageRef use = t.CGImage;
+    CGImageRef scaled = NULL;
+    BOOL keepNatural = LKTIsCallRelatedThemeName(nm);
+    size_t ow = orig ? CGImageGetWidth(orig) : 0;
+    size_t oh = orig ? CGImageGetHeight(orig) : 0;
+    if (orig && !keepNatural && ow > 0 && oh > 0) {
+        scaled = LKTCreateScaledCGImage(t.CGImage, ow, oh);
+        if (scaled) use = scaled;
+    }
+    NSString *key = [NSString stringWithFormat:@"cuiimg|%@|%zux%zu",
+                     nm.lowercaseString ?: @"", ow, oh];
+    CGImageRef held = LKTHoldCGImage(key, use);
+    if (scaled) CGImageRelease(scaled);
+    return held ?: orig;
+}
 
 @interface CUIThemeRendition : NSObject
 - (CGImageRef)uncroppedImage;
@@ -6043,27 +6086,42 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
     }
     return %orig;
 }
-- (UIImage *)image {
+- (void *)image {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
     LKTNoProbeGuard _lktNoProbe;
     if (gEnabled) {
         @try {
             NSString *nm = LKTNameOfNamedImage(self);
-            UIImage *t = LKTImageNamed(nm);
-            LKTStat(@"ui.CUINamedImage.image:", t != nil);
-            LKTNoteUIReq(@"cuiImg", nm, t != nil);
-            if (t) {
-                UIImage *orig = %orig;
-                if (![orig isKindOfClass:[UIImage class]]) orig = nil;
-                return LKTThemedUIImage(nm, t, orig);
+            if (LKTMethodReturnsCGImageType([self class], _cmd)) {
+                UIImage *t = LKTImageNamed(nm);
+                LKTStat(@"ui.CUINamedImage.imageCG:", t != nil);
+                LKTNoteUIReq(@"cuiImgCG", nm, t != nil);
+                if (t) {
+                    CGImageRef orig = (CGImageRef)%orig;
+                    if (orig) {
+                        CGImageRef out = LKTCUINamedImageResultCG(nm, t, orig);
+                        return (void *)(out ?: orig);
+                    }
+                }
+                if (nm.length > 0) LKTNoteUIMiss(nm, nil);
+            } else {
+                UIImage *t = LKTImageNamed(nm);
+                LKTStat(@"ui.CUINamedImage.image:", t != nil);
+                LKTNoteUIReq(@"cuiImg", nm, t != nil);
+                if (t) {
+                    UIImage *orig = (__bridge UIImage *)%orig;
+                    if (![orig isKindOfClass:[UIImage class]]) orig = nil;
+                    UIImage *out = LKTThemedUIImage(nm, t, orig);
+                    if (out) return LKTAutoreleasedRawPointer(out);
+                }
+                if (nm.length > 0) LKTNoteUIMiss(nm, nil);
             }
-            if (nm.length > 0) LKTNoteUIMiss(nm, nil);
         } @catch (NSException *e) { (void)e; }
     }
-    @try { return %orig; } @catch (NSException *e) { return nil; }
+    @try { return %orig; } @catch (NSException *e) { return NULL; }
 }
-- (UIImage *)croppedImage {
+- (void *)croppedImage {
     if (tLKTInHook) return %orig;
     LKTReentryGuard _lktGuard;
     LKTNoProbeGuard _lktNoProbe;
@@ -6072,17 +6130,31 @@ static NSString *LKTResourceReqLabel(NSString *bid, NSString *name, NSString *ex
     @try {
         if (gEnabled) {
             NSString *nm = LKTNameOfNamedImage(self);
-            UIImage *t = LKTImageNamed(nm);
-            LKTStat(@"ui.CUINamedImage.croppedImage:", t != nil);
-            if (t) {
-                UIImage *orig = nil;
-                @try { orig = %orig; } @catch (NSException *e2) { orig = nil; }
-                if (![orig isKindOfClass:[UIImage class]]) orig = nil;
-                return LKTThemedUIImage(nm, t, orig);
+            if (LKTMethodReturnsCGImageType([self class], _cmd)) {
+                UIImage *t = LKTImageNamed(nm);
+                LKTStat(@"ui.CUINamedImage.croppedImageCG:", t != nil);
+                if (t) {
+                    CGImageRef orig = NULL;
+                    @try { orig = (CGImageRef)%orig; } @catch (NSException *e2) { orig = NULL; }
+                    if (orig) {
+                        CGImageRef out = LKTCUINamedImageResultCG(nm, t, orig);
+                        return (void *)(out ?: orig);
+                    }
+                }
+            } else {
+                UIImage *t = LKTImageNamed(nm);
+                LKTStat(@"ui.CUINamedImage.croppedImage:", t != nil);
+                if (t) {
+                    UIImage *orig = nil;
+                    @try { orig = (__bridge UIImage *)%orig; } @catch (NSException *e2) { orig = nil; }
+                    if (![orig isKindOfClass:[UIImage class]]) orig = nil;
+                    UIImage *out = LKTThemedUIImage(nm, t, orig);
+                    if (out) return LKTAutoreleasedRawPointer(out);
+                }
             }
         }
     } @catch (NSException *e) { (void)e; }
-    @try { return %orig; } @catch (NSException *e) { return nil; }
+    @try { return %orig; } @catch (NSException *e) { return NULL; }
 }
 %end
 %end
