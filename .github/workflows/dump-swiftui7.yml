@@ -1,0 +1,53 @@
+name: dump swiftui crash info 7
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  dump:
+    runs-on: macos-15-intel
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+
+      - name: download and mount
+        run: |
+          set -e
+          curl -fsSL --retry 3 -o /tmp/fw.ipsw "https://updates.cdn-apple.com/2022FallFCS/fullrestores/032-13992/B2DDFE90-E40A-43AF-BFD1-0458E13D8C0F/iPhone15,3_16.2_20C65_Restore.ipsw"
+          unzip -o /tmp/fw.ipsw 078-98815-081.dmg 078-98449-078.dmg -d /tmp
+          rm -f /tmp/fw.ipsw
+          hdiutil attach -nobrowse -readonly /tmp/078-98815-081.dmg
+          hdiutil attach -nobrowse -readonly /tmp/078-98449-078.dmg
+          find /Volumes -maxdepth 3 -name "dyld_shared_cache_arm64e" -type f 2>/dev/null | head -5
+
+      - name: parse coreui methods
+        run: |
+          mkdir -p /tmp/out /tmp/tools /tmp/res
+          touch /tmp/res/dump.txt
+          (python3 -m pip install --user --quiet lief || python3 -m pip install --user --break-system-packages --quiet lief || python3 -m pip install --break-system-packages --quiet lief) >> /tmp/res/dump.txt 2>&1
+          curl -fsSL -o /tmp/tools/ipsw.tar.gz "https://github.com/blacktop/ipsw/releases/download/v3.1.763/ipsw_3.1.763_macOS_x86_64.tar.gz"
+          tar xzf /tmp/tools/ipsw.tar.gz -C /tmp/tools
+          dsc=$(find /Volumes -path "*com.apple.dyld/dyld_shared_cache_arm64e" -type f 2>/dev/null | head -1)
+          /tmp/tools/ipsw dyld extract "$dsc" "/System/Library/PrivateFrameworks/CoreUI.framework/CoreUI" -o /tmp/out 2>&1 | tail -1 >> /tmp/res/dump.txt || true
+          fcu=$(find /tmp/out -type f -name CoreUI | head -1)
+          echo "CoreUI=$fcu" >> /tmp/res/dump.txt
+          echo "aW1wb3J0IHN5cyxzdHJ1Y3QsdHJhY2ViYWNrCnRyeToKICAgIGltcG9ydCBsaWVmCmV4Y2VwdCBFeGNlcHRpb24gYXMgZToKICAgIHByaW50KCJubyBsaWVmOiIscmVwcihlKSk7IHN5cy5leGl0KDEpCnBhdGg9c3lzLmFyZ3ZbMV0KdHJ5OgogICAgYj1saWVmLk1hY2hPLnBhcnNlKHBhdGgpWzBdCiAgICBkYXRhPW9wZW4ocGF0aCwncmInKS5yZWFkKCkKICAgICMgcGFyc2Ugc2VnbWVudHMvc2VjdGlvbnMgb3Vyc2VsdmVzIGZyb20gbGllZiBvciByYXcKICAgIHNlZ3M9W107IHNlY3RzPXt9CiAgICBmb3Igc2VnIGluIGIuc2VnbWVudHM6CiAgICAgICAgc2Vncy5hcHBlbmQoKHNlZy52aXJ0dWFsX2FkZHJlc3MsIHNlZy52aXJ0dWFsX3NpemUsIHNlZy5maWxlX29mZnNldCwgc2VnLmZpbGVfc2l6ZSkpCiAgICBmb3IgcyBpbiBiLnNlY3Rpb25zOgogICAgICAgIHNlY3RzW3MubmFtZV09KHMudmlydHVhbF9hZGRyZXNzLCBzLnNpemUsIHMub2Zmc2V0KQogICAgZGVmIHZtMmZvKHZhKToKICAgICAgICBmb3Igdix2cyxmbyxmcyBpbiBzZWdzOgogICAgICAgICAgICBpZiB2PD12YTx2K3ZzIGFuZCBmbzw9Zm8rZnM6CiAgICAgICAgICAgICAgICB4PWZvKyh2YS12KQogICAgICAgICAgICAgICAgaWYgeDxsZW4oZGF0YSk6IHJldHVybiB4CiAgICAgICAgcmV0dXJuIE5vbmUKICAgIGZpeHVwcz17fQogICAgZj1iLmR5bGRfY2hhaW5lZF9maXh1cHMKICAgIGlmIGY6CiAgICAgICAgY3NzPWYuY2hhaW5lZF9zdGFydHNfaW5fc2VnbWVudHMKICAgICAgICBmb3IgaSBpbiByYW5nZShsZW4oY3NzKSk6CiAgICAgICAgICAgIHM9Y3NzW2ldCiAgICAgICAgICAgIHBzPXMucGFnZV9zdGFydAogICAgICAgICAgICBmb3IgcGkgaW4gcmFuZ2UobWluKHMucGFnZV9jb3VudCxsZW4ocHMpKSk6CiAgICAgICAgICAgICAgICB2PXBzW3BpXQogICAgICAgICAgICAgICAgaWYgdj09MHhGRkZGOiBjb250aW51ZQogICAgICAgICAgICAgICAgaWYgdiAmIDB4ODAwMDogY29udGludWUKICAgICAgICAgICAgICAgICMgc2VnbWVudCBmaWxlIG9mZnNldDogdXNlIGIuc2VnbWVudHNbaV0uZmlsZV9vZmZzZXQ/IHN0YXJ0c19pbl9zZWdtZW50cyBpbmRleCBtYXRjaGVzIHNlZ21lbnRzIHdpdGggZml4dXBzCiAgICAgICAgICAgICAgICAjIGZpbmQgc2VnbWVudCBieSBpbmRleCBpIGFtb25nIGIuc2VnbWVudHM/IHVzZSBsaWVmIHNlZ21lbnQKICAgICAgICAgICAgICAgIHNlZz1iLnNlZ21lbnRzW2ldCiAgICAgICAgICAgICAgICBwYWdlX2Jhc2U9c2VnLmZpbGVfb2Zmc2V0ICsgcGkqcy5wYWdlX3NpemUKICAgICAgICAgICAgICAgIG9mZj12CiAgICAgICAgICAgICAgICB3aGlsZSBUcnVlOgogICAgICAgICAgICAgICAgICAgIGE9cGFnZV9iYXNlK29mZgogICAgICAgICAgICAgICAgICAgIGlmIGErOD5sZW4oZGF0YSk6IGJyZWFrCiAgICAgICAgICAgICAgICAgICAgcmF3PXN0cnVjdC51bnBhY2tfZnJvbSgnPFEnLGRhdGEsYSlbMF0KICAgICAgICAgICAgICAgICAgICBiaW5kPShyYXc+PjYzKSYxCiAgICAgICAgICAgICAgICAgICAgbnh0PShyYXc+PjUxKSYweEZGRgogICAgICAgICAgICAgICAgICAgIGlmIG5vdCBiaW5kOgogICAgICAgICAgICAgICAgICAgICAgICB0YXJnZXQ9cmF3ICYgKCgxPDwzNiktMSkKICAgICAgICAgICAgICAgICAgICAgICAgaGlnaD0ocmF3Pj4zNikmMHhGRgogICAgICAgICAgICAgICAgICAgICAgICBhZGRyPXRhcmdldCB8IChoaWdoPDw1NikKICAgICAgICAgICAgICAgICAgICAgICAgZml4dXBzW2FdPWFkZHIKICAgICAgICAgICAgICAgICAgICBpZiBueHQ9PTA6IGJyZWFrCiAgICAgICAgICAgICAgICAgICAgb2ZmICs9IG54dCo0CiAgICBwcmludCgic2VncyIsWyhoZXgoYSksaGV4KHMpLGhleChmKSkgZm9yIGEsXyxmLF8gaW4gc2Vnc11bOjVdKQogICAgcHJpbnQoImZpeHVwcyIsbGVuKGZpeHVwcyksInNlY3Rpb25zIixsaXN0KHNlY3RzLmtleXMoKSlbOjMwXSkKICAgIGRlZiB1NjQodmEpOgogICAgICAgIGZvPXZtMmZvKHZhKQogICAgICAgIGlmIGZvIGlzIE5vbmU6IHJldHVybiAwCiAgICAgICAgaWYgZm8gaW4gZml4dXBzOiByZXR1cm4gZml4dXBzW2ZvXQogICAgICAgIHJldHVybiBzdHJ1Y3QudW5wYWNrX2Zyb20oJzxRJyxkYXRhLGZvKVswXQogICAgZGVmIHUzMih2YSk6CiAgICAgICAgZm89dm0yZm8odmEpOyByZXR1cm4gc3RydWN0LnVucGFja19mcm9tKCc8SScsZGF0YSxmbylbMF0gaWYgZm8gaXMgbm90IE5vbmUgZWxzZSAwCiAgICBkZWYgaTMyKHZhKToKICAgICAgICBmbz12bTJmbyh2YSk7IHJldHVybiBzdHJ1Y3QudW5wYWNrX2Zyb20oJzxpJyxkYXRhLGZvKVswXSBpZiBmbyBpcyBub3QgTm9uZSBlbHNlIDAKICAgIGRlZiBwdHIodmEpOiByZXR1cm4gdTY0KHZhKSYweEZGRkZGRkZGRgogICAgZGVmIGNzdHIodmEpOgogICAgICAgIGZvPXZtMmZvKHZhKQogICAgICAgIGlmIGZvIGlzIE5vbmU6IHJldHVybiAnPycKICAgICAgICBlPWRhdGEuZmluZChiJ1wwJyxmbyxmbysyMDApCiAgICAgICAgaWYgZTwwOiBlPWZvKzIwMAogICAgICAgIHJldHVybiBkYXRhW2ZvOmVdLmRlY29kZSgndXRmLTgnLCdyZXBsYWNlJykKICAgIGRlZiBkdW1wX2NscyhuYW1lKToKICAgICAgICBpZiAnX19vYmpjX2NsYXNzbGlzdCcgbm90IGluIHNlY3RzOgogICAgICAgICAgICBwcmludCgibm8gY2xhc3NsaXN0IHNlY3Rpb24iKTsgcmV0dXJuCiAgICAgICAgdmEsc3osb2ZmPXNlY3RzWydfX29iamNfY2xhc3NsaXN0J10KICAgICAgICBwcmludCgiY2xhc3NsaXN0IixoZXgodmEpLGhleChzeiksaGV4KG9mZikpCiAgICAgICAgZm9yIHAgaW4gcmFuZ2UoMCxzeiw4KToKICAgICAgICAgICAgY3A9cHRyKHZhK3ApCiAgICAgICAgICAgIGlmIG5vdCBjcDogY29udGludWUKICAgICAgICAgICAgZGF0YVA9dTY0KGNwKzMyKQogICAgICAgICAgICBybz1kYXRhUCAmIH43CiAgICAgICAgICAgIGNuYW1lPWNzdHIocHRyKHJvKzI0KSkKICAgICAgICAgICAgaWYgY25hbWUhPW5hbWU6IGNvbnRpbnVlCiAgICAgICAgICAgIHByaW50KCJDTEFTUyIsY25hbWUsImNwIixoZXgoY3ApLCJybyIsaGV4KHJvKSkKICAgICAgICAgICAgYm09cHRyKHJvKzMyKQogICAgICAgICAgICBpZiBub3QgYm06IGNvbnRpbnVlCiAgICAgICAgICAgIGZsYWdzPXUzMihibSk7IGNudD11MzIoYm0rNCkKICAgICAgICAgICAgcmVsPWJvb2woZmxhZ3MgJiAweDgwMDAwMDAwKQogICAgICAgICAgICBlbnQ9ZmxhZ3MgJiAweEZGRkYKICAgICAgICAgICAgaWYgZW50PDEyOiBlbnQ9MTIKICAgICAgICAgICAgZm9yIGkgaW4gcmFuZ2UobWluKGNudCw2MDApKToKICAgICAgICAgICAgICAgIGU9Ym0rOCtpKmVudAogICAgICAgICAgICAgICAgaWYgcmVsOgogICAgICAgICAgICAgICAgICAgIG5vPWkzMihlKTsgbm09Y3N0cihlK25vKQogICAgICAgICAgICAgICAgICAgIHRvPWkzMihlKzQpOyB0eXA9Y3N0cihlKzQrdG8pIGlmIHRvIGVsc2UgJycKICAgICAgICAgICAgICAgICAgICBpbz1pMzIoZSs4KTsgaW1wPShlKzgraW8pJjB4RkZGRkZGRkZGRkZGRkZGRgogICAgICAgICAgICAgICAgZWxzZToKICAgICAgICAgICAgICAgICAgICBubT1jc3RyKHB0cihlKSk7IHR5cD1jc3RyKHB0cihlKzgpKTsgaW1wPXB0cihlKzE2KQogICAgICAgICAgICAgICAgaWYgbmNfZmlsdGVyKG5tKToKICAgICAgICAgICAgICAgICAgICBwcmludCgiICBNIixubSwifCIsdHlwLCJ8IGltcCIsaGV4KGltcCkpCiAgICBkZWYgbmNfZmlsdGVyKG5tKToKICAgICAgICBrZXlzPVsnaW1hZ2UnLCdjcm9wcGVkJywndW5jcm9wcGVkJywnVUlJbWFnZVdpdGhBc3NldCcsJ3JlbmRpdGlvbk5hbWUnLCdrZXknLCduYW1lJ10KICAgICAgICByZXR1cm4gYW55KGsgaW4gbm0gZm9yIGsgaW4ga2V5cykKICAgIGZvciBjbHMgaW4gc3lzLmFyZ3ZbMjpdOgogICAgICAgIGR1bXBfY2xzKGNscykKZXhjZXB0IEV4Y2VwdGlvbjoKICAgIHRyYWNlYmFjay5wcmludF9leGMoKQo=" | base64 -d > /tmp/an7.py
+          python3 /tmp/an7.py "$fcu" CUINamedImage CUIThemeRendition >> /tmp/res/dump.txt 2>&1 || true
+          wc -c /tmp/res/dump.txt >> /tmp/res/dump.txt
+
+      - name: push to dump branch
+        if: always()
+        run: |
+          wc -c /tmp/res/dump.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan dump7 2>/dev/null || git checkout --orphan dump7
+          git rm -rf --cached . >/dev/null 2>&1 || true
+          find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp /tmp/res/dump.txt ./swiftui-dump7.txt
+          git add swiftui-dump7.txt
+          git commit -m "dump coreui objc methods 7"
+          git push --force origin HEAD:refs/heads/dump7
