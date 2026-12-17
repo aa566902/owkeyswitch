@@ -31,7 +31,7 @@ extern char **environ;
 // 自定义图标（长按抖动后双击替换）
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 
-#define LKT_VERSION           "1.7.124"
+#define LKT_VERSION           "1.7.125"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -169,6 +169,12 @@ static __thread BOOL tLKTInHook = NO;
 static __thread BOOL tLKTAssetLockHeld = NO;
 static NSMutableDictionary *gFitCache = nil;
 static volatile BOOL gPanelBypass = NO;    // 设置面板显示期间暂停图片/资源/图标替换，面板自身资源完全走系统原逻辑
+// v1.7.125：分享面板显示期间暂停「App 图标文件兜底替换」。
+// 第三方 App 扩展动作（QQ邮箱/酷狗/百度网盘等）的图标由系统从宿主 App bundle 读 AppIcon 文件，
+// 经 imageWithContentsOfFile:→LKTThemedIconForAppIconPath 命中主题不透明圆角方块；系统再按
+// AlwaysTemplate 把它当动作模板图，结果整块变成白色/黑色方块（无字形）。参考插件 SnowBoard
+// 对分享面板动作图标一律走系统原生，这里在面板显示期间只断开这条文件兜底出口，动作图标恢复原生字形。
+static volatile BOOL gShareIconBypass = NO;
 static char gProcCName[64] = "unknown";
 static char gCrashSigPath[512] = "/var/jb/Library/LowKeyTheme/diag/crash_signals.txt";
 static char gCrashExcPath[512] = "/var/jb/Library/LowKeyTheme/diag/crash_exception.txt";
@@ -4354,6 +4360,9 @@ static UIImage *LKTThemedIconForBid(NSString *bid) {
 // 按 bundleID（含扩展 bundleID 逐级回退到宿主 App）在 IconBundles/Icons 中取主题图标，
 // 并应用主题遮罩。
 static UIImage *LKTThemedAppIconForIdentifier(NSString *ident) {
+    // v1.7.125：分享面板显示期间放行原生 App 图标，覆盖 APWUtil/LSApplicationProxy/
+    // _activityImageForApplication 等所有主题 App 图标出口，确保第三方扩展动作不出现方块。
+    if (gShareIconBypass) return nil;
     if (gPanelBypass || !gEnabled) return nil;
     if (![ident isKindOfClass:[NSString class]] || ident.length == 0) return nil;
     NSArray<NSString *> *cands = LKTAppIdentifierCandidates(ident);
@@ -5765,6 +5774,8 @@ static BOOL LKTAllowsLockAppIconPathFallback(void) {
 
 // 按 App bundle 内图标文件路径取主题图标（锁屏/通知/灵动岛底层出口）
 static UIImage *LKTThemedIconForAppIconPath(NSString *path) {
+    // v1.7.125：分享面板显示期间放行原生 App 图标文件，避免第三方扩展动作变白/黑方块。
+    if (gShareIconBypass) return nil;
     if (!LKTAllowsLockAppIconPathFallback() || gPanelBypass || tLKTLoading) return nil;
     // v1.7.101：扩展(PlugIns/.appex)/框架内资源不是 App 图标，直接跳过
     if ([path rangeOfString:@"/PlugIns/"].location != NSNotFound ||
@@ -5802,6 +5813,8 @@ static NSString *LKTThemeIconPathForAppIconName(NSString *name, NSString *bid) {
 // v1.7.113：系统通过我们返回的主题图标路径再调用 UIImage imageWithContentsOfFile: 时，
 // 路径已不在 App 包内，补一条主题根目录图标路径的识别与遮罩处理。
 static UIImage *LKTThemeAppIconForThemePath(NSString *path) {
+    // v1.7.125：分享面板显示期间放行原生，避免第三方扩展动作图标变方块。
+    if (gShareIconBypass) return nil;
     if (!LKTAllowsLockAppIconPathFallback()) return nil;
     if (![path isKindOfClass:[NSString class]] || path.length == 0) return nil;
     NSString *lower = path.lowercaseString;
@@ -7145,6 +7158,8 @@ static void LKTStopShareBurstTimer(void);
 }
 - (void)viewWillAppear:(BOOL)animated {
     if (gEnabled) {
+        // v1.7.125：面板显示期间断开 App 图标文件兜底，第三方扩展动作图标走系统原生字形。
+        gShareIconBypass = YES;
         LKTInstallShareHooksAllProcess();
         LKTStartShareBurstTimer();
     }
@@ -7153,6 +7168,8 @@ static void LKTStopShareBurstTimer(void);
 - (void)viewDidDisappear:(BOOL)animated {
     %orig;
     LKTStopShareBurstTimer();
+    // v1.7.125：面板消失后恢复主题 App 图标替换。
+    gShareIconBypass = NO;
 }
 %end
 
