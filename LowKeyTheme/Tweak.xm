@@ -38,7 +38,7 @@ extern char **environ;
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 #define LKT_SB_CUSTOM_ICONS_DIR @"/var/jb/var/mobile/Media/Snowboard/CustomIcons"
 
-#define LKT_VERSION           "1.7.115"
+#define LKT_VERSION           "1.7.116"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -7164,9 +7164,59 @@ static void LKTPrefsGuardLog(NSString *msg) {
     } @catch (NSException *e) { (void)e; }
 }
 
+// v1.7.116：判断 specifier 是否指向本插件的设置根控制器 LKTRootController。
+static BOOL LKTIsLowKeyThemeSpecifier(id specifier) {
+    if (!specifier) return NO;
+    @try {
+        Class cls = NSClassFromString(@"LKTRootController");
+        id dc = [specifier valueForKey:@"detailControllerClass"];
+        if (cls && dc == cls) return YES;
+    } @catch (NSException *e) { (void)e; }
+    NSString *detail = LKTSpecifierStringValue(specifier, @"detail") ?: @"";
+    NSString *bundle = LKTSpecifierStringValue(specifier, @"bundle") ?: @"";
+    if ([detail rangeOfString:@"LKTRootController"].location != NSNotFound) return YES;
+    if ([bundle rangeOfString:@"LowKeyThemePrefs" options:NSCaseInsensitiveSearch].location != NSNotFound) return YES;
+    return NO;
+}
+
+// v1.7.116：自己创建并配置 LKTRootController（绕开 PSListController controllerForSpecifier:
+// 内对新控制器发送 setExtendedLayoutIncludesOpaqueBars: 时对象类型异常的环境问题）。
+static id LKTCreateLowKeyRootController(id specifier, id host) {
+    @try {
+        Class cls = NSClassFromString(@"LKTRootController");
+        if (!cls) {
+            // 入口 bundle 还没被 PreferenceLoader 加载时兜底尝试加载
+            NSBundle *b = [NSBundle bundleWithPath:@"/var/jb/Library/PreferenceBundles/LowKeyThemePrefs.bundle"];
+            if (b) [b load];
+            cls = NSClassFromString(@"LKTRootController");
+        }
+        if (!cls) return nil;
+        id c = [[cls alloc] init];
+        if (!c) return nil;
+        // 按 PSListController 正常流程补齐 rootController / parentController / specifier
+        @try {
+            id rc = nil;
+            @try { rc = [host valueForKey:@"rootController"]; } @catch (NSException *e1) { (void)e1; }
+            if (!rc) rc = host;
+            [c setValue:rc forKey:@"rootController"];
+        } @catch (NSException *e) { (void)e; }
+        @try { [c setValue:host forKey:@"parentController"]; } @catch (NSException *e) { (void)e; }
+        @try { [c setValue:specifier forKey:@"specifier"]; } @catch (NSException *e) { (void)e; }
+        return c;
+    } @catch (NSException *e) { return nil; }
+}
+
 %group PrefsCrashGuardHooks
 %hook PSListController
 - (id)controllerForSpecifier:(id)specifier {
+    // v1.7.116：本插件入口直接自建控制器，不进入 PSListController 原流程，
+    // 避免其向错误对象发送 setExtendedLayoutIncludesOpaqueBars: 导致闪退。
+    if ([gProcName isEqualToString:@"Preferences"] && LKTIsLowKeyThemeSpecifier(specifier)) {
+        @try {
+            id c = LKTCreateLowKeyRootController(specifier, self);
+            if (c) return c;
+        } @catch (NSException *e) { (void)e; }
+    }
     @try {
         return %orig;
     } @catch (NSException *e) {
@@ -7174,32 +7224,32 @@ static void LKTPrefsGuardLog(NSString *msg) {
         NSString *bundle = LKTSpecifierStringValue(specifier, @"bundle") ?: @"";
         if ([gProcName isEqualToString:@"Preferences"]) {
             LKTPrefsGuardLog([NSString stringWithFormat:
-                @"\n=== controllerForSpecifier caught detail=%@ bundle=%@ ===\nname=%@\nreason=%@\nstack=%@\n",
-                detail, bundle, e.name, e.reason, e.callStackSymbols]);
-            if ([detail rangeOfString:@"LKTRootController"].location != NSNotFound ||
-                [bundle rangeOfString:@"LowKeyThemePrefs" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+                @"\n=== controllerForSpecifier caught detail=%@ bundle=%@ ===\nreason=%@\nstack=%@\n",
+                detail, bundle, e.reason, e.callStackSymbols]);
+            if (LKTIsLowKeyThemeSpecifier(specifier)) {
                 @try {
-                    Class cls = NSClassFromString(@"LKTRootController");
-                    if (!cls) {
-                        // 入口 bundle 还没被 PreferenceLoader 加载时兜底尝试 dlopen
-                        NSString *bp = @"/var/jb/Library/PreferenceBundles/LowKeyThemePrefs.bundle";
-                        NSBundle *b = [NSBundle bundleWithPath:bp];
-                        [b load];
-                        cls = NSClassFromString(@"LKTRootController");
-                    }
-                    if (cls) {
-                        id c = [[cls alloc] init];
-                        if (c) {
-                            @try { [c setValue:self forKey:@"parentController"]; } @catch (NSException *e2) { (void)e2; }
-                            @try { [c setValue:self forKey:@"rootController"]; } @catch (NSException *e2) { (void)e2; }
-                            @try { [c setValue:specifier forKey:@"specifier"]; } @catch (NSException *e2) { (void)e2; }
-                            return c;
-                        }
-                    }
+                    id c = LKTCreateLowKeyRootController(specifier, self);
+                    if (c) return c;
                 } @catch (NSException *e2) { (void)e2; }
             }
         }
         @throw e;
+    }
+}
+%end
+// v1.7.116：兜底保护 PSViewController 的 viewDidLoad（其内部会调用 [[self rootController]
+// logSettingsPath]；AppProtect/OSTweaks 把 rootController 换成 OSTweaksListController 后
+// 该 selector 不存在会直接闪退）。任何控制器调用 super 时都不再因这一步崩溃。
+%hook PSViewController
+- (void)viewDidLoad {
+    @try {
+        %orig;
+    } @catch (NSException *e) {
+        if ([gProcName isEqualToString:@"Preferences"]) {
+            LKTPrefsGuardLog([NSString stringWithFormat:
+                @"\n=== PSViewController viewDidLoad caught ===\nreason=%@\nstack=%@\n",
+                e.reason, e.callStackSymbols]);
+        }
     }
 }
 %end
