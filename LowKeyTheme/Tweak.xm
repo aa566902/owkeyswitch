@@ -31,7 +31,7 @@ extern char **environ;
 // 自定义图标（长按抖动后双击替换）
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 
-#define LKT_VERSION           "1.7.150"
+#define LKT_VERSION           "1.7.151"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -2625,6 +2625,8 @@ static BOOL LKTIsGenericImageKey(NSString *key) {
     return [generic containsObject:key.lowercaseString];
 }
 
+static NSString *LKTScreenRecordUIHit(NSString *name, NSString *bid);
+
 static NSString *LKTUIPathForNameInBundleOptUnsafe(NSString *name, NSString *bundleID, BOOL allowMask) {
     if (gWeTypeExtProcess) return nil; // v1.7.101：微信输入法键盘扩展保持原生图标
     if (gPanelBypass || gThemeRoots.count == 0 || ![name isKindOfClass:[NSString class]] || name.length == 0) return nil;
@@ -2711,6 +2713,10 @@ static NSString *LKTUIPathForNameInBundleOptUnsafe(NSString *name, NSString *bun
         NSString *p = LKTUILookupKey(key, bid, mainBid);
         if (p) return p;
     }
+    // v1.7.151：录屏通知/灵动岛的 UI 素材按资源名或 bundle 目录名兜底（仅录屏相关）
+    NSString *recPath = nil;
+    @try { recPath = LKTScreenRecordUIHit(name, bid); } @catch (NSException *e) { recPath = nil; }
+    if (recPath.length) return recPath;
     return nil;
 }
 
@@ -4095,6 +4101,125 @@ static UIImage *LKTThemedSettingsIconForName(NSString *name) {
         gSettingsIconCache[key] = result ?: (id)[NSNull null];
     }
     return result;
+}
+
+// v1.7.151：录屏相关系统 UI（录屏结束通知的图标、灵动岛/状态栏的录屏指示）
+// 在主题里放的是 UI 素材（如 Bundles/com.apple.replaykitnotifications、
+// Bundles/recordscreen_flipconvert、Bundles/com.apple.replaykit.controlcenter.screencapture），
+// 不在 IconBundles 里。这里只针对录屏相关标识/名称从 UI 素材取图，
+// 其它通知和系统图标保持原行为，避免误伤。
+static BOOL LKTIsScreenRecordRelatedIdentifier(NSString *ident) {
+    if (![ident isKindOfClass:[NSString class]] || ident.length == 0) return NO;
+    NSString *low = ident.lowercaseString;
+    if ([low rangeOfString:@"replay"].location != NSNotFound) return YES;
+    if ([low rangeOfString:@"screenrecord"].location != NSNotFound) return YES;
+    if ([low rangeOfString:@"screenrecording"].location != NSNotFound) return YES;
+    if ([low rangeOfString:@"screencapture"].location != NSNotFound) return YES;
+    if ([low rangeOfString:@"recordscreen"].location != NSNotFound) return YES;
+    if ([low rangeOfString:@"screenrecorder"].location != NSNotFound) return YES;
+    if ([low rangeOfString:@"recording"].location != NSNotFound) return YES;
+    if ([low rangeOfString:@"record"].location != NSNotFound &&
+        [low rangeOfString:@"screen"].location != NSNotFound) return YES;
+    return NO;
+}
+
+static NSString *LKTNotifyUIPreferredPath(NSDictionary<NSString *, NSString *> *m) {
+    if (!m.count) return nil;
+    NSArray<NSString *> *prefer = @[@"icon", @"appicon", @"app icon", @"notification", @"notificationicon",
+                                    @"replaykitnotifications", @"screenrecording", @"screenrecord",
+                                    @"recordscreen", @"recording"];
+    for (NSString *pk in prefer) {
+        NSString *v = m[pk];
+        if (v.length) return v;
+    }
+    for (NSString *pk in prefer) {
+        NSString *np = LKTNormalizeIconName(pk).lowercaseString;
+        for (NSString *k in m) {
+            if ([k hasPrefix:@"~"]) continue;
+            if ([LKTNormalizeIconName(k).lowercaseString isEqualToString:np]) {
+                NSString *v = m[k];
+                if (v.length) return v;
+            }
+        }
+    }
+    // 专为该通知准备的 bundle 素材目录通常只有 1 张图（如 com.apple.replaykitnotifications:1）
+    NSString *only = nil;
+    NSUInteger n = 0;
+    for (NSString *k in m) {
+        if ([k hasPrefix:@"~"]) continue;
+        n++;
+        only = m[k];
+        if (n > 1) break;
+    }
+    if (n == 1 && only.length) return only;
+    for (NSString *k in m) {
+        if ([k hasPrefix:@"~"]) continue;
+        NSString *lk = k.lowercaseString;
+        if ([lk rangeOfString:@"record"].location != NSNotFound ||
+            [lk rangeOfString:@"replay"].location != NSNotFound ||
+            [lk rangeOfString:@"screen"].location != NSNotFound) {
+            NSString *v = m[k];
+            if (v.length) return v;
+        }
+    }
+    return nil;
+}
+
+// 按“资源名或 bundle 标识”命中录屏 UI 素材（供 imageNamed/CUICatalog/资源加载兜底）
+static NSString *LKTScreenRecordUIHit(NSString *name, NSString *bid) {
+    if (gPanelBypass || !gEnabled) return nil;
+    BOOL nameRel = LKTIsScreenRecordRelatedIdentifier(name);
+    BOOL bidRel = LKTIsScreenRecordRelatedIdentifier(bid);
+    if (!nameRel && !bidRel) return nil;
+    if (gUIGlobalIndex.count == 0 && gUIBundleIndex.count == 0) return nil;
+    NSMutableArray<NSString *> *keys = [NSMutableArray array];
+    if (name.length) {
+        [keys addObject:name];
+        NSString *last = [name.lastPathComponent stringByDeletingPathExtension];
+        if (last.length && ![keys containsObject:last]) [keys addObject:last];
+        NSString *nk = LKTNormalizeIconName(name);
+        if (nk.length && ![keys containsObject:nk]) [keys addObject:nk];
+    }
+    for (NSString *k in keys) {
+        @try {
+            NSDictionary<NSString *, NSString *> *m = LKTFindBundleUIMap(k);
+            NSString *p = LKTNotifyUIPreferredPath(m);
+            if (p.length) return p;
+            NSString *norm = LKTNormalizeIconName(k).lowercaseString;
+            p = LKTNotifyUIPreferredPath(gUIBundleIndex[norm]);
+            if (p.length) return p;
+        } @catch (NSException *e) { (void)e; }
+    }
+    if (bid.length) {
+        @try {
+            NSDictionary<NSString *, NSString *> *m = LKTFindBundleUIMap(bid);
+            NSString *p = LKTNotifyUIPreferredPath(m);
+            if (p.length) return p;
+        } @catch (NSException *e) { (void)e; }
+    }
+    for (NSString *k in @[@"com.apple.replaykitnotifications", @"recordscreen_flipconvert",
+                          @"com.apple.replaykit.controlcenter.screencapture"]) {
+        @try {
+            NSDictionary<NSString *, NSString *> *m = LKTFindBundleUIMap(k);
+            NSString *p = LKTNotifyUIPreferredPath(m);
+            if (p.length) return p;
+        } @catch (NSException *e) { (void)e; }
+    }
+    return nil;
+}
+
+static UIImage *LKTThemedNotificationUIIconForIdentifier(NSString *ident) {
+    if (gPanelBypass || !gEnabled || gWeTypeExtProcess) return nil;
+    if (![ident isKindOfClass:[NSString class]] || ident.length == 0) return nil;
+    if (!LKTIsScreenRecordRelatedIdentifier(ident)) return nil; // v1.7.151：仅录屏相关，其它通知不改
+    if (gThemeRoots.count == 0) return nil;
+    if (gUIGlobalIndex.count == 0 && gUIBundleIndex.count == 0) return nil;
+    NSString *path = LKTScreenRecordUIHit(ident, ident);
+    if (!path.length) return nil;
+    UIImage *img = nil;
+    @try { img = LKTLoadImageAtPath(path, NO); } @catch (NSException *e) { img = nil; }
+    if (img) LKTStat(@"ui.notifyUIIcon:", YES);
+    return img;
 }
 
 static UIImage *LKTImageNamedWithBundleUnsafe(NSString *name, NSString *bundleID) {
@@ -7295,6 +7420,49 @@ static id LKTBestVariantForSectionIcon(id selfObj, long long format) {
     return nil;
 }
 
+// v1.7.151：通知 section 图标不一定是 App 图标变体——录屏结束等系统通知使用自定义图片变体
+// （imageName + bundlePath / imagePath），之前 LKTBestVariantForSectionIcon 只认带
+// applicationIdentifier 的变体，这类通知完全绕过了主题素材替换。这里补充任意变体查找。
+static id LKTAnyVariantInCollection(id coll, long long format) {
+    if (!coll) return nil;
+    if (![coll isKindOfClass:[NSSet class]] && ![coll isKindOfClass:[NSArray class]]) return nil;
+    id fallback = nil;
+    @try {
+        for (id v in (id)coll) {
+            SEL fs = NSSelectorFromString(@"format");
+            if ([v respondsToSelector:fs]) {
+                long long f = ((long long (*)(id, SEL))objc_msgSend)(v, fs);
+                if (f == format) return v;
+            }
+            if (!fallback) fallback = v;
+        }
+    } @catch (NSException *e) { (void)e; }
+    return fallback;
+}
+
+static id LKTAnyVariantForSectionIcon(id selfObj, long long format) {
+    if (!selfObj) return nil;
+    @try {
+        unsigned int count = 0;
+        Ivar *ivars = class_copyIvarList(object_getClass(selfObj), &count);
+        if (ivars) {
+            for (unsigned int i = 0; i < count; i++) {
+                const char *enc = ivar_getTypeEncoding(ivars[i]);
+                if (!enc || enc[0] != '@') continue;
+                id val = object_getIvar(selfObj, ivars[i]);
+                id v = LKTAnyVariantInCollection(val, format);
+                if (v) { free(ivars); return v; }
+            }
+            free(ivars);
+        }
+    } @catch (NSException *e) { (void)e; }
+    @try {
+        id v = LKTAnyVariantInCollection([selfObj valueForKey:@"variants"], format);
+        if (v) return v;
+    } @catch (NSException *e) { (void)e; }
+    return nil;
+}
+
 // v1.7.83：通知/锁屏通知图标最终由 UserNotificationsUIKit 的导出 C 函数
 // NCIconImageForApplicationIdentifierWithFormat(identifier, format, style) 生成
 // （1.7.81 崩溃堆栈已证实此路径）。直接 hook 它按 bundleID 返回主题图标，
@@ -7307,6 +7475,7 @@ static UIImage *LKTNCIconImageHook(NSString *bid, long long format, long long st
     if (gEnabled && !tLKTLoading && !gPanelBypass && [bid isKindOfClass:[NSString class]] && bid.length > 0) {
         @try {
             themed = LKTThemedIconForBid(bid);
+            if (!themed) themed = LKTThemedNotificationUIIconForIdentifier(bid);
         } @catch (NSException *e) { (void)e; }
     }
     LKTStat(@"ui.ncIcon:", themed != nil);
@@ -7351,11 +7520,43 @@ static void LKTInstallNCIconHook(void) {
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         @try {
             id variant = LKTBestVariantForSectionIcon(self, format);
+            if (!variant) variant = LKTAnyVariantForSectionIcon(self, format);
             LKTStat(@"ui.bbSectionVar:", variant != nil);
             if (variant) {
-                NSString *bid = LKTVariantString(variant, @[@"applicationIdentifier"]);
+                NSString *bid = LKTVariantString(variant, @[@"applicationIdentifier", @"bundleIdentifier"]);
+                NSString *imageName = LKTVariantString(variant, @[@"imageName", @"name"]);
+                NSString *bundlePath = LKTVariantString(variant, @[@"bundlePath"]);
+                NSString *imagePath = LKTVariantString(variant, @[@"imagePath"]);
                 LKTStat(@"ui.bbSectionBid:", bid.length > 0);
-                if (bid.length > 0) themed = LKTThemedIconForBid(bid);
+                if (bid.length > 0) {
+                    themed = LKTThemedIconForBid(bid);
+                    if (!themed) themed = LKTThemedNotificationUIIconForIdentifier(bid);
+                }
+                BOOL recRelated = LKTIsScreenRecordRelatedIdentifier(bid) ||
+                                  LKTIsScreenRecordRelatedIdentifier(imageName) ||
+                                  LKTIsScreenRecordRelatedIdentifier(bundlePath) ||
+                                  LKTIsScreenRecordRelatedIdentifier(imagePath);
+                // v1.7.151：其它通知保持原行为，只有录屏相关自定义图片变体才走 UI 素材替换
+                if (recRelated) {
+                if (!themed && bundlePath.length > 0) {
+                    NSString *bbid = nil;
+                    @try { bbid = [NSBundle bundleWithPath:bundlePath].bundleIdentifier; } @catch (NSException *e) { bbid = nil; }
+                    if (!bbid.length) bbid = LKTBundleIDForFilesystemPath(bundlePath);
+                    if (bbid.length) {
+                        themed = LKTThemedIconForBid(bbid);
+                        if (!themed) themed = LKTThemedNotificationUIIconForIdentifier(bbid);
+                    }
+                    if (!themed && bbid.length) themed = LKTImageNamedWithBundle(imageName, bbid);
+                }
+                if (!themed && imageName.length > 0) {
+                    themed = LKTImageNamedWithBundle(imageName, bid.length ? bid : nil);
+                    if (!themed) themed = LKTImageNamed(imageName);
+                }
+                if (!themed && imagePath.length > 0) {
+                    NSString *nm = imagePath.lastPathComponent.stringByDeletingPathExtension;
+                    if (nm.length) themed = LKTImageNamed(nm);
+                }
+                }
             }
         } @catch (NSException *e) { (void)e; }
     }
@@ -7459,7 +7660,10 @@ static id LKTISThemedIconImage(id iconObj, CGSize size, double scale, id descrip
     UIImage *t = nil;
     @try {
         NSString *bid = LKTISIconBundleIdentifier(iconObj);
-        if (bid.length > 0) t = LKTThemedIconForBid(bid);
+        if (bid.length > 0) {
+            t = LKTThemedIconForBid(bid);
+            if (!t) t = LKTThemedNotificationUIIconForIdentifier(bid);
+        }
     } @catch (NSException *e) { (void)e; }
     LKTStat(@"ui.isBundleIcon:", t != nil);
     if (!t) return nil;
