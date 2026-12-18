@@ -182,7 +182,7 @@ static __attribute__((noinline)) void LKTSecurityCheckPassive(void) {
 // v1.7.152：记录每个 App 手动选择的图标路径（"Original-<bid>" 表示恢复系统原图）
 #define LKT_ICON_OVERRIDES_PATH  LKTIconOverridesPathValue()
 
-#define LKT_VERSION           "1.7.161"
+#define LKT_VERSION           "1.7.162"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -8928,7 +8928,8 @@ static void LKTReloadNotification(CFNotificationCenterRef center, void *observer
 + (UIColor *)tertiarySystemGroupedBackgroundColor  { return LKTColor(@"TertiaryGroupedBackground", %orig); }
 + (UIColor *)labelColor                       { return LKTColor(@"Label", %orig); }
 + (UIColor *)secondaryLabelColor              { return LKTColor(@"SecondaryLabel", %orig); }
-+ (UIColor *)separatorColor                   { return LKTColor(@"Separator", %orig); }
++ (UIColor *)separatorColor                   { return gRemoveSeparators ? [UIColor clearColor] : LKTColor(@"Separator", %orig); }
++ (UIColor *)opaqueSeparatorColor              { return gRemoveSeparators ? [UIColor clearColor] : %orig; }
 + (UIColor *)systemBlueColor                  { return LKTColor(@"Accent", %orig); }
 + (UIColor *)systemRedColor                   { return LKTColor(@"Red", %orig); }
 + (UIColor *)systemGreenColor                 { return LKTColor(@"Green", %orig); }
@@ -11022,6 +11023,7 @@ static char kLKTSepHiddenKey;
 static char kLKTSepAlphaKey;
 static char kLKTSepScheduledKey;
 static char kLKTSepTableStyleKey;
+static char kLKTSepLayerHiddenKey;
 
 static BOOL LKTStrHasTokenCI(const char *hay, const char *tok) {
     if (!hay || !tok || !*tok) return NO;
@@ -11038,7 +11040,8 @@ static BOOL LKTIsSeparatorClassName(const char *cn) {
     if (!cn) return NO;
     return LKTStrHasTokenCI(cn, "separator") || LKTStrHasTokenCI(cn, "hairline") ||
            LKTStrHasTokenCI(cn, "divider") || LKTStrHasTokenCI(cn, "barbackgroundshadow") ||
-           LKTStrHasTokenCI(cn, "navigationbarshadow") || LKTStrHasTokenCI(cn, "tabbarshadow");
+           LKTStrHasTokenCI(cn, "navigationbarshadow") || LKTStrHasTokenCI(cn, "tabbarshadow") ||
+           LKTStrHasTokenCI(cn, "shadowimage") || LKTStrHasTokenCI(cn, "shadowview");
 }
 
 static BOOL LKTIsPopupContainerClassName(const char *cn) {
@@ -11049,15 +11052,36 @@ static BOOL LKTIsPopupContainerClassName(const char *cn) {
            LKTStrHasTokenCI(cn, "actionsheet") || LKTStrHasTokenCI(cn, "popover");
 }
 
-// 弹窗/菜单内部那种没有专门类名、仅 1pt/1px 高的普通 UIView 分隔线
-static BOOL LKTViewIsThinPopupLine(UIView *v) {
+// 自定义弹窗/面板常用普通 UIView 或私有子类画 1px 细线，且可能使用竖向分割线。
+// 因此不再要求类名，也不要求一定是 UIView；只要长宽比呈细线且不是交互控件就隐藏。
+static CGFloat LKTSeparatorHairlineThreshold(void) {
+    CGFloat scale = 0.0;
+    @try { scale = [UIScreen mainScreen].scale; } @catch (NSException *e) { (void)e; }
+    if (scale <= 0.0) scale = 2.0;
+    return MAX(1.25, (1.0 / scale) + 0.25);
+}
+
+static BOOL LKTViewIsThinSeparatorLine(UIView *v) {
     if (!v) return NO;
-    Class uiv = objc_getClass("UIView");
-    if (!uiv || object_getClass(v) != uiv) return NO;
     CGRect b = v.bounds;
+    CGFloat w = b.size.width;
     CGFloat h = b.size.height;
-    if (h <= 0.0 || h > 1.01) return NO;
-    if (b.size.width < 12.0) return NO;
+    if (w <= 0.0 || h <= 0.0) return NO;
+    CGFloat limit = LKTSeparatorHairlineThreshold();
+    BOOL horizontal = (h <= limit && w >= 24.0);
+    BOOL vertical = (w <= limit && h >= 24.0);
+    if (!horizontal && !vertical) return NO;
+
+    // 避免误伤滑杆、开关、进度条、按钮等本身很窄的交互控件。
+    const char *cn = class_getName(object_getClass(v));
+    if (LKTStrHasTokenCI(cn, "button") || LKTStrHasTokenCI(cn, "switch") ||
+        LKTStrHasTokenCI(cn, "slider") || LKTStrHasTokenCI(cn, "stepper") ||
+        LKTStrHasTokenCI(cn, "progress") || LKTStrHasTokenCI(cn, "activityindicator") ||
+        LKTStrHasTokenCI(cn, "textfield") || LKTStrHasTokenCI(cn, "textview")) {
+        return NO;
+    }
+    // 真正的分割线通常没有子视图；有子视图的窄容器保留，避免破坏复杂控件。
+    if (v.subviews.count > 0 && !LKTIsSeparatorClassName(cn)) return NO;
     return YES;
 }
 
@@ -11088,6 +11112,38 @@ static void LKTSeparatorRestoreView(UIView *v) {
     } @catch (NSException *e) { (void)e; }
 }
 
+static void LKTSeparatorHideLayers(CALayer *layer, NSInteger depth) {
+    if (!layer || depth > 12) return;
+    CGFloat limit = LKTSeparatorHairlineThreshold();
+    for (CALayer *sub in layer.sublayers) {
+        if (!sub) continue;
+        CGRect b = sub.bounds;
+        BOOL horizontal = (b.size.height > 0.0 && b.size.height <= limit && b.size.width >= 24.0);
+        BOOL vertical = (b.size.width > 0.0 && b.size.width <= limit && b.size.height >= 24.0);
+        if ((horizontal || vertical) && !sub.hidden) {
+            if (!objc_getAssociatedObject(sub, &kLKTSepLayerHiddenKey)) {
+                objc_setAssociatedObject(sub, &kLKTSepLayerHiddenKey, @(sub.hidden),
+                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            sub.hidden = YES;
+        }
+        LKTSeparatorHideLayers(sub, depth + 1);
+    }
+}
+
+static void LKTSeparatorRestoreLayers(CALayer *layer, NSInteger depth) {
+    if (!layer || depth > 12) return;
+    for (CALayer *sub in layer.sublayers) {
+        if (!sub) continue;
+        NSNumber *wasHidden = objc_getAssociatedObject(sub, &kLKTSepLayerHiddenKey);
+        if (wasHidden) {
+            sub.hidden = wasHidden.boolValue;
+            objc_setAssociatedObject(sub, &kLKTSepLayerHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        LKTSeparatorRestoreLayers(sub, depth + 1);
+    }
+}
+
 static void LKTSeparatorHideInTree(UIView *root, BOOL popup, NSInteger depth) {
     if (!root || depth > 12) return;
     NSArray<UIView *> *subs = root.subviews;
@@ -11095,9 +11151,10 @@ static void LKTSeparatorHideInTree(UIView *root, BOOL popup, NSInteger depth) {
     for (UIView *sub in subs) {
         if (!sub) continue;
         const char *cn = class_getName(object_getClass(sub));
-        if (LKTIsSeparatorClassName(cn) || (popup && LKTViewIsThinPopupLine(sub))) {
+        if (LKTIsSeparatorClassName(cn) || LKTViewIsThinSeparatorLine(sub)) {
             LKTSeparatorMarkHidden(sub);
         }
+        LKTSeparatorHideLayers(sub.layer, 0);
         LKTSeparatorHideInTree(sub, popup, depth + 1);
     }
 }
@@ -11109,6 +11166,7 @@ static void LKTSeparatorRestoreInTree(UIView *root, NSInteger depth) {
     for (UIView *sub in subs) {
         if (!sub) continue;
         LKTSeparatorRestoreView(sub);
+        LKTSeparatorRestoreLayers(sub.layer, 0);
         LKTSeparatorRestoreInTree(sub, depth + 1);
     }
 }
@@ -11141,15 +11199,19 @@ static void LKTSeparatorApplyTables(UIView *root, BOOL enable, NSInteger depth) 
 static void LKTSeparatorHandleAddedSubview(UIView *sub) {
     if (!sub || !gRemoveSeparators) return;
     const char *cn = class_getName(object_getClass(sub));
-    if (LKTIsSeparatorClassName(cn)) {
+    if (LKTIsSeparatorClassName(cn) || LKTViewIsThinSeparatorLine(sub)) {
         LKTSeparatorMarkHidden(sub);
-        return;
     }
-    if (LKTIsPopupContainerClassName(cn)) {
+
+    // 自定义面板不一定有 Alert/ActionSheet/Popover 之类类名。
+    // 对较大的新容器延迟扫描一次，覆盖“先加入容器、随后才创建子视图”的第三方面板。
+    CGRect b = sub.bounds;
+    BOOL largeContainer = (b.size.width >= 160.0 && b.size.height >= 80.0 && sub.subviews.count > 0);
+    if (LKTIsPopupContainerClassName(cn) || largeContainer) {
         if (objc_getAssociatedObject(sub, &kLKTSepScheduledKey)) return;
         objc_setAssociatedObject(sub, &kLKTSepScheduledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         __weak UIView *weakSub = sub;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)),
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
             if (gRemoveSeparators && weakSub) LKTSeparatorHideInTree(weakSub, YES, 0);
         });
@@ -11196,6 +11258,19 @@ static void LKTRefreshSeparatorsAfterToggle(BOOL enabled) {
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     %orig(style);
+}
+- (void)layoutSubviews {
+    %orig;
+    if (gRemoveSeparators) {
+        LKTSeparatorApplyTables(self, YES, 0);
+        LKTSeparatorHideInTree(self, NO, 0);
+    }
+}
+%end
+%hook UICollectionView
+- (void)layoutSubviews {
+    %orig;
+    if (gRemoveSeparators) LKTSeparatorHideInTree(self, YES, 0);
 }
 %end
 %hook UIAlertController
