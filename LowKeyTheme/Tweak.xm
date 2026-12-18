@@ -30,6 +30,7 @@ static volatile uintptr_t gLKTGuardCanary = 0x4C4B5447;
 static BOOL gLKTGuardBlocked = NO;
 static BOOL gEnabled = NO;
 static BOOL gDiagEnabled = NO;
+static BOOL gRemoveSeparators = NO;   // v1.7.161：神秘功能——全局去除弹窗/UI/长按菜单分割线
 
 static const unsigned char kLKTDecTok1[] = { 0x3C, 0x0B, 0xF1, 0xD3, 0xB7 };
 static const unsigned char kLKTDecTok2[] = { 0x5F, 0x22, 0x19, 0xEB, 0xD1, 0xA7, 0x82 };
@@ -181,7 +182,7 @@ static __attribute__((noinline)) void LKTSecurityCheckPassive(void) {
 // v1.7.152：记录每个 App 手动选择的图标路径（"Original-<bid>" 表示恢复系统原图）
 #define LKT_ICON_OVERRIDES_PATH  LKTIconOverridesPathValue()
 
-#define LKT_VERSION           "1.7.160"
+#define LKT_VERSION           "1.7.161"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -288,6 +289,7 @@ static BOOL          gSFUIActivityProviderHooksInited = NO; // v1.7.139：iOS 26
 static BOOL          gSearchPillHooksInited = NO;  // v1.7.115：搜索胶囊居中（仅 SpringBoard 安装）
 static BOOL          gPrefsCrashGuardHooksInited = NO; // v1.7.115：Preferences controllerForSpecifier 闪退兜底
 static BOOL          gPrefsListAnimGuardInited = NO; // v1.7.118：Preferences 列表 cell 变换屏蔽（防第三方列表动效歪斜）
+static BOOL          gSeparatorHooksInited = NO; // v1.7.161：全局去分割线 hook 是否已安装
 static BOOL          gShareActivityHooksInited = NO; // v1.7.97：UIActivity 分享面板图标 hook（独立组，所有进程安装）
 static BOOL          gShareCfgHooksInited = NO;      // v1.7.97：_UIActivityBundleImageConfiguration hook
 static BOOL          gAppProxyHooksInited = NO;      // v1.7.97：LSApplicationProxy 图标 hook
@@ -464,6 +466,8 @@ static NSMutableDictionary *gCGKeep = nil; // 持有已替换给系统的 CGImag
 
 static void LKTWriteDiag(void);
 static void LKTInstallSettingsHooks(void);
+static void LKTInstallSeparatorHooks(void);
+static void LKTRefreshSeparatorsAfterToggle(BOOL enabled);
 static BOOL LKTThemeHasIconForBundle(NSString *bundleID);
 static NSString *LKTClockDiag(void);
 static NSUInteger LKTUICount(void);
@@ -656,9 +660,10 @@ static id LKTRawPrefValueFromFiles(CFStringRef key) {
 
 static id LKTSummaryPrefValue(CFStringRef key) {
     NSString *ks = (__bridge NSString *)key;
-    // current.plist 只保存这四个随面板操作同步写入的权威字段
+    // current.plist 只保存这几个随面板操作同步写入的权威字段
     if (![ks isEqualToString:@"Enabled"] && ![ks isEqualToString:@"LKTThemes"] &&
-        ![ks isEqualToString:@"LKTTheme"] && ![ks isEqualToString:@"Diagnostics"]) return nil;
+        ![ks isEqualToString:@"LKTTheme"] && ![ks isEqualToString:@"Diagnostics"] &&
+        ![ks isEqualToString:@"RemoveSeparators"]) return nil;
     return LKTReadPListValueAtPath(@"/var/jb/Library/LowKeyTheme/current.plist", ks);
 }
 
@@ -1243,6 +1248,7 @@ static void LKTWriteDiag(void) {
             gHookedNames.count ? [gHookedNames componentsJoinedByString:@","] : @"(none)",
             (unsigned long)gIconHits, (unsigned long)gReloadCount];
         [text appendFormat:@"ver=%s\n", LKT_VERSION];
+        [text appendFormat:@"nosep=%d sepHooks=%d\n", gRemoveSeparators ? 1 : 0, gSeparatorHooksInited ? 1 : 0];
         [text appendFormat:@"cfgMs=%.0f\nctorMs=%.0f\ncacheHit=%d\n", gLKTCfgMs, gLKTCtorMs, gLKTLaunchCacheHit ? 1 : 0];
         [text appendFormat:@"hooks=pk=%d tc=%d cui=%d vc=%d | clsPk=%d clsPST=%d clsCUI=%d clsPSUI=%d | enterPk=%d enterTC=%d nilTC=%d noTextTC=%d\n",
          gSettingsIconHooksInited ? 1 : 0, gTableCellHooksInited ? 1 : 0, gCoreUIHooksInited ? 1 : 0,
@@ -2311,6 +2317,12 @@ static void LKTLoadConfig(void) {
     if (gSetIconTitleCache) { @synchronized(gSetIconTitleCache) { [gSetIconTitleCache removeAllObjects]; } }
     LKTClearThemeImageCaches();
     LKTInstallSettingsHooks();
+    LKTInstallSeparatorHooks();
+    BOOL sepNow = LKTReadBool(CFSTR("RemoveSeparators"));
+    if (sepNow != gRemoveSeparators) {
+        gRemoveSeparators = sepNow;
+        LKTRefreshSeparatorsAfterToggle(sepNow);
+    }
     gDiagIndexDumpCache = nil;
     gShareTraceEnabled = LKTReadBool(CFSTR("Diagnostics")) ? YES : NO;
     gLKTCfgMs = (CFAbsoluteTimeGetCurrent() - tCfg0) * 1000.0;
@@ -2440,7 +2452,9 @@ static NSString *LKTThemeDirectorySignature(void) {
         [parts addObject:[NSString stringWithFormat:@"%@|%@|%lu", root.lastPathComponent,
             mod ? @((long long)mod.timeIntervalSince1970) : @"0", (unsigned long)LKTUICount()]];
     }
-    return parts.count ? [parts componentsJoinedByString:@";"] : @"off";
+    NSString *sepFlag = LKTReadBool(CFSTR("RemoveSeparators")) ? @"sep1" : @"sep0";
+    if (parts.count) [parts addObject:sepFlag];
+    return parts.count ? [parts componentsJoinedByString:@";"] : sepFlag;
 }
 
 static void LKTMirrorContainer(NSString *container, NSArray<NSString *> *roots, NSString *sig) {
@@ -2465,7 +2479,8 @@ static void LKTMirrorContainer(NSString *container, NSArray<NSString *> *roots, 
         NSDictionary *cfg = @{ @"Enabled": @(gEnabled && roots.count > 0),
                                @"LKTThemes": names,
                                @"LKTTheme": names.firstObject ?: @"",
-                               @"Diagnostics": @(LKTReadBool(CFSTR("Diagnostics"))) };
+                               @"Diagnostics": @(LKTReadBool(CFSTR("Diagnostics"))),
+                               @"RemoveSeparators": @(LKTReadBool(CFSTR("RemoveSeparators"))) };
         [cfg writeToFile:[base stringByAppendingPathComponent:@"config.plist"] atomically:YES];
         if (roots.count) {
             NSString *stage = [base stringByAppendingPathComponent:@"Themes.new"];
@@ -10993,6 +11008,230 @@ static BOOL LKTIsPrefsTableCellChrome(UIView *v) {
 }
 %end
 %end
+
+// ================= 全局分割线去除（神秘功能） =================
+// 目标：隐藏/去除系统弹窗（UIAlertController/操作表）、长按菜单（ContextMenu/EditMenu）、
+// 分享面板、列表与导航/标签栏等 UI 中的分割线（hairline/separator）。
+// 实现：
+//  1) hook UIView -didAddSubview:，按类名识别各类 Separator/Hairline/Divider 视图并隐藏；
+//  2) hook UIAlertController/UIActivityViewController/UINavigationBar/UITabBar 布局后递归排查；
+//  3) hook UITableView -setSeparatorStyle: 强制 None，关闭时恢复原值；
+//  4) 支持开关实时切换：已显示的视图记录原 hidden/alpha 以便关闭时恢复。
+// 仅在开关开启时工作，关闭时 hook 直接放行，对系统无额外影响。
+static char kLKTSepHiddenKey;
+static char kLKTSepAlphaKey;
+static char kLKTSepScheduledKey;
+static char kLKTSepTableStyleKey;
+
+static BOOL LKTStrHasTokenCI(const char *hay, const char *tok) {
+    if (!hay || !tok || !*tok) return NO;
+    size_t tl = strlen(tok);
+    for (const char *p = hay; *p; p++) {
+        size_t i = 0;
+        while (i < tl && p[i] && tolower((unsigned char)p[i]) == (unsigned char)tok[i]) i++;
+        if (i == tl) return YES;
+    }
+    return NO;
+}
+
+static BOOL LKTIsSeparatorClassName(const char *cn) {
+    if (!cn) return NO;
+    return LKTStrHasTokenCI(cn, "separator") || LKTStrHasTokenCI(cn, "hairline") ||
+           LKTStrHasTokenCI(cn, "divider") || LKTStrHasTokenCI(cn, "barbackgroundshadow") ||
+           LKTStrHasTokenCI(cn, "navigationbarshadow") || LKTStrHasTokenCI(cn, "tabbarshadow");
+}
+
+static BOOL LKTIsPopupContainerClassName(const char *cn) {
+    if (!cn) return NO;
+    return LKTStrHasTokenCI(cn, "alertcontroller") || LKTStrHasTokenCI(cn, "contextmenu") ||
+           LKTStrHasTokenCI(cn, "editmenu") || LKTStrHasTokenCI(cn, "activitylist") ||
+           LKTStrHasTokenCI(cn, "sharesheet") || LKTStrHasTokenCI(cn, "sharepanel") ||
+           LKTStrHasTokenCI(cn, "actionsheet") || LKTStrHasTokenCI(cn, "popover");
+}
+
+// 弹窗/菜单内部那种没有专门类名、仅 1pt/1px 高的普通 UIView 分隔线
+static BOOL LKTViewIsThinPopupLine(UIView *v) {
+    if (!v) return NO;
+    Class uiv = objc_getClass("UIView");
+    if (!uiv || object_getClass(v) != uiv) return NO;
+    CGRect b = v.bounds;
+    CGFloat h = b.size.height;
+    if (h <= 0.0 || h > 1.01) return NO;
+    if (b.size.width < 12.0) return NO;
+    return YES;
+}
+
+static void LKTSeparatorMarkHidden(UIView *v) {
+    if (!v) return;
+    @try {
+        if (!objc_getAssociatedObject(v, &kLKTSepHiddenKey)) {
+            objc_setAssociatedObject(v, &kLKTSepHiddenKey, @(v.hidden ? 1 : 0),
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(v, &kLKTSepAlphaKey, @(v.alpha),
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (!v.hidden) v.hidden = YES;
+        if (v.alpha != 0.0) v.alpha = 0.0;
+    } @catch (NSException *e) { (void)e; }
+}
+
+static void LKTSeparatorRestoreView(UIView *v) {
+    if (!v) return;
+    @try {
+        NSNumber *h = objc_getAssociatedObject(v, &kLKTSepHiddenKey);
+        if (!h) return;
+        NSNumber *a = objc_getAssociatedObject(v, &kLKTSepAlphaKey);
+        v.hidden = h.boolValue;
+        v.alpha = a ? (CGFloat)a.doubleValue : 1.0;
+        objc_setAssociatedObject(v, &kLKTSepHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(v, &kLKTSepAlphaKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } @catch (NSException *e) { (void)e; }
+}
+
+static void LKTSeparatorHideInTree(UIView *root, BOOL popup, NSInteger depth) {
+    if (!root || depth > 12) return;
+    NSArray<UIView *> *subs = root.subviews;
+    if (subs.count == 0) return;
+    for (UIView *sub in subs) {
+        if (!sub) continue;
+        const char *cn = class_getName(object_getClass(sub));
+        if (LKTIsSeparatorClassName(cn) || (popup && LKTViewIsThinPopupLine(sub))) {
+            LKTSeparatorMarkHidden(sub);
+        }
+        LKTSeparatorHideInTree(sub, popup, depth + 1);
+    }
+}
+
+static void LKTSeparatorRestoreInTree(UIView *root, NSInteger depth) {
+    if (!root || depth > 12) return;
+    NSArray<UIView *> *subs = root.subviews;
+    if (subs.count == 0) return;
+    for (UIView *sub in subs) {
+        if (!sub) continue;
+        LKTSeparatorRestoreView(sub);
+        LKTSeparatorRestoreInTree(sub, depth + 1);
+    }
+}
+
+static void LKTSeparatorApplyTables(UIView *root, BOOL enable, NSInteger depth) {
+    if (!root || depth > 15) return;
+    @try {
+        if ([root isKindOfClass:[UITableView class]]) {
+            UITableView *tv = (UITableView *)root;
+            if (enable) {
+                if (tv.separatorStyle != UITableViewCellSeparatorStyleNone) {
+                    UITableViewCellSeparatorStyle cur = tv.separatorStyle;
+                    objc_setAssociatedObject(tv, &kLKTSepTableStyleKey, @(cur),
+                                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    tv.separatorStyle = UITableViewCellSeparatorStyleNone;
+                }
+            } else {
+                NSNumber *orig = objc_getAssociatedObject(tv, &kLKTSepTableStyleKey);
+                if (orig) {
+                    objc_setAssociatedObject(tv, &kLKTSepTableStyleKey, nil,
+                                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    tv.separatorStyle = (UITableViewCellSeparatorStyle)[orig integerValue];
+                }
+            }
+        }
+    } @catch (NSException *e) { (void)e; }
+    for (UIView *sub in root.subviews) LKTSeparatorApplyTables(sub, enable, depth + 1);
+}
+
+static void LKTSeparatorHandleAddedSubview(UIView *sub) {
+    if (!sub || !gRemoveSeparators) return;
+    const char *cn = class_getName(object_getClass(sub));
+    if (LKTIsSeparatorClassName(cn)) {
+        LKTSeparatorMarkHidden(sub);
+        return;
+    }
+    if (LKTIsPopupContainerClassName(cn)) {
+        if (objc_getAssociatedObject(sub, &kLKTSepScheduledKey)) return;
+        objc_setAssociatedObject(sub, &kLKTSepScheduledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        __weak UIView *weakSub = sub;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            if (gRemoveSeparators && weakSub) LKTSeparatorHideInTree(weakSub, YES, 0);
+        });
+    }
+}
+
+static void LKTSeparatorApplyToWindowsMain(BOOL enable) {
+    @try {
+        UIApplication *app = [UIApplication sharedApplication];
+        NSArray<UIWindow *> *windows = app ? app.windows : nil;
+        for (UIWindow *w in windows) {
+            if (enable) LKTSeparatorHideInTree(w, NO, 0);
+            else LKTSeparatorRestoreInTree(w, 0);
+            LKTSeparatorApplyTables(w, enable, 0);
+        }
+    } @catch (NSException *e) { (void)e; }
+}
+
+static void LKTRefreshSeparatorsAfterToggle(BOOL enabled) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @autoreleasepool { LKTSeparatorApplyToWindowsMain(enabled); }
+    });
+}
+
+%group SeparatorHooks
+%hook UIView
+- (void)didAddSubview:(UIView *)subview {
+    %orig;
+    if (gRemoveSeparators && subview) LKTSeparatorHandleAddedSubview(subview);
+}
+%end
+%hook UITableView
+- (void)setSeparatorStyle:(UITableViewCellSeparatorStyle)style {
+    if (gRemoveSeparators && style != UITableViewCellSeparatorStyleNone) {
+        objc_setAssociatedObject(self, &kLKTSepTableStyleKey, @(style),
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        style = UITableViewCellSeparatorStyleNone;
+    } else if (!gRemoveSeparators) {
+        objc_setAssociatedObject(self, &kLKTSepTableStyleKey, nil,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    %orig(style);
+}
+%end
+%hook UIAlertController
+- (void)viewDidLayoutSubviews {
+    %orig;
+    if (gRemoveSeparators) LKTSeparatorHideInTree(self.view, YES, 0);
+}
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    if (gRemoveSeparators) LKTSeparatorHideInTree(self.view, YES, 0);
+}
+%end
+%hook UIActivityViewController
+- (void)viewDidLayoutSubviews {
+    %orig;
+    if (gRemoveSeparators) LKTSeparatorHideInTree(self.view, YES, 0);
+}
+%end
+%hook UINavigationBar
+- (void)layoutSubviews {
+    %orig;
+    if (gRemoveSeparators) LKTSeparatorHideInTree(self, NO, 0);
+}
+%end
+%hook UITabBar
+- (void)layoutSubviews {
+    %orig;
+    if (gRemoveSeparators) LKTSeparatorHideInTree(self, NO, 0);
+}
+%end
+%end // SeparatorHooks
+
+static void LKTInstallSeparatorHooks(void) {
+    if (gSeparatorHooksInited) return;
+    if (!objc_getClass("UIView") || !objc_getClass("UITableView") ||
+        !objc_getClass("UIAlertController") || !objc_getClass("UIActivityViewController") ||
+        !objc_getClass("UINavigationBar") || !objc_getClass("UITabBar")) return;
+    %init(SeparatorHooks);
+    gSeparatorHooksInited = YES;
+}
 
 // 延迟安装设置/系统 UI hook：iOS 16 的 Preferences 进程里 PSTableCell/PKIconImageCache
 // 可能在 dylib 构造时尚未注册；改用主队列定时器反复尝试（类出现即挂钩），

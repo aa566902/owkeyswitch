@@ -20,6 +20,7 @@ extern char **environ;
 typedef NS_ENUM(NSInteger, LKTSection) {
     LKTSectionMaster = 0,
     LKTSectionThemes,
+    LKTSectionMore,
     LKTSectionActions,
     LKTSectionCount
 };
@@ -328,7 +329,8 @@ static void LKTWriteCurrentSummary(void) {
         @"Enabled": @(LKTReadPrefBool(@"Enabled")),
         @"LKTThemes": themes ?: @[],
         @"LKTTheme": theme ?: @"",
-        @"Diagnostics": @(LKTReadPrefBool(@"Diagnostics"))
+        @"Diagnostics": @(LKTReadPrefBool(@"Diagnostics")),
+        @"RemoveSeparators": @(LKTReadPrefBool(@"RemoveSeparators"))
     };
     [[NSFileManager defaultManager] createDirectoryAtPath:@"/var/jb/Library/LowKeyTheme"
                               withIntermediateDirectories:YES attributes:nil error:NULL];
@@ -341,6 +343,13 @@ static void LKTWritePref(NSString *key, id value) {
                              (__bridge CFStringRef)LKT_PREFS_ID);
     CFPreferencesAppSynchronize((__bridge CFStringRef)LKT_PREFS_ID);
     LKTWriteCurrentSummary();
+}
+
+static void LKTPostReloadNotification(void) {
+    notify_post(LKT_RELOAD_NOTE.UTF8String);
+    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                         (__bridge CFStringRef)LKT_RELOAD_NOTE,
+                                         NULL, NULL, true);
 }
 
 static void LKTPublishState(BOOL enabled, NSString *themeName) {
@@ -862,6 +871,121 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
 }
 @end
 
+#pragma mark - 神秘功能（二级菜单）
+
+@interface LKTMysteryController : PSViewController <UITableViewDataSource, UITableViewDelegate>
+@end
+
+@implementation LKTMysteryController {
+    UITableView *_table;
+    BOOL         _removeSeparators;
+}
+
+- (void)loadView {
+    UIView *container = [[UIView alloc] initWithFrame:CGRectZero];
+    container.backgroundColor = [UIColor clearColor];
+
+    LKTPlainTableView *table = [[LKTPlainTableView alloc] initWithFrame:CGRectZero style:UITableViewStylePlain];
+    table.dataSource = self;
+    table.delegate = self;
+    table.backgroundColor = [UIColor clearColor];
+    table.separatorStyle = UITableViewCellSeparatorStyleNone;
+    table.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
+    table.sectionHeaderTopPadding = 22.0;
+    [container addSubview:table];
+    _table = table;
+
+    self.view = container;
+}
+
+- (void)viewDidLoad {
+    @try {
+        [super viewDidLoad];
+    } @catch (NSException *e) {
+        (void)e;
+    }
+    self.title = @"神秘功能";
+    self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
+    _removeSeparators = LKTReadPrefBool(@"RemoveSeparators");
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    LKTPanelBypass(YES);
+    _removeSeparators = LKTReadPrefBool(@"RemoveSeparators");
+    [_table reloadData];
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    _table.frame = self.view.bounds;
+}
+
+- (void)scrollViewDidScroll:(UIScrollView *)scrollView {
+    if (scrollView == _table) [(LKTPlainTableView *)_table unstickSectionHeaders];
+}
+
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    LKTPanelBypass(NO);
+}
+
+- (void)viewDidDisappear:(BOOL)animated {
+    [super viewDidDisappear:animated];
+    LKTPanelBypass(NO);
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
+    return 1;
+}
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    return 1;
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    return @"全局分割线";
+}
+
+- (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
+    return 68.0;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    LKTSwitchCell *cell = (LKTSwitchCell *)[tableView dequeueReusableCellWithIdentifier:@"sepSwitch"];
+    if (!cell) cell = [[LKTSwitchCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"sepSwitch"];
+    [cell configureTitle:@"全局分割线" subtitle:@"去除弹窗、界面、长按菜单等分割线"];
+    [cell setOn:_removeSeparators animated:NO];
+    __weak typeof(self) weakSelf = self;
+    cell.onToggle = ^(BOOL on) { [weakSelf handleSeparatorChanged:on]; };
+    return cell;
+}
+
+- (void)tableView:(UITableView *)tableView willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)indexPath {
+    cell.backgroundColor = [UIColor clearColor];
+    cell.contentView.backgroundColor = [UIColor clearColor];
+    if (cell.backgroundView) cell.backgroundView.backgroundColor = [UIColor clearColor];
+    cell.layer.cornerRadius = 0;
+    cell.clipsToBounds = YES;
+}
+
+- (void)handleSeparatorChanged:(BOOL)on {
+    _removeSeparators = on;
+    LKTWritePref(@"RemoveSeparators", @(on));
+    LKTPostReloadNotification();
+}
+
+- (void)reloadSpecifiers {
+    _removeSeparators = LKTReadPrefBool(@"RemoveSeparators");
+    [_table reloadData];
+}
+
+- (void)reloadSpecifier:(id)specifier {
+    [self reloadSpecifiers];
+}
+
+@end
+
 @interface LKTRootController : PSViewController <UITableViewDataSource, UITableViewDelegate, UITableViewDragDelegate, UITableViewDropDelegate, UIDocumentPickerDelegate>
 @end
 
@@ -1085,6 +1209,7 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     if (section == LKTSectionMaster) return 2;
     if (section == LKTSectionThemes) return [self themeRowCount];
+    if (section == LKTSectionMore) return 1;
     if (section == LKTSectionActions) return 2 + (_diagnostics ? 1 : 0);
     return 0;
 }
@@ -1093,6 +1218,7 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
     switch (section) {
         case LKTSectionMaster: return @"主题开关";
         case LKTSectionThemes: return @"主题（左滑启用 / 禁用）";
+        case LKTSectionMore: return @"功能";
         case LKTSectionActions: return @"操作";
         default: return nil;
     }
@@ -1111,6 +1237,7 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
         [self themeNameForRow:indexPath.row isGroupRow:&isGroup];
         return isGroup ? 58.0 : 86.0;
     }
+    if (indexPath.section == LKTSectionMore) return 58.0;
     return 48.0;
 }
 
@@ -1238,6 +1365,13 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
         }
         return cell;
     }
+    if (indexPath.section == LKTSectionMore) {
+        LKTGroupCell *cell = (LKTGroupCell *)[self reusableCellOfClass:[LKTGroupCell class] identifier:@"more"];
+        BOOL sepOn = LKTReadPrefBool(@"RemoveSeparators");
+        [cell configureTitle:@"神秘功能" subtitle:(sepOn ? @"全局分割线 · 已开启" : @"全局分割线") expanded:NO];
+        cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+        return cell;
+    }
     LKTActionCell *cell = (LKTActionCell *)[self reusableCellOfClass:[LKTActionCell class] identifier:@"action"];
     if (indexPath.row == 0) {
         [cell configureTitle:@"导入主题" accent:[UIColor systemBlueColor]];
@@ -1282,6 +1416,14 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
         }
         if (!name) return;
         // v1.7.120：点击主题行不再直接启用/替换主题；启用/停用必须左滑后点「启动」/「禁用」。
+    } else if (indexPath.section == LKTSectionMore) {
+        LKTMysteryController *vc = [[LKTMysteryController alloc] init];
+        if (self.navigationController) {
+            [self.navigationController pushViewController:vc animated:YES];
+        } else {
+            UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
+            [self presentViewController:nav animated:YES completion:nil];
+        }
     } else if (indexPath.section == LKTSectionActions) {
         if (indexPath.row == 0) {
             [self presentImportPicker];
