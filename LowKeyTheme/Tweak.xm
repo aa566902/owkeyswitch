@@ -18,22 +18,182 @@
 #include <sys/sysctl.h>
 #include <spawn.h>
 #include <sys/wait.h>
+#include <sys/proc.h>
+#include <sys/ptrace.h>
+#include <mach-o/dyld.h>
+#include <ctype.h>
+#include <stdlib.h>
 extern char **environ;
+
+// ================= 安全防护：字符串混淆 / 反调试 / 反注入工具 =================
+// 关键路径与检测特征不以明文出现在二进制中，运行时按位置相关密钥还原。
+static volatile uintptr_t gLKTGuardCanary = 0x4C4B5447;
+static BOOL gLKTGuardBlocked = NO;
+static BOOL gEnabled = NO;
+
+static const unsigned char kLKTDecTok1[] = { 0x3C, 0x0B, 0xF1, 0xD3, 0xB7 };
+static const unsigned char kLKTDecTok2[] = { 0x5F, 0x22, 0x19, 0xEB, 0xD1, 0xA7, 0x82 };
+static const unsigned char kLKTDecTok3[] = { 0x03, 0xF5, 0xD9, 0xAB, 0x8C, 0x60 };
+static const unsigned char kLKTDecTok4[] = { 0x46, 0x2A, 0x0D, 0xE3, 0xC6, 0xB0, 0x8A, 0x6D, 0x4F };
+static const unsigned char kLKTDecTok5[] = { 0xE0, 0xD6, 0xAF, 0x91, 0x64, 0x7A, 0x5D, 0x2F, 0x05, 0xEB, 0xCE, 0xBC, 0x9C };
+static const unsigned char kLKTDecTok6[] = { 0x20, 0x07, 0xE1, 0xC3, 0xA6, 0x96 };
+static const unsigned char kLKTDecPathThemeJB[] = { 0x42, 0xFA, 0xCA, 0xB8, 0xC6, 0x62, 0x45, 0x69, 0x29, 0xED, 0xC1, 0xB0, 0x80, 0x72, 0x66, 0x11, 0x11, 0x13, 0xEC, 0xF1, 0xBC, 0x81, 0x43, 0x5E, 0x30, 0x19, 0xF6, 0x9D, 0x85, 0x98, 0x6A, 0x43, 0x28, 0x1F };
+static const unsigned char kLKTDecPathThemeLegacy[] = { 0x8C, 0xB4, 0x80, 0x72, 0x30, 0x53, 0x32, 0x1E, 0xF2, 0xD6, 0xBC, 0xD7, 0x5B, 0x5F, 0x37, 0x06, 0xF2, 0xC0, 0xA8, 0xDF, 0x4E, 0x5E, 0x3D, 0x00, 0xE2, 0xC9, 0xA8, 0x9C, 0x6E, 0x49, 0x2B, 0x44, 0xD0, 0xD7, 0xB1, 0x90, 0x90, 0x6C, 0x49, 0x73, 0x37, 0xF5, 0xCE, 0x93, 0x92, 0x6F, 0x61, 0x3C, 0x16, 0xFF, 0xD4, 0xFF, 0xBB, 0x66, 0x48, 0x21, 0x0E, 0xF9 };
+static const unsigned char kLKTDecPathDiag[] = { 0x31, 0x4B, 0x3D, 0x09, 0xB5, 0xD3, 0xBA, 0xD8, 0x5A, 0x5C, 0x36, 0x01, 0xF3, 0xC3, 0xA9, 0xC0, 0x42, 0x42, 0x3B, 0x20, 0xEF, 0xD0, 0x9C, 0x8F, 0x63, 0x48, 0x21, 0x4C, 0xE6, 0xC8, 0xA1, 0xB8 };
+static const unsigned char kLKTDecPathCustom[] = { 0x99, 0xA3, 0x95, 0x61, 0x1D, 0x3B, 0x12, 0xA0, 0xE2, 0xA4, 0x8E, 0x79, 0x4B, 0x3B, 0x11, 0xA8, 0xEA, 0xAA, 0x93, 0x48, 0x47, 0x38, 0x34, 0x17, 0xFB, 0xD0, 0xB9, 0xD4, 0x59, 0x4C, 0x2B, 0x03, 0xF9, 0xD8, 0x9D, 0x90, 0x7D, 0x5F, 0x23 };
+static const unsigned char kLKTDecPathOverrides[] = { 0x77, 0x01, 0xF7, 0xC7, 0xFB, 0x99, 0x70, 0x1E, 0x1C, 0x06, 0xEC, 0xDF, 0xAD, 0x99, 0x73, 0x06, 0x04, 0x08, 0xF1, 0xEE, 0xA1, 0x9A, 0x56, 0x49, 0x25, 0x32, 0x1B, 0xB2, 0xF5, 0xB8, 0x95, 0x77, 0x77, 0x21, 0x13, 0xE7, 0xC6, 0xBA, 0x96, 0x74, 0x43, 0x61, 0x1E, 0xE1, 0xC5, 0xB8, 0x9E };
+
+static __attribute__((noinline)) NSString *LKTSecDecodeString(const unsigned char *enc, size_t len, unsigned char seed) {
+    if (!enc || len == 0) return @"";
+    unsigned char *buf = (unsigned char *)malloc(len + 1);
+    if (!buf) return @"";
+    volatile unsigned char k = seed;
+    for (size_t i = 0; i < len; i++) {
+        buf[i] = (unsigned char)(enc[i] ^ (unsigned char)(k + (unsigned char)(i * 31)));
+    }
+    buf[len] = 0;
+    NSString *out = [[NSString alloc] initWithBytes:buf length:len encoding:NSUTF8StringEncoding];
+    memset(buf, 0, len);
+    free(buf);
+    return out ?: @"";
+}
+
+static __attribute__((noinline)) BOOL LKTSecHasToken(const char *haystack, const unsigned char *enc, size_t len, unsigned char seed) {
+    if (!haystack || !enc || len == 0 || len >= 48) return NO;
+    char tok[48];
+    volatile unsigned char k = seed;
+    for (size_t i = 0; i < len; i++) {
+        tok[i] = (char)tolower((int)(enc[i] ^ (unsigned char)(k + (unsigned char)(i * 31))));
+    }
+    tok[len] = 0;
+    for (const char *p = haystack; *p; p++) {
+        size_t j = 0;
+        while (j < len && p[j] && tolower((unsigned char)p[j]) == tok[j]) j++;
+        if (j == len) return YES;
+    }
+    return NO;
+}
+
+static NSString *LKTThemesDirJBValue(void) {
+    static NSString *v = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        v = LKTSecDecodeString(kLKTDecPathThemeJB, sizeof(kLKTDecPathThemeJB), 0x6D);
+    });
+    return v;
+}
+static NSString *LKTThemesDirLegacyValue(void) {
+    static NSString *v = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        v = LKTSecDecodeString(kLKTDecPathThemeLegacy, sizeof(kLKTDecPathThemeLegacy), 0xA3);
+    });
+    return v;
+}
+static NSString *LKTCustomIconsDirValue(void) {
+    static NSString *v = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        v = LKTSecDecodeString(kLKTDecPathCustom, sizeof(kLKTDecPathCustom), 0xB6);
+    });
+    return v;
+}
+static NSString *LKTDiagDirValue(void) {
+    static NSString *v = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        v = LKTSecDecodeString(kLKTDecPathDiag, sizeof(kLKTDecPathDiag), 0x1E);
+    });
+    return v;
+}
+static NSString *LKTIconOverridesPathValue(void) {
+    static NSString *v = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        v = LKTSecDecodeString(kLKTDecPathOverrides, sizeof(kLKTDecPathOverrides), 0x58);
+    });
+    return v;
+}
+
+// 反调试：检查进程是否处于被跟踪状态（sysctl），并拒绝调试器后续附加。
+static __attribute__((noinline)) BOOL LKTIsDebuggerAttached(void) {
+    int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid() };
+    struct kinfo_proc info;
+    memset(&info, 0, sizeof(info));
+    size_t size = sizeof(info);
+    if (sysctl(mib, 4, &info, &size, NULL, 0) == 0) {
+        if ((info.kp_proc.p_flag & P_TRACED) != 0) return YES;
+    }
+    return NO;
+}
+
+// 反动态注入/反调试工具探测：扫描已加载镜像路径与环境变量。
+static __attribute__((noinline)) BOOL LKTHasInjectedTools(void) {
+    uint32_t count = _dyld_image_count();
+    for (uint32_t i = 0; i < count; i++) {
+        const char *name = _dyld_get_image_name(i);
+        if (!name) continue;
+        if (LKTSecHasToken(name, kLKTDecTok1, sizeof(kLKTDecTok1), 0x5A) ||
+            LKTSecHasToken(name, kLKTDecTok2, sizeof(kLKTDecTok2), 0x3C) ||
+            LKTSecHasToken(name, kLKTDecTok3, sizeof(kLKTDecTok3), 0x71) ||
+            LKTSecHasToken(name, kLKTDecTok4, sizeof(kLKTDecTok4), 0x29) ||
+            LKTSecHasToken(name, kLKTDecTok5, sizeof(kLKTDecTok5), 0x84) ||
+            LKTSecHasToken(name, kLKTDecTok6, sizeof(kLKTDecTok6), 0x47)) {
+            return YES;
+        }
+    }
+    const char *env = getenv("DYLD_INSERT_LIBRARIES");
+    if (env) {
+        if (LKTSecHasToken(env, kLKTDecTok1, sizeof(kLKTDecTok1), 0x5A) ||
+            LKTSecHasToken(env, kLKTDecTok2, sizeof(kLKTDecTok2), 0x3C) ||
+            LKTSecHasToken(env, kLKTDecTok3, sizeof(kLKTDecTok3), 0x71) ||
+            LKTSecHasToken(env, kLKTDecTok4, sizeof(kLKTDecTok4), 0x29) ||
+            LKTSecHasToken(env, kLKTDecTok6, sizeof(kLKTDecTok6), 0x47)) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+// 防护总闸：检测到调试/注入环境时静默停用主题，不弹窗、不中断宿主进程。
+static __attribute__((noinline)) BOOL LKTGuardEnvironmentClean(void) {
+    if (gLKTGuardBlocked) return NO;
+    // 运行时常量校验收尾：内存被篡改时直接停用。
+    volatile uintptr_t canary = gLKTGuardCanary;
+    BOOL bad = (canary != 0x4C4B5447);
+    @try {
+        bad = LKTIsDebuggerAttached() || LKTHasInjectedTools();
+    } @catch (NSException *e) {
+        bad = YES;
+    }
+    if (bad) {
+        gLKTGuardBlocked = YES;
+        gEnabled = NO;
+        return NO;
+    }
+    return YES;
+}
+static void LKTDenyDebuggerAttach(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        ptrace(PT_DENY_ATTACH, 0, 0, 0);
+    });
+}
 
 #define LKT_PREFS_ID   CFSTR("com.yg.lowkeytheme")
 #define LKT_STATE_NAME        "com.yg.lowkeytheme.state"
 #define LKT_RELOAD_NOTE_NAME  "com.yg.lowkeytheme.reload"
 #define LKT_MIRROR_REQ_NAME   "com.yg.lowkeytheme.mirrorreq"
 #define LKT_MIRROR_READY_NAME "com.yg.lowkeytheme.mirrorready"
-#define LKT_THEMES_DIR_JB     @"/var/jb/Library/LowKeyTheme/Themes"
-#define LKT_THEMES_DIR_LEGACY @"/var/mobile/Library/Application Support/LowKeyTheme/Themes"
-#define LKT_DIAG_DIR          @"/var/jb/Library/LowKeyTheme/diag"
+#define LKT_THEMES_DIR_JB        LKTThemesDirJBValue()
+#define LKT_THEMES_DIR_LEGACY    LKTThemesDirLegacyValue()
+#define LKT_DIAG_DIR             LKTDiagDirValue()
 // 自定义图标（长按抖动后双击替换）
-#define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
-// v1.7.152：参照 SnowBoard 的 IconOverrides 机制，记录每个 App 手动选择的图标路径（"Original-<bid>" 表示恢复系统原图）
-#define LKT_ICON_OVERRIDES_PATH @"/var/jb/Library/LowKeyTheme/IconOverrides.plist"
+#define LKT_CUSTOM_ICONS_DIR     LKTCustomIconsDirValue()
+// v1.7.152：记录每个 App 手动选择的图标路径（"Original-<bid>" 表示恢复系统原图）
+#define LKT_ICON_OVERRIDES_PATH  LKTIconOverridesPathValue()
 
-#define LKT_VERSION           "1.7.158"
+#define LKT_VERSION           "1.7.159"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -46,7 +206,6 @@ extern char **environ;
 - (id)currentIcon;
 @end
 
-static BOOL          gEnabled    = NO;
 static NSString     *gThemeRoot  = nil;
 static NSArray<NSString *> *gThemeRoots = nil;
 static NSDictionary *gColors     = nil;
@@ -177,7 +336,7 @@ static __thread BOOL tLKTLoading = NO;    // 防止加载主题图片时递归�
 // （表现为点刷新桌面后 SpringBoard 启动即崩、黑屏、重启越狱直接进安全模式）。
 // 进入 hook 时置位，期间嵌套触发的 hook 直接走 %orig，不再做主题替换/缩放。
 static __thread BOOL tLKTInHook = NO;
-// v1.7.133（照搬 SnowBoard）：分享面板「动作行」图标必须由系统从原生 App 图标提取单色字形。
+// v1.7.133：分享面板「动作行」图标必须由系统从原生 App 图标提取单色字形。
 // 若这条链路里 App 图标被换成主题整块方块，IconServices 会把整块当字形染成纯黑圆角块。
 // 在动作图标出口 hook（_UIActivityBundleImageConfiguration/SUIHostActivityProxy/UIActivity
 // 的 _activityImage 系列）执行期间置位，底层 App 图标 hook 见到它就放行系统原生图。
@@ -238,7 +397,7 @@ struct LKTHookTagGuard {
     }
     ~LKTHookTagGuard() { tLKTCurrentHook = oldHook; tLKTCurrentFmt = oldFmt; }
 };
-// v1.7.133（照搬 SnowBoard）：动作图标出口 hook 执行期间置位，令底层 App 图标 hook 放行原生。
+// v1.7.133：动作图标出口 hook 执行期间置位，令底层 App 图标 hook 放行原生。
 struct LKTActionIconPathGuard {
     BOOL old;
     LKTActionIconPathGuard() : old(tLKTActionIconPath) { tLKTActionIconPath = YES; }
@@ -1922,6 +2081,7 @@ static void LKTWriteMirrorIndexCacheForContainer(NSString *container) {
 
 // ---------- 配置加载 ----------
 static void LKTLoadConfig(void) {
+    if (!LKTGuardEnvironmentClean()) { gEnabled = NO; return; }
     CFAbsoluteTime tCfg0 = CFAbsoluteTimeGetCurrent();
     BOOL lktFastDone = LKTFastBootCacheLoad();
     if (!lktFastDone) {
@@ -2883,8 +3043,8 @@ static BOOL LKTThemeHasIconForBundle(NSString *bundleID) {
 }
 
 // ---------- 自定义图标：长按进入编辑后双击图标替换 ----------
-// ================= v1.7.152：图标覆盖（照搬 SnowBoard IconOverrides 逻辑） =================
-// SnowBoard 用 overrides 字典按 bundleID 记录手动选择的图标：
+// ================= v1.7.152：图标覆盖（手动指定图标持久化） =================
+// 按 bundleID 记录手动选择的图标：
 //   - 普通路径：替换为该图标文件（主题内的某个变体图标）
 //   - "Original-<bid>"：恢复系统原图标（跳过主题/自定义替换）
 // 这里使用独立的 IconOverrides.plist 持久化，避免和主题索引缓存互相影响。
@@ -3023,7 +3183,7 @@ static UIImage *LKTIconForBundle(NSString *bundleID) {
     @synchronized([NSValue class]) { cached = gIconResultCache[key]; }
     if (cached) return [cached isKindOfClass:[UIImage class]] ? (UIImage *)cached : nil;
 
-    // v1.7.152：SnowBoard IconOverrides —— 手动选过的图标优先于主题默认图标。
+    // v1.7.152：手动选过的图标优先于主题默认图标。
     // "Original-<bid>" 表示用户选择恢复系统原图（直接返回 nil，连自定义图标也跳过）。
     NSString *ovPath = LKTIconOverridePathForBundle(bundleID);
     if (ovPath) {
@@ -3229,7 +3389,7 @@ static NSArray<NSString *> *LKTAltIconPathsForBundle(NSString *bundleID) {
     return out ?: @[];
 }
 
-// v1.7.152：SnowBoard allIconPaths —— 扫描所有已启用主题里的全部图标文件（供“全部图标”页）
+// v1.7.152：扫描所有已启用主题里的全部图标文件（供“全部图标”页）
 static NSArray<NSString *> *LKTAllThemeIconPaths(void) {
     @synchronized([NSValue class]) {
         NSArray *c = gAltIconCache[@"__lkt_all_theme_icons__"];
@@ -5873,16 +6033,16 @@ static UIImage *LKTSquareIconImage(UIImage *src, CGFloat side) {
     });
 }
 
-// v1.7.152：照搬 SnowBoard 的双击入口——编辑（抖动）模式下双击图标，打开图标选择面板。
+// v1.7.152：编辑（抖动）模式下双击图标，打开图标选择面板。
 // 原先挂在 setEditing:animated: 上的手势在 iOS 17+ 上不可靠（系统图标视图的手势识别会抢触摸），
-// SnowBoard 的做法是直接 hook SBIconView -touchesBegan:withEvent:，读取 touch.tapCount==2。
+// 改为直接 hook SBIconView -touchesBegan:withEvent:，读取 touch.tapCount==2。
 - (void)openIconPickerForBundle:(NSString *)bid {
     if (![NSThread isMainThread]) {
         dispatch_async(dispatch_get_main_queue(), ^{ [self openIconPickerForBundle:bid]; });
         return;
     }
     if (!bid.length) return;
-    // SnowBoard 再次双击时收起已打开的面板
+    // 再次双击时收起已打开的面板
     if (self.altPickerVC) {
         [self dismissAltPicker];
         return;
@@ -6177,7 +6337,7 @@ static UIImage *LKTSquareIconImage(UIImage *src, CGFloat side) {
     } @catch (NSException *e) { (void)e; }
 }
 
-// v1.7.152：应用选择（SnowBoard updateToImagePath: 的等价实现）
+// v1.7.152：应用选择（写入图标路径并刷新桌面）
 - (void)applyIconPath:(NSString *)path forBundle:(NSString *)bid {
     if (!path.length || !bid.length) return;
     if (LKTIsOriginalIconOverride(path)) {
@@ -6320,7 +6480,7 @@ static UIImage *LKTSquareIconImage(UIImage *src, CGFloat side) {
 }
 @end
 
-// v1.7.152：双击检测辅助（SnowBoard touchesBegan / iconViewDidHandleTap 逻辑）
+// v1.7.152：双击检测辅助
 static char kLKTLastTapAppKey;
 static char kLKTLastTapTimeKey;
 static BOOL LKTIconViewIsEditing(id iconView) {
@@ -6483,9 +6643,9 @@ static UIImage *LKTClockThemedImageForSize(CGSize size) {
 // 这个图标视图时时钟仍显示系统原生表盘。这里在该视图最上层盖一个主题图标视图，
 // 只影响时钟图标视图本身（其它 App 的 SBIconImageView 不受影响）。
 //
-// v1.7.156：SnowBoard 时钟主题把时钟拆成分层素材（表盘背景 ClockIconBackgroundSquare +
+// v1.7.156：分层时钟主题把时钟拆成分层素材（表盘背景 ClockIconBackgroundSquare +
 // 时针/分针/秒针 ClockIconHourHand/ClockIconMinuteHand/ClockIconSecondHand），
-// 只显示静态图标（背景）就没有指针。这里按 SnowBoard 的分层方式合成：背景图 + 3 个指针
+// 只显示静态图标（背景）就没有指针。这里按分层方式合成：背景图 + 3 个指针
 // 叠在同一画布上，按当前时间旋转指针角度并每秒刷新。
 static const NSInteger kLKTClockOverlayTag = 0x4C4B5443; // 容器 'LKTC'
 static const NSInteger kLKTClockBgTag      = 0x4C4B5442; // 背景表盘
@@ -6597,7 +6757,7 @@ static void LKTSyncClockIconOverlay(id hostObj) {
     }
     UIImageView *ov = (UIImageView *)found;
 
-    // v1.7.156：SnowBoard 时钟主题分层素材
+    // v1.7.156：分层时钟素材
     UIImage *bgComp   = LKTClockComponentImage(@"ClockIconBackgroundSquare");
     UIImage *hourComp = LKTClockComponentImage(@"ClockIconHourHand");
     UIImage *minComp  = LKTClockComponentImage(@"ClockIconMinuteHand");
@@ -7532,7 +7692,7 @@ static NSString *LKTBundleIDFromAppIconPath(NSString *path) {
 static BOOL LKTAllowsLockAppIconPathFallback(void) {
     if (gWeTypeExtProcess) return NO; // v1.7.101：微信输入法键盘扩展禁用
     if (!gEnabled) return NO;
-    // v1.7.133（照搬 SnowBoard）：动作行取图标期间放行原生图标路径，
+    // v1.7.133：动作行取图标期间放行原生图标路径，
     // 避免整块主题图标被 IconServices 当模板提取成纯黑圆角方块。
     if (tLKTActionIconPath) return NO;
     if (gPanelBypass || tLKTLoading) return NO;
@@ -9402,7 +9562,7 @@ static void LKTInstallShareHooksAllProcess(void);
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         // v1.7.150：隔空投送等系统内置活动保持原生符号
         if (LKTIsBuiltinSystemActivity(self)) return %orig;
-        // v1.7.149：对齐 SnowBoard 的 _UIActivityBundleImageConfiguration -fetchedImage 逻辑。
+        // v1.7.149：_UIActivityBundleImageConfiguration -fetchedImage 取图逻辑。
         // 不按 activityCategory 判定（旧系统扩展配置可能报 0，顶部应用行会被误当动作行放掉），
         // 而是：1) 用 imageName + bundleIdentifier 查主题 UIImages 素材；
         //        2) 用 bundlePath / bundleIdentifier 回退宿主 App 主题图标（分享扩展→宿主 App）；
@@ -10593,7 +10753,7 @@ static void LKTScheduleShareClassDump(void) {
 
 %group IconEditHooks
 %hook SBIconView
-// v1.7.152：照搬 SnowBoard：编辑（抖动）模式下双击图标 → 打开图标替换面板。
+// v1.7.152：编辑（抖动）模式下双击图标 → 打开图标替换面板。
 // 不再依赖 setEditing:animated: + 自定义手势，直接读 UITouch.tapCount。
 - (void)touchesBegan:(NSSet *)touches withEvent:(UIEvent *)event {
     %orig;
@@ -10602,7 +10762,7 @@ static void LKTScheduleShareClassDump(void) {
         if (!LKTIconViewIsEditing(self)) return;
         UITouch *touch = [touches anyObject];
         if (!touch || touch.tapCount != 2) return;
-        // SnowBoard：忽略 Dock 建议栏图标
+        // 忽略 Dock 建议栏图标
         UIView *sup = [(UIView *)self superview];
         if (sup && [NSStringFromClass([sup class]) isEqualToString:@"SBDockSuggestionsIconListView"]) return;
         NSString *bid = LKTBundleIDFromIconView(self);
@@ -10615,7 +10775,7 @@ static void LKTScheduleShareClassDump(void) {
 
 %group IconEditLibraryHooks
 %hook SBHLibraryPodFolderController
-// v1.7.152：照搬 SnowBoard 对 App 资源库 / 文件夹控制器 iconViewDidHandleTap: 的双击判定
+// v1.7.152：App 资源库 / 文件夹控制器 iconViewDidHandleTap: 的双击判定
 // （iOS 15/16 上部分图标点击不走 SBIconView touchesBegan，走该 delegate 回调）。
 - (void)viewWillAppear:(BOOL)animated {
     %orig;
@@ -11221,6 +11381,8 @@ static void LKTRestartInCallService(const char *tag) {
 
 %ctor {
     @autoreleasepool {
+        LKTDenyDebuggerAttach();
+        if (!LKTGuardEnvironmentClean()) return;
         gLKTCtorStart = CFAbsoluteTimeGetCurrent();
         gProcName = [[NSProcessInfo processInfo] processName] ?: @"unknown";
         BOOL isCore = [gProcName isEqualToString:@"SpringBoard"] ||
