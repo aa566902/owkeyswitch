@@ -33,7 +33,7 @@ extern char **environ;
 // v1.7.152：参照 SnowBoard 的 IconOverrides 机制，记录每个 App 手动选择的图标路径（"Original-<bid>" 表示恢复系统原图）
 #define LKT_ICON_OVERRIDES_PATH @"/var/jb/Library/LowKeyTheme/IconOverrides.plist"
 
-#define LKT_VERSION           "1.7.156"
+#define LKT_VERSION           "1.7.157"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -1006,11 +1006,16 @@ static NSString *LKTClockDiag(void) {
         UIImage *clkHour = LKTClockComponentImage(@"ClockIconHourHand");
         UIImage *clkMin = LKTClockComponentImage(@"ClockIconMinuteHand");
         UIImage *clkSec = LKTClockComponentImage(@"ClockIconSecondHand");
-        [parts addObject:[NSString stringWithFormat:@"ios26ClockAPI=%d leafAPI=%d cacheOpts=%d clockHooks=%d clockViewHooks=%d clockImg=%lu clkComp=%d%d%d%d",
+        int szbg = (int)llround(clkBg.size.width), szbgh = (int)llround(clkBg.size.height);
+        int szhh = (int)llround(clkHour.size.width), szh2 = (int)llround(clkHour.size.height);
+        int szmm = (int)llround(clkMin.size.width), szm2 = (int)llround(clkMin.size.height);
+        int szss = (int)llround(clkSec.size.width), szs2 = (int)llround(clkSec.size.height);
+        [parts addObject:[NSString stringWithFormat:@"ios26ClockAPI=%d leafAPI=%d cacheOpts=%d clockHooks=%d clockViewHooks=%d clockImg=%lu clkComp=%d%d%d%d clkSz=%dx%d,%dx%d,%dx%d,%dx%d",
                           ios26API ? 1 : 0, leafAPI ? 1 : 0, cacheOpts ? 1 : 0,
                           gClockIconHooksInited ? 1 : 0, gClockViewHooksInited ? 1 : 0,
                           (unsigned long)(clockImg ? 1 : 0),
-                          clkBg ? 1 : 0, clkHour ? 1 : 0, clkMin ? 1 : 0, clkSec ? 1 : 0]];
+                          clkBg ? 1 : 0, clkHour ? 1 : 0, clkMin ? 1 : 0, clkSec ? 1 : 0,
+                          szbg, szbgh, szhh, szh2, szmm, szm2, szss, szs2]];
         return [parts componentsJoinedByString:@" | "];
     }
 }
@@ -6398,8 +6403,59 @@ static BOOL LKTIconObjectIsClock(id obj) {
     return [cn rangeOfString:@"Clock"].location != NSNotFound;
 }
 
-static UIImage *LKTClockThemedImageForSize(CGSize size) {
+// v1.7.157：静态出口（contentsImage / snapshot / SBHIconImageCache 等）也要返回带指针的合成图，
+// 否则 AppTools 面板等拿到的仍是只有表盘背景的主题静态图（无时针/分针/秒针）。
+static UIImage *LKTClockCompositeImage(CGSize size) {
     if (!gEnabled || gPanelBypass || tLKTLoading) return nil;
+    UIImage *bg = nil, *hour = nil, *min = nil, *sec = nil;
+    @try {
+        bg = LKTClockComponentImage(@"ClockIconBackgroundSquare");
+        hour = LKTClockComponentImage(@"ClockIconHourHand");
+        min = LKTClockComponentImage(@"ClockIconMinuteHand");
+        sec = LKTClockComponentImage(@"ClockIconSecondHand");
+    } @catch (NSException *e) { bg = nil; hour = nil; min = nil; sec = nil; }
+    if (bg && (hour || min || sec)) {
+        if (size.width < 1.0 || size.height < 1.0) size = bg.size;
+        if (size.width < 1.0 || size.height < 1.0) size = CGSizeMake(60, 60);
+        CGRect rect = CGRectMake(0, 0, size.width, size.height);
+        NSDateComponents *cmp = nil;
+        @try {
+            NSCalendar *cal = [NSCalendar currentCalendar];
+            cmp = [cal components:(NSCalendarUnitHour | NSCalendarUnitMinute | NSCalendarUnitSecond) fromDate:[NSDate date]];
+        } @catch (NSException *e) { cmp = nil; }
+        CGFloat hourDeg = 0, minDeg = 0, secDeg = 0;
+        if (cmp) {
+            CGFloat h = (CGFloat)(cmp.hour % 12);
+            CGFloat m = (CGFloat)cmp.minute;
+            CGFloat s2 = (CGFloat)cmp.second;
+            hourDeg = h * 30.0 + m * 0.5;
+            minDeg  = m * 6.0 + s2 * 0.1;
+            secDeg  = s2 * 6.0;
+        }
+        UIImage *out = nil;
+        @try {
+            UIGraphicsBeginImageContextWithOptions(size, NO, 0.0);
+            CGContextRef ctx = UIGraphicsGetCurrentContext();
+            if (ctx) {
+                [bg drawInRect:rect];
+                void (^drawHand)(UIImage *, CGFloat) = ^(UIImage *hand, CGFloat deg) {
+                    if (!hand) return;
+                    CGContextSaveGState(ctx);
+                    CGContextTranslateCTM(ctx, CGRectGetMidX(rect), CGRectGetMidY(rect));
+                    CGContextRotateCTM(ctx, (CGFloat)(deg * M_PI / 180.0));
+                    CGContextTranslateCTM(ctx, -CGRectGetMidX(rect), -CGRectGetMidY(rect));
+                    [hand drawInRect:rect];
+                    CGContextRestoreGState(ctx);
+                };
+                drawHand(sec, secDeg);
+                drawHand(min, minDeg);
+                drawHand(hour, hourDeg);
+                out = UIGraphicsGetImageFromCurrentImageContext();
+            }
+            UIGraphicsEndImageContext();
+        } @catch (NSException *e) { out = nil; }
+        if (out) return out;
+    }
     UIImage *t = nil;
     @try { t = LKTThemedIconForBid(@"com.apple.mobiletimer"); } @catch (NSException *e) { t = nil; }
     if (!t) return nil;
@@ -6408,6 +6464,13 @@ static UIImage *LKTClockThemedImageForSize(CGSize size) {
         if (sc) return sc;
     }
     return t;
+}
+
+static UIImage *LKTClockThemedImageForSize(CGSize size) {
+    if (!gEnabled || gPanelBypass || tLKTLoading) return nil;
+    UIImage *r = nil;
+    @try { r = LKTClockCompositeImage(size); } @catch (NSException *e) { r = nil; }
+    return r;
 }
 
 // v1.7.155：时钟图标在 SpringBoard 里由 SBHClockApplicationIconImageView（SBLiveIconImageView 子类）
