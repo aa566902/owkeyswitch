@@ -927,12 +927,20 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
 
 - (void)viewWillDisappear:(BOOL)animated {
     [super viewWillDisappear:animated];
-    LKTPanelBypass(NO);
 }
 
 - (void)viewDidDisappear:(BOOL)animated {
     [super viewDidDisappear:animated];
-    LKTPanelBypass(NO);
+    // 返回动画结束后再同步：如果根页面仍在栈内，继续保持面板绕过。
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        BOOL rootInStack = NO;
+        Class rootCls = NSClassFromString(@"LKTRootController");
+        for (UIViewController *vc in self.navigationController.viewControllers) {
+            if (rootCls && [vc isKindOfClass:rootCls]) { rootInStack = YES; break; }
+        }
+        if (!rootInStack) LKTPanelBypass(NO);
+    });
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
@@ -1097,12 +1105,18 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
 
 - (void)viewWillDisappear:(BOOL)animated {
     [super viewWillDisappear:animated];
-    LKTPanelBypass(NO);
 }
 
 - (void)viewDidDisappear:(BOOL)animated {
     [super viewDidDisappear:animated];
-    LKTPanelBypass(NO);
+    // 不在返回动画开始时关闭绕过，避免主题 hook 在滑动过程中重绘 Preferences。
+    // 只有本页面已经被弹出导航栈后，才恢复系统页面主题。
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        if (![self.navigationController.viewControllers containsObject:self]) {
+            LKTPanelBypass(NO);
+        }
+    });
 }
 
 - (void)loadState {
