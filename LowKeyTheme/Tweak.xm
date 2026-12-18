@@ -20,16 +20,6 @@
 #include <sys/wait.h>
 #include <sys/proc.h>
 #include <mach-o/dyld.h>
-#ifndef PT_DENY_ATTACH
-#define PT_DENY_ATTACH 31
-#endif
-#ifdef __cplusplus
-extern "C" {
-#endif
-extern int ptrace(int request, pid_t pid, caddr_t addr, int data);
-#ifdef __cplusplus
-}
-#endif
 #include <ctype.h>
 #include <stdlib.h>
 extern char **environ;
@@ -39,6 +29,7 @@ extern char **environ;
 static volatile uintptr_t gLKTGuardCanary = 0x4C4B5447;
 static BOOL gLKTGuardBlocked = NO;
 static BOOL gEnabled = NO;
+static BOOL gDiagEnabled = NO;
 
 static const unsigned char kLKTDecTok1[] = { 0x3C, 0x0B, 0xF1, 0xD3, 0xB7 };
 static const unsigned char kLKTDecTok2[] = { 0x5F, 0x22, 0x19, 0xEB, 0xD1, 0xA7, 0x82 };
@@ -164,29 +155,17 @@ static __attribute__((noinline)) BOOL LKTHasInjectedTools(void) {
     return NO;
 }
 
-// 防护总闸：检测到调试/注入环境时静默停用主题，不弹窗、不中断宿主进程。
-static __attribute__((noinline)) BOOL LKTGuardEnvironmentClean(void) {
-    if (gLKTGuardBlocked) return NO;
-    // 运行时常量校验收尾：内存被篡改时直接停用。
+// 被动安全检测：检测到调试/注入环境时仅关闭诊断输出（防止敏感信息泄露），
+// 不影响主题正常加载与显示，避免不同越狱环境下误判导致主题整体失效。
+static __attribute__((noinline)) void LKTSecurityCheckPassive(void) {
     volatile uintptr_t canary = gLKTGuardCanary;
-    BOOL bad = (canary != 0x4C4B5447);
+    if (canary != 0x4C4B5447) gLKTGuardBlocked = YES;
     @try {
-        bad = LKTIsDebuggerAttached() || LKTHasInjectedTools();
+        if (LKTIsDebuggerAttached() || LKTHasInjectedTools()) gLKTGuardBlocked = YES;
     } @catch (NSException *e) {
-        bad = YES;
+        // 忽略检测异常，保证正常功能
     }
-    if (bad) {
-        gLKTGuardBlocked = YES;
-        gEnabled = NO;
-        return NO;
-    }
-    return YES;
-}
-static void LKTDenyDebuggerAttach(void) {
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        ptrace(PT_DENY_ATTACH, 0, 0, 0);
-    });
+    if (gLKTGuardBlocked) gDiagEnabled = NO;
 }
 
 #define LKT_PREFS_ID   CFSTR("com.yg.lowkeytheme")
@@ -202,7 +181,7 @@ static void LKTDenyDebuggerAttach(void) {
 // v1.7.152：记录每个 App 手动选择的图标路径（"Original-<bid>" 表示恢复系统原图）
 #define LKT_ICON_OVERRIDES_PATH  LKTIconOverridesPathValue()
 
-#define LKT_VERSION           "1.7.159"
+#define LKT_VERSION           "1.7.160"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -242,7 +221,6 @@ static void LKTClearThemeImageCaches(void);
 static NSDictionary<NSString *, NSString *> *LKTFindBundleUIMap(NSString *bid);
 static BOOL LKTAllowsNonAppleBundle(NSString *bid);
 static NSDictionary<NSString *, NSString *> *gMaskIndex = nil;
-static BOOL          gDiagEnabled = NO;
 static BOOL          gExtraHooksInstalled = NO;
 static NSMutableArray<NSString *> *gHookedNames = nil;
 static NSMutableArray<NSString *> *gTrace = nil;
@@ -2090,7 +2068,7 @@ static void LKTWriteMirrorIndexCacheForContainer(NSString *container) {
 
 // ---------- 配置加载 ----------
 static void LKTLoadConfig(void) {
-    if (!LKTGuardEnvironmentClean()) { gEnabled = NO; return; }
+    LKTSecurityCheckPassive();
     CFAbsoluteTime tCfg0 = CFAbsoluteTimeGetCurrent();
     BOOL lktFastDone = LKTFastBootCacheLoad();
     if (!lktFastDone) {
@@ -11390,8 +11368,7 @@ static void LKTRestartInCallService(const char *tag) {
 
 %ctor {
     @autoreleasepool {
-        LKTDenyDebuggerAttach();
-        if (!LKTGuardEnvironmentClean()) return;
+        LKTSecurityCheckPassive();
         gLKTCtorStart = CFAbsoluteTimeGetCurrent();
         gProcName = [[NSProcessInfo processInfo] processName] ?: @"unknown";
         BOOL isCore = [gProcName isEqualToString:@"SpringBoard"] ||
