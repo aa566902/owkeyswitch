@@ -11158,8 +11158,12 @@ static void LKTSeparatorHandleAddedSubview(UIView *sub) {
 
 static void LKTSeparatorApplyToWindowsMain(BOOL enable) {
     @try {
-        UIApplication *app = [UIApplication sharedApplication];
-        NSArray<UIWindow *> *windows = app ? app.windows : nil;
+        NSMutableArray<UIWindow *> *windows = [NSMutableArray array];
+        for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
+            if ([sc isKindOfClass:[UIWindowScene class]]) {
+                [windows addObjectsFromArray:((UIWindowScene *)sc).windows];
+            }
+        }
         for (UIWindow *w in windows) {
             if (enable) LKTSeparatorHideInTree(w, NO, 0);
             else LKTSeparatorRestoreInTree(w, 0);
