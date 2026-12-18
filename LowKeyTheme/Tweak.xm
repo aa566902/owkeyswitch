@@ -30,8 +30,10 @@ extern char **environ;
 #define LKT_DIAG_DIR          @"/var/jb/Library/LowKeyTheme/diag"
 // 自定义图标（长按抖动后双击替换）
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
+// v1.7.152：参照 SnowBoard 的 IconOverrides 机制，记录每个 App 手动选择的图标路径（"Original-<bid>" 表示恢复系统原图）
+#define LKT_ICON_OVERRIDES_PATH @"/var/jb/Library/LowKeyTheme/IconOverrides.plist"
 
-#define LKT_VERSION           "1.7.151"
+#define LKT_VERSION           "1.7.152"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -2788,6 +2790,108 @@ static BOOL LKTThemeHasIconForBundle(NSString *bundleID) {
 }
 
 // ---------- 自定义图标：长按进入编辑后双击图标替换 ----------
+// ================= v1.7.152：图标覆盖（照搬 SnowBoard IconOverrides 逻辑） =================
+// SnowBoard 用 overrides 字典按 bundleID 记录手动选择的图标：
+//   - 普通路径：替换为该图标文件（主题内的某个变体图标）
+//   - "Original-<bid>"：恢复系统原图标（跳过主题/自定义替换）
+// 这里使用独立的 IconOverrides.plist 持久化，避免和主题索引缓存互相影响。
+static NSMutableDictionary<NSString *, NSString *> *gIconOverrides = nil; // bid.lowercase -> path/Original-bid
+static NSInteger gIconOverrideGen = 0;
+
+static void LKTLoadIconOverridesLocked(void) {
+    if (gIconOverrides) return;
+    gIconOverrides = [NSMutableDictionary dictionary];
+    @try {
+        NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:LKT_ICON_OVERRIDES_PATH];
+        if ([d isKindOfClass:[NSDictionary class]]) {
+            for (id k in d) {
+                id v = d[k];
+                if ([k isKindOfClass:[NSString class]] && [v isKindOfClass:[NSString class]] && ((NSString *)v).length) {
+                    gIconOverrides[((NSString *)k).lowercaseString] = v;
+                }
+            }
+        }
+    } @catch (NSException *e) { (void)e; }
+}
+
+static void LKTLoadIconOverrides(void) {
+    @synchronized([NSValue class]) { LKTLoadIconOverridesLocked(); }
+}
+
+static NSString *LKTIconOverridePathForBundle(NSString *bid) {
+    if (![bid isKindOfClass:[NSString class]] || bid.length == 0) return nil;
+    NSString *key = bid.lowercaseString;
+    @synchronized([NSValue class]) {
+        LKTLoadIconOverridesLocked();
+        return gIconOverrides[key];
+    }
+}
+
+static BOOL LKTIsOriginalIconOverride(NSString *p) {
+    return [p isKindOfClass:[NSString class]] && [p hasPrefix:@"Original-"];
+}
+
+static BOOL LKTSaveIconOverridesLocked(void) {
+    BOOL ok = NO;
+    @try {
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSString *dir = [LKT_ICON_OVERRIDES_PATH stringByDeletingLastPathComponent];
+        if (![fm fileExistsAtPath:dir]) {
+            [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:NULL];
+            chmod(dir.fileSystemRepresentation, 0755);
+        }
+        NSDictionary *dict = gIconOverrides ? [gIconOverrides copy] : @{};
+        NSData *data = [NSPropertyListSerialization dataWithPropertyList:dict
+                                                                  format:NSPropertyListBinaryFormat_v1_0
+                                                                 options:0 error:NULL];
+        if (!data) {
+            data = [NSPropertyListSerialization dataWithPropertyList:dict
+                                                              format:NSPropertyListXMLFormat_v1_0
+                                                             options:0 error:NULL];
+        }
+        if (data) {
+            ok = [data writeToFile:LKT_ICON_OVERRIDES_PATH atomically:YES];
+            if (ok) chmod(LKT_ICON_OVERRIDES_PATH.fileSystemRepresentation, 0644);
+        }
+    } @catch (NSException *e) { ok = NO; }
+    return ok;
+}
+
+// 覆盖变化后清掉所有按 bundle 缓存的结果图/路径，并让 masked: 缓存键换代号（旧图继续被 gImageKeep 持有，避免 UAF）
+static void LKTIconOverrideDidChange(NSString *bid) {
+    (void)bid;
+    gIconOverrideGen++;
+    @synchronized([NSValue class]) {
+        if (gIconResultCache) [gIconResultCache removeAllObjects];
+        if (gPathCache) [gPathCache removeAllObjects];
+        if (gAppIconPathCache) [gAppIconPathCache removeAllObjects];
+        if (gAltIconCache) [gAltIconCache removeAllObjects];
+    }
+    if (gImageCache) [gImageCache removeAllObjects];
+}
+
+static void LKTSetIconOverridePath(NSString *path, NSString *bid) {
+    if (![bid isKindOfClass:[NSString class]] || bid.length == 0) return;
+    NSString *key = bid.lowercaseString;
+    @synchronized([NSValue class]) {
+        LKTLoadIconOverridesLocked();
+        if (!gIconOverrides) gIconOverrides = [NSMutableDictionary dictionary];
+        if (path.length == 0) [gIconOverrides removeObjectForKey:key];
+        else gIconOverrides[key] = path;
+        LKTSaveIconOverridesLocked();
+    }
+    LKTIconOverrideDidChange(bid);
+}
+
+// 按 bundleID 取最终生效的图标路径（覆盖优先；Original- 返回 nil 表示绕过主题）。
+static NSString *LKTIconfFileOverridePath(NSString *bid) {
+    NSString *ov = LKTIconOverridePathForBundle(bid);
+    if (!ov) return nil;
+    if (LKTIsOriginalIconOverride(ov)) return nil;
+    if ([[NSFileManager defaultManager] fileExistsAtPath:ov]) return ov;
+    return nil;
+}
+
 // 只读取本插件自己维护的 CustomIcons 目录。
 static NSString *LKTCustomIconPathForBundle(NSString *bundleID) {
     if (![bundleID isKindOfClass:[NSString class]] || bundleID.length == 0) return nil;
@@ -2818,6 +2922,33 @@ static UIImage *LKTIconForBundle(NSString *bundleID) {
     id cached = nil;
     @synchronized([NSValue class]) { cached = gIconResultCache[key]; }
     if (cached) return [cached isKindOfClass:[UIImage class]] ? (UIImage *)cached : nil;
+
+    // v1.7.152：SnowBoard IconOverrides —— 手动选过的图标优先于主题默认图标。
+    // "Original-<bid>" 表示用户选择恢复系统原图（直接返回 nil，连自定义图标也跳过）。
+    NSString *ovPath = LKTIconOverridePathForBundle(bundleID);
+    if (ovPath) {
+        if (LKTIsOriginalIconOverride(ovPath)) {
+            @synchronized([NSValue class]) {
+                if (!gIconResultCache) gIconResultCache = [NSMutableDictionary dictionary];
+                gIconResultCache[key] = [NSNull null];
+            }
+            LKTNoteIconReq(key, NO);
+            return nil;
+        }
+        if ([[NSFileManager defaultManager] fileExistsAtPath:ovPath]) {
+            UIImage *ovImg = LKTLoadImageAtPath(ovPath, YES);
+            if (ovImg) {
+                @synchronized([NSValue class]) {
+                    if (!gIconResultCache) gIconResultCache = [NSMutableDictionary dictionary];
+                    if (gIconResultCache.count > 3000) [gIconResultCache removeAllObjects];
+                    gIconResultCache[key] = ovImg;
+                }
+                LKTNoteIconReq(key, YES);
+                gIconHits++;
+                return ovImg;
+            }
+        }
+    }
 
     // v1.7.38：自定义图标优先于主题图标（即使当前没启用任何主题也生效）。
     NSString *customPath = LKTCustomIconPathForBundle(bundleID);
@@ -2972,6 +3103,67 @@ static NSArray<NSString *> *LKTAltIconPathsForBundle(NSString *bundleID) {
         gAltIconCache[bundleID.lowercaseString] = out;
     }
     return out ?: @[];
+}
+
+// v1.7.152：SnowBoard allIconPaths —— 扫描所有已启用主题里的全部图标文件（供“全部图标”页）
+static NSArray<NSString *> *LKTAllThemeIconPaths(void) {
+    @synchronized([NSValue class]) {
+        NSArray *c = gAltIconCache[@"__lkt_all_theme_icons__"];
+        if ([c isKindOfClass:[NSArray class]]) return c;
+    }
+    NSMutableArray<NSString *> *result = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    @try {
+        NSFileManager *fm = [NSFileManager defaultManager];
+        for (NSString *root in gThemeRoots) {
+            for (NSString *sub in @[@"IconBundles", @"Icons"]) {
+                NSString *dir = [root stringByAppendingPathComponent:sub];
+                NSArray<NSString *> *files = [fm contentsOfDirectoryAtPath:dir error:NULL];
+                for (NSString *f in files) {
+                    @autoreleasepool {
+                        if (f.length == 0 || [f hasPrefix:@"."]) continue;
+                        NSString *ext = f.pathExtension.lowercaseString;
+                        if (![ext isEqualToString:@"png"] && ![ext isEqualToString:@"jpg"] && ![ext isEqualToString:@"jpeg"]) continue;
+                        if (LKTIsGenericMaskName(f)) continue;
+                        NSString *full = [dir stringByAppendingPathComponent:f];
+                        BOOL isDir = NO;
+                        if (![fm fileExistsAtPath:full isDirectory:&isDir] || isDir) continue;
+                        if (![seen containsObject:full]) { [seen addObject:full]; [result addObject:full]; }
+                    }
+                }
+            }
+        }
+        [result sortUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
+            return [a.lastPathComponent caseInsensitiveCompare:b.lastPathComponent];
+        }];
+    } @catch (NSException *e) { (void)e; }
+    NSArray *out = [result copy] ?: @[];
+    @synchronized([NSValue class]) {
+        if (!gAltIconCache) gAltIconCache = [NSMutableDictionary dictionary];
+        gAltIconCache[@"__lkt_all_theme_icons__"] = out;
+    }
+    return out;
+}
+
+// 取 App 显示名（用于图标替换面板标题）
+static NSString *LKTAppDisplayNameForBundle(NSString *bid) {
+    if (![bid isKindOfClass:[NSString class]] || bid.length == 0) return @"";
+    NSString *name = nil;
+    @try {
+        Class LSCls = NSClassFromString(@"LSApplicationProxy");
+        if (LSCls) {
+            SEL sp = NSSelectorFromString(@"applicationProxyForIdentifier:");
+            if ([LSCls respondsToSelector:sp]) {
+                id proxy = ((id (*)(id, SEL, id))objc_msgSend)((id)LSCls, sp, bid);
+                for (NSString *sn in @[@"localizedShortName", @"localizedName"]) {
+                    if (!proxy || ![proxy respondsToSelector:NSSelectorFromString(sn)]) continue;
+                    id v = ((id (*)(id, SEL))objc_msgSend)(proxy, NSSelectorFromString(sn));
+                    if ([v isKindOfClass:[NSString class]] && ((NSString *)v).length) { name = (NSString *)v; break; }
+                }
+            }
+        }
+    } @catch (NSException *e) { (void)e; }
+    return name.length ? name : bid;
 }
 
 // ---------- 主题 UI 图片按名称查找 ----------
@@ -4862,7 +5054,7 @@ static UIImage *LKTThemedIconForBid(NSString *bid) {
     if (!themed) return nil;
     LKTStat(@"icon.themed", YES);
     LKTShareThemeTrace(bid);
-    NSString *mk = [@"masked:" stringByAppendingString:(bid.lowercaseString ?: @"")];
+    NSString *mk = [NSString stringWithFormat:@"masked:%ld:%@", (long)gIconOverrideGen, bid.lowercaseString ?: @""];
     // v1.7.82：通知图标在后台队列取图，和主线程缓存读写并发，这里加锁避免字典竞态
     @synchronized([NSValue class]) {
         id c = gImageKeep ? gImageKeep[mk] : nil;
@@ -4907,7 +5099,7 @@ static UIImage *LKTThemedIconForBidUnrestricted(NSString *bid) {
     if (LKTAppToolsHasCustomIconForBid(bid)) return nil;
     UIImage *themed = LKTIconForBundle(bid);
     if (!themed) return nil;
-    NSString *mk = [@"maskedA:" stringByAppendingString:(bid.lowercaseString ?: @"")];
+    NSString *mk = [NSString stringWithFormat:@"maskedA:%ld:%@", (long)gIconOverrideGen, bid.lowercaseString ?: @""];
     @synchronized([NSValue class]) {
         id c = gImageKeep ? gImageKeep[mk] : nil;
         if (c) return [c isKindOfClass:[UIImage class]] ? (UIImage *)c : nil;
@@ -5509,13 +5701,27 @@ static UIImage *LKTSquareIconImage(UIImage *src, CGFloat side) {
     return out;
 }
 
-@interface LKTIconEditHelper : NSObject <UIGestureRecognizerDelegate, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout>
+@interface LKTIconEditHelper : NSObject <UICollectionViewDataSource, UICollectionViewDelegateFlowLayout, UISearchBarDelegate>
 @property (nonatomic, copy) NSString *pendingBundleID;
-@property (nonatomic, copy) NSArray<NSString *> *altIconPaths;
+@property (nonatomic, copy) NSArray<NSString *> *altIconPaths;   // 当前 App 可用主题图标
+@property (nonatomic, copy) NSArray<NSString *> *allThemePaths;  // 主题内全部图标（懒加载）
+@property (nonatomic, copy) NSArray<NSString *> *displayPaths;   // 当前显示（全部图标搜索过滤后）
+@property (nonatomic, assign) NSInteger pickerMode;              // 0 应用图标 1 全部图标
+@property (nonatomic, assign) BOOL loadingAllIcons;
+@property (nonatomic, assign) CGFloat cellSide;
 @property (nonatomic, strong) UIViewController *altPickerVC;
+@property (nonatomic, strong) UICollectionView *altCollectionView;
+@property (nonatomic, strong) UISegmentedControl *altSegment;
+@property (nonatomic, strong) UISearchBar *altSearchBar;
+@property (nonatomic, strong) UILabel *altStatusLabel;
 + (instancetype)shared;
-- (void)handleDoubleTap:(UITapGestureRecognizer *)gr;
+- (void)openIconPickerForBundle:(NSString *)bid;
 - (void)presentAltIconPickerForBundle:(NSString *)bid;
+- (void)presentPickerForBundle:(NSString *)bid;
+- (void)applyIconPath:(NSString *)path forBundle:(NSString *)bid;
+- (void)saveIconImage:(UIImage *)image forBundle:(NSString *)bid;
+- (void)removeCustomIconForBundle:(NSString *)bid;
+- (void)showAlertTitle:(NSString *)title message:(NSString *)message;
 @end
 
 @implementation LKTIconEditHelper
@@ -5538,159 +5744,337 @@ static UIImage *LKTSquareIconImage(UIImage *src, CGFloat side) {
     });
 }
 
-- (void)handleDoubleTap:(UITapGestureRecognizer *)gr {
-    if (!gEnabled || gPanelBypass) return;
-    UIView *v = gr.view;
-    if (!v) return;
-    BOOL editing = NO;
-    @try {
-        if ([v respondsToSelector:@selector(isEditing)]) {
-            editing = ((BOOL (*)(id, SEL))objc_msgSend)(v, @selector(isEditing));
-        }
-    } @catch (NSException *e) { editing = NO; }
-    if (!editing) return;
-    NSString *bid = nil;
-    @try {
-        id icon = nil;
-        if ([v respondsToSelector:@selector(icon)]) {
-            icon = ((id (*)(id, SEL))objc_msgSend)(v, @selector(icon));
-        }
-        bid = LKTBundleIDForIcon(icon);
-    } @catch (NSException *e) { bid = nil; }
+// v1.7.152：照搬 SnowBoard 的双击入口——编辑（抖动）模式下双击图标，打开图标选择面板。
+// 原先挂在 setEditing:animated: 上的手势在 iOS 17+ 上不可靠（系统图标视图的手势识别会抢触摸），
+// SnowBoard 的做法是直接 hook SBIconView -touchesBegan:withEvent:，读取 touch.tapCount==2。
+- (void)openIconPickerForBundle:(NSString *)bid {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self openIconPickerForBundle:bid]; });
+        return;
+    }
+    if (!bid.length) return;
+    // SnowBoard 再次双击时收起已打开的面板
+    if (self.altPickerVC) {
+        [self dismissAltPicker];
+        return;
+    }
+    [self presentAltIconPickerForBundle:bid];
+}
+
+- (void)presentAltIconPickerForBundle:(NSString *)bid {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self presentAltIconPickerForBundle:bid]; });
+        return;
+    }
     if (!bid.length) return;
     UIViewController *top = LKTIconEditTopViewController();
     if (!top) return;
-    // v1.7.48：AppTools 的功能面板/图标编辑器弹出时不叠加我们的换图标弹窗，避免两层 UI 争抢
-    NSString *topCls = NSStringFromClass([top class]);
-    if ([topCls hasPrefix:@"AT"] || [topCls.lowercaseString rangeOfString:@"apptool"].location != NSNotFound) return;
-    BOOL hasCustom = (LKTCustomIconPathForBundle(bid) != nil);
-    NSArray<NSString *> *alts = LKTAltIconPathsForBundle(bid);
-    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"自定义图标"
-                                                                   message:bid
-                                                            preferredStyle:UIAlertControllerStyleActionSheet];
     __weak typeof(self) weakSelf = self;
-    // v1.7.98：首选列出当前主题里该 App 的可用图标
-    if (alts.count > 0) {
-        [sheet addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"从主题图标选择 (%lu)", (unsigned long)alts.count]
-                                                  style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-            [weakSelf presentAltIconPickerForBundle:bid];
-        }]];
+    NSArray<NSString *> *paths = LKTAltIconPathsForBundle(bid);
+    // 当前覆盖若是自定义/别的路径也展示为候选，避免无法回到已选图标
+    NSString *ov = LKTIconOverridePathForBundle(bid);
+    if (ov.length && !LKTIsOriginalIconOverride(ov) && [[NSFileManager defaultManager] fileExistsAtPath:ov] &&
+        ![paths containsObject:ov]) {
+        NSMutableArray<NSString *> *m = [paths mutableCopy];
+        [m insertObject:ov atIndex:0];
+        paths = [m copy];
     }
-    [sheet addAction:[UIAlertAction actionWithTitle:@"从相册选择图标" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        [weakSelf presentPickerForBundle:bid];
-    }]];
-    if (hasCustom) {
-        [sheet addAction:[UIAlertAction actionWithTitle:@"恢复默认图标" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
-            [weakSelf removeCustomIconForBundle:bid];
-        }]];
+    self.pendingBundleID = bid;
+    self.altIconPaths = paths ?: @[];
+    self.allThemePaths = nil;
+    self.displayPaths = nil;
+    self.pickerMode = 0;
+    self.loadingAllIcons = NO;
+
+    CGFloat w = [UIScreen mainScreen].bounds.size.width;
+    CGFloat cellSide = floor((w - 32.0 - 3.0 * 10.0) / 4.0);
+    if (cellSide < 44.0) cellSide = 44.0;
+    self.cellSide = cellSide;
+
+    UIViewController *vc = [[UIViewController alloc] init];
+    vc.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    NSString *appName = LKTAppDisplayNameForBundle(bid);
+    vc.title = @"替换图标";
+    vc.navigationItem.title = appName.length ? appName : @"替换图标";
+    UIBarButtonItem *cancel = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemCancel
+                                                                            target:self action:@selector(dismissAltPicker)];
+    vc.navigationItem.leftBarButtonItem = cancel;
+
+    UISearchBar *sb = [[UISearchBar alloc] init];
+    sb.translatesAutoresizingMaskIntoConstraints = NO;
+    sb.placeholder = @"搜索主题图标名称";
+    sb.delegate = self;
+    sb.hidden = YES;
+    [vc.view addSubview:sb];
+
+    UILabel *status = [[UILabel alloc] init];
+    status.translatesAutoresizingMaskIntoConstraints = NO;
+    status.font = [UIFont systemFontOfSize:12];
+    status.textColor = [UIColor secondaryLabelColor];
+    status.textAlignment = NSTextAlignmentCenter;
+    status.numberOfLines = 0;
+    status.text = [NSString stringWithFormat:@"共 %lu 个可用图标（第一项为系统默认图标）", (unsigned long)self.altIconPaths.count];
+    [vc.view addSubview:status];
+
+    UISegmentedControl *seg = [[UISegmentedControl alloc] initWithItems:@[@"应用图标", @"全部图标", @"相册"]];
+    seg.translatesAutoresizingMaskIntoConstraints = NO;
+    seg.selectedSegmentIndex = 0;
+    [seg addTarget:self action:@selector(segmentChanged:) forControlEvents:UIControlEventValueChanged];
+    [vc.view addSubview:seg];
+
+    UICollectionViewFlowLayout *layout = [[UICollectionViewFlowLayout alloc] init];
+    layout.itemSize = CGSizeMake(cellSide, cellSide + 20.0);
+    layout.minimumLineSpacing = 12.0;
+    layout.minimumInteritemSpacing = 10.0;
+    layout.sectionInset = UIEdgeInsetsMake(10.0, 16.0, 10.0, 16.0);
+    UICollectionView *cv = [[UICollectionView alloc] initWithFrame:CGRectZero collectionViewLayout:layout];
+    cv.translatesAutoresizingMaskIntoConstraints = NO;
+    cv.backgroundColor = [UIColor clearColor];
+    cv.alwaysBounceVertical = YES;
+    cv.dataSource = self;
+    cv.delegate = self;
+    [cv registerClass:[UICollectionViewCell class] forCellWithReuseIdentifier:@"LKTAltIconCell"];
+    [vc.view addSubview:cv];
+
+    UILayoutGuide *safe = vc.view.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [sb.topAnchor constraintEqualToAnchor:safe.topAnchor],
+        [sb.leadingAnchor constraintEqualToAnchor:vc.view.leadingAnchor],
+        [sb.trailingAnchor constraintEqualToAnchor:vc.view.trailingAnchor],
+        [status.topAnchor constraintEqualToAnchor:sb.bottomAnchor constant:2.0],
+        [status.leadingAnchor constraintEqualToAnchor:vc.view.leadingAnchor constant:16.0],
+        [status.trailingAnchor constraintEqualToAnchor:vc.view.trailingAnchor constant:-16.0],
+        [cv.topAnchor constraintEqualToAnchor:status.bottomAnchor constant:2.0],
+        [cv.leadingAnchor constraintEqualToAnchor:vc.view.leadingAnchor],
+        [cv.trailingAnchor constraintEqualToAnchor:vc.view.trailingAnchor],
+        [cv.bottomAnchor constraintEqualToAnchor:seg.topAnchor constant:-6.0],
+        [seg.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:16.0],
+        [seg.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-16.0],
+        [seg.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-8.0],
+        [seg.heightAnchor constraintEqualToConstant:36.0],
+    ]];
+
+    self.altSearchBar = sb;
+    self.altStatusLabel = status;
+    self.altSegment = seg;
+    self.altCollectionView = cv;
+
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
+    nav.modalPresentationStyle = UIModalPresentationFullScreen;
+    self.altPickerVC = nav;
+    @try { [top presentViewController:nav animated:YES completion:nil]; } @catch (NSException *e) {
+        self.altPickerVC = nil;
+        (void)weakSelf;
+        [self showAlertTitle:@"打开图标面板失败" message:e.reason ?: @"未知错误"];
     }
-    [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    sheet.popoverPresentationController.sourceView = v;
-    sheet.popoverPresentationController.sourceRect = v.bounds;
-    @try { [top presentViewController:sheet animated:YES completion:nil]; } @catch (NSException *e) { (void)e; }
-}
-
-// v1.7.98：「自定义图标」网格面板——列出主题里该 App 的所有图标变体
-- (void)presentAltIconPickerForBundle:(NSString *)bid {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (!bid.length) return;
-        UIViewController *top = LKTIconEditTopViewController();
-        if (!top) return;
-        NSArray *paths = LKTAltIconPathsForBundle(bid);
-        if (paths.count == 0) {
-            [self showAlertTitle:@"无可用主题图标" message:@"当前主题里没有这个 App 的图标"];
-            return;
-        }
-        @try {
-            self.pendingBundleID = bid;
-            self.altIconPaths = paths;
-
-            UIViewController *vc = [[UIViewController alloc] init];
-            vc.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
-            vc.title = @"自定义图标";
-            vc.navigationItem.title = @"自定义图标";
-
-            CGFloat w = [UIScreen mainScreen].bounds.size.width;
-            UICollectionViewFlowLayout *layout = [[UICollectionViewFlowLayout alloc] init];
-            CGFloat cell = floor((w - 40 - 3 * 12) / 4.0);
-            layout.itemSize = CGSizeMake(cell, cell + 26);
-            layout.minimumLineSpacing = 14;
-            layout.minimumInteritemSpacing = 12;
-            layout.sectionInset = UIEdgeInsetsMake(16, 20, 16, 20);
-            UICollectionView *cv = [[UICollectionView alloc] initWithFrame:CGRectZero collectionViewLayout:layout];
-            cv.translatesAutoresizingMaskIntoConstraints = NO;
-            cv.backgroundColor = [UIColor clearColor];
-            cv.dataSource = self;
-            cv.delegate = self;
-            [cv registerClass:[UICollectionViewCell class] forCellWithReuseIdentifier:@"LKTAltIconCell"];
-            [vc.view addSubview:cv];
-            [NSLayoutConstraint activateConstraints:@[
-                [cv.topAnchor constraintEqualToAnchor:vc.view.topAnchor],
-                [cv.bottomAnchor constraintEqualToAnchor:vc.view.bottomAnchor],
-                [cv.leadingAnchor constraintEqualToAnchor:vc.view.leadingAnchor],
-                [cv.trailingAnchor constraintEqualToAnchor:vc.view.trailingAnchor],
-            ]];
-
-            // 取消按钮
-            UIBarButtonItem *cancel = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemCancel
-                                                                                    target:self action:@selector(dismissAltPicker)];
-            vc.navigationItem.leftBarButtonItem = cancel;
-
-            UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
-            self.altPickerVC = nav;
-            [top presentViewController:nav animated:YES completion:nil];
-        } @catch (NSException *e) {
-            [self showAlertTitle:@"打开图标面板失败" message:e.reason ?: @"未知错误"];
-        }
-    });
 }
 
 - (void)dismissAltPicker {
-    @try {
-        [self.altPickerVC dismissViewControllerAnimated:YES completion:nil];
-    } @catch (NSException *e) { (void)e; }
+    UIViewController *vc = self.altPickerVC;
     self.altPickerVC = nil;
+    self.altCollectionView = nil;
+    self.altSegment = nil;
+    self.altSearchBar = nil;
+    self.altStatusLabel = nil;
+    self.pendingBundleID = nil;
+    if (vc) {
+        @try { [vc dismissViewControllerAnimated:YES completion:nil]; } @catch (NSException *e) { (void)e; }
+    }
+}
+
+- (void)segmentChanged:(UISegmentedControl *)seg {
+    NSInteger idx = seg.selectedSegmentIndex;
+    if (idx == 2) {
+        // 相册：保持原页签，弹出系统相册选择器
+        seg.selectedSegmentIndex = self.pickerMode;
+        if (self.pendingBundleID.length) [self presentPickerForBundle:self.pendingBundleID];
+        return;
+    }
+    self.pickerMode = idx;
+    self.altSearchBar.hidden = (idx == 0);
+    if (idx == 0) {
+        self.altSearchBar.text = @"";
+        [self.altSearchBar resignFirstResponder];
+        self.altStatusLabel.text = [NSString stringWithFormat:@"共 %lu 个可用图标（第一项为系统默认图标）", (unsigned long)self.altIconPaths.count];
+        [self.altCollectionView reloadData];
+        return;
+    }
+    // 全部图标：懒加载一次
+    if (self.allThemePaths) {
+        [self filterAllIcons];
+        return;
+    }
+    if (self.loadingAllIcons) return;
+    self.loadingAllIcons = YES;
+    self.displayPaths = @[];
+    self.altStatusLabel.text = @"正在加载全部图标…";
+    [self.altCollectionView reloadData];
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSArray<NSString *> *all = LKTAllThemeIconPaths();
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            if (!strongSelf || !strongSelf.altPickerVC) return;
+            strongSelf.loadingAllIcons = NO;
+            strongSelf.allThemePaths = all ?: @[];
+            if (strongSelf.pickerMode == 1) [strongSelf filterAllIcons];
+        });
+    });
+}
+
+- (void)filterAllIcons {
+    NSArray<NSString *> *all = self.allThemePaths ?: @[];
+    NSString *q = [self.altSearchBar.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]].lowercaseString;
+    if (q.length == 0) {
+        self.displayPaths = all;
+    } else {
+        NSMutableArray<NSString *> *filtered = [NSMutableArray array];
+        for (NSString *p in all) {
+            if ([p.lastPathComponent.lowercaseString rangeOfString:q].location != NSNotFound) [filtered addObject:p];
+        }
+        self.displayPaths = [filtered copy];
+    }
+    self.altStatusLabel.text = [NSString stringWithFormat:@"共 %lu 个主题图标（可搜索名称）", (unsigned long)self.displayPaths.count];
+    [self.altCollectionView reloadData];
+}
+
+- (void)searchBar:(UISearchBar *)searchBar textDidChange:(NSString *)searchText {
+    if (self.pickerMode == 1) [self filterAllIcons];
+}
+
+- (void)searchBarSearchButtonClicked:(UISearchBar *)searchBar {
+    [searchBar resignFirstResponder];
 }
 
 - (NSInteger)collectionView:(UICollectionView *)collectionView numberOfItemsInSection:(NSInteger)section {
-    return self.altIconPaths.count;
+    if (self.pickerMode == 1) return (NSInteger)self.displayPaths.count;
+    return (NSInteger)self.altIconPaths.count + 1; // 第 0 项：系统默认图标
 }
 
 - (UICollectionViewCell *)collectionView:(UICollectionView *)cv cellForItemAtIndexPath:(NSIndexPath *)indexPath {
     UICollectionViewCell *cell = [cv dequeueReusableCellWithReuseIdentifier:@"LKTAltIconCell" forIndexPath:indexPath];
     @try {
         for (UIView *v in cell.contentView.subviews) [v removeFromSuperview];
-        NSString *p = self.altIconPaths[indexPath.item];
-        UIImage *img = LKTLoadImageAtPath(p, YES);
-        UIImageView *iv = [[UIImageView alloc] initWithImage:img];
+        BOOL isOriginal = (self.pickerMode == 0 && indexPath.item == 0);
+        NSString *path = nil;
+        NSString *label = @"默认图标";
+        if (!isOriginal) {
+            if (self.pickerMode == 1) {
+                if (indexPath.item < (NSInteger)self.displayPaths.count) path = self.displayPaths[indexPath.item];
+            } else {
+                NSInteger idx = indexPath.item - 1;
+                if (idx >= 0 && idx < (NSInteger)self.altIconPaths.count) path = self.altIconPaths[idx];
+            }
+            label = path.length ? path.lastPathComponent.stringByDeletingPathExtension : @"";
+        }
+        CGFloat side = self.cellSide > 0 ? self.cellSide : 60.0;
+        UIImageView *iv = [[UIImageView alloc] init];
+        iv.translatesAutoresizingMaskIntoConstraints = NO;
         iv.contentMode = UIViewContentModeScaleAspectFit;
-        iv.frame = CGRectMake(0, 0, cell.contentView.bounds.size.width, cell.contentView.bounds.size.width);
-        iv.autoresizingMask = UIViewAutoresizingFlexibleWidth;
         iv.layer.cornerRadius = 12;
         iv.layer.masksToBounds = YES;
+        if (isOriginal) {
+            iv.backgroundColor = [UIColor tertiarySystemFillColor];
+            iv.contentMode = UIViewContentModeCenter;
+            iv.tintColor = [UIColor secondaryLabelColor];
+            iv.image = [UIImage systemImageNamed:@"app.dashed"] ?: [UIImage systemImageNamed:@"app"];
+            iv.layer.borderWidth = 1.0;
+            iv.layer.borderColor = [UIColor separatorColor].CGColor;
+        } else {
+            iv.image = path.length ? LKTLoadImageAtPath(path, YES) : nil;
+        }
         [cell.contentView addSubview:iv];
-        UILabel *name = [[UILabel alloc] initWithFrame:CGRectMake(0, cell.contentView.bounds.size.width,
-                                                                   cell.contentView.bounds.size.width, 24)];
-        name.text = p.lastPathComponent.stringByDeletingPathExtension;
+        UILabel *name = [[UILabel alloc] init];
+        name.translatesAutoresizingMaskIntoConstraints = NO;
+        name.text = label;
         name.font = [UIFont systemFontOfSize:10];
         name.textAlignment = NSTextAlignmentCenter;
         name.textColor = [UIColor labelColor];
-        name.lineBreakMode = NSLineBreakByTruncatingTail;
-        name.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+        name.lineBreakMode = NSLineBreakByTruncatingMiddle;
         [cell.contentView addSubview:name];
+        [NSLayoutConstraint activateConstraints:@[
+            [iv.topAnchor constraintEqualToAnchor:cell.contentView.topAnchor constant:2.0],
+            [iv.centerXAnchor constraintEqualToAnchor:cell.contentView.centerXAnchor],
+            [iv.widthAnchor constraintEqualToConstant:side],
+            [iv.heightAnchor constraintEqualToConstant:side],
+            [name.topAnchor constraintEqualToAnchor:iv.bottomAnchor constant:2.0],
+            [name.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor],
+            [name.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor],
+            [name.heightAnchor constraintEqualToConstant:14.0],
+        ]];
+        // 当前生效的图标加高亮边框
+        NSString *ov = LKTIconOverridePathForBundle(self.pendingBundleID);
+        BOOL selected = NO;
+        if (isOriginal) selected = LKTIsOriginalIconOverride(ov);
+        else if (path.length) {
+            if (ov.length && [ov isEqualToString:path]) selected = YES;
+            else if (!ov.length && [path isEqualToString:gIconIndex[self.pendingBundleID.lowercaseString] ?: @""]) selected = YES;
+        }
+        iv.layer.borderWidth = selected ? 2.5 : (isOriginal ? 1.0 : 0.0);
+        iv.layer.borderColor = (selected ? [UIColor systemBlueColor] : [UIColor separatorColor]).CGColor;
     } @catch (NSException *e) { (void)e; }
     return cell;
 }
 
 - (void)collectionView:(UICollectionView *)cv didSelectItemAtIndexPath:(NSIndexPath *)indexPath {
-    NSString *p = nil;
-    @try { p = self.altIconPaths[indexPath.item]; } @catch (NSException *e) { (void)e; }
     NSString *bid = self.pendingBundleID;
-    [self dismissAltPicker];
-    if (!p || !bid.length) return;
-    UIImage *img = LKTLoadImageAtPath(p, YES);
+    if (!bid.length) return;
+    if (self.pickerMode == 0 && indexPath.item == 0) {
+        [self applyIconPath:[@"Original-" stringByAppendingString:bid] forBundle:bid];
+        return;
+    }
+    NSString *path = nil;
+    if (self.pickerMode == 1) {
+        if (indexPath.item < (NSInteger)self.displayPaths.count) path = self.displayPaths[indexPath.item];
+    } else {
+        NSInteger idx = indexPath.item - 1;
+        if (idx >= 0 && idx < (NSInteger)self.altIconPaths.count) path = self.altIconPaths[idx];
+    }
+    if (path.length) [self applyIconPath:path forBundle:bid];
+}
+
+// 删除旧版自定义图标文件（恢复默认/切主题图标时避免残留覆盖）
+- (void)deleteLegacyCustomIconForBundle:(NSString *)bid {
+    if (!bid.length) return;
+    @try {
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSArray<NSString *> *suffixes = @[@"@3x.png", @"@2x.png", @".png", @".jpg", @".jpeg"];
+        for (NSString *name in @[bid, bid.lowercaseString]) {
+            for (NSString *suf in suffixes) {
+                NSString *p = [LKT_CUSTOM_ICONS_DIR stringByAppendingPathComponent:[name stringByAppendingString:suf]];
+                if ([fm fileExistsAtPath:p]) [fm removeItemAtPath:p error:NULL];
+            }
+        }
+    } @catch (NSException *e) { (void)e; }
+}
+
+// v1.7.152：应用选择（SnowBoard updateToImagePath: 的等价实现）
+- (void)applyIconPath:(NSString *)path forBundle:(NSString *)bid {
+    if (!path.length || !bid.length) return;
+    if (LKTIsOriginalIconOverride(path)) {
+        [self deleteLegacyCustomIconForBundle:bid];
+        LKTSetIconOverridePath(path, bid);
+    } else {
+        if (![[NSFileManager defaultManager] fileExistsAtPath:path]) {
+            [self showAlertTitle:@"无法应用图标" message:@"图标文件不存在或无法读取"];
+            return;
+        }
+        NSString *defPath = gIconIndex[bid.lowercaseString];
+        if (defPath && [defPath isEqualToString:path]) {
+            // 选回主题默认图标 → 移除 override，保持覆盖表干净
+            LKTSetIconOverridePath(nil, bid);
+        } else {
+            LKTSetIconOverridePath(path, bid);
+        }
+        [self deleteLegacyCustomIconForBundle:bid];
+    }
     dispatch_async(dispatch_get_main_queue(), ^{
-        [self saveIconImage:img forBundle:bid];
+        LKTRefreshDesktopIcons();
+        notify_post("com.apple.LaunchServices.applicationIconChanged");
+        [self dismissAltPicker];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [self showAlertTitle:@"图标已更换" message:[NSString stringWithFormat:@"%@ 的桌面图标已更新", LKTAppDisplayNameForBundle(bid)]];
+        });
     });
 }
 
@@ -5732,7 +6116,6 @@ static UIImage *LKTSquareIconImage(UIImage *src, CGFloat side) {
         ((void (*)(id, SEL, BOOL, id))objc_msgSend)(picker, sel_registerName("dismissViewControllerAnimated:completion:"), YES, nil);
     } @catch (NSException *e) { (void)e; }
     NSString *bid = self.pendingBundleID;
-    self.pendingBundleID = nil;
     if (!results.count || !bid.length) return;
     NSItemProvider *provider = nil;
     @try {
@@ -5786,8 +6169,13 @@ static UIImage *LKTSquareIconImage(UIImage *src, CGFloat side) {
         }
     } @catch (NSException *e) { ok = NO; }
     if (ok) {
+        LKTSetIconOverridePath(path, bid);
         LKTRefreshDesktopIcons();
-        [self showAlertTitle:@"图标已更换" message:[NSString stringWithFormat:@"%@ 的桌面图标已更新", bid]];
+        notify_post("com.apple.LaunchServices.applicationIconChanged");
+        [self dismissAltPicker];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [self showAlertTitle:@"图标已更换" message:[NSString stringWithFormat:@"%@ 的桌面图标已更新", LKTAppDisplayNameForBundle(bid)]];
+        });
     } else {
         [self showAlertTitle:@"替换失败" message:@"写入图标文件失败，请检查 /var/jb 空间与目录权限"];
     }
@@ -5795,47 +6183,33 @@ static UIImage *LKTSquareIconImage(UIImage *src, CGFloat side) {
 
 - (void)removeCustomIconForBundle:(NSString *)bid {
     if (!bid.length) return;
-    @try {
-        NSFileManager *fm = [NSFileManager defaultManager];
-        NSArray<NSString *> *suffixes = @[@"@3x.png", @"@2x.png", @".png", @".jpg", @".jpeg"];
-        for (NSString *name in @[bid, bid.lowercaseString]) {
-            for (NSString *suf in suffixes) {
-                NSString *p = [LKT_CUSTOM_ICONS_DIR stringByAppendingPathComponent:[name stringByAppendingString:suf]];
-                if ([fm fileExistsAtPath:p]) [fm removeItemAtPath:p error:NULL];
-            }
-        }
-    } @catch (NSException *e) { (void)e; }
+    LKTSetIconOverridePath(nil, bid);
+    [self deleteLegacyCustomIconForBundle:bid];
     LKTRefreshDesktopIcons();
-    [self showAlertTitle:@"已恢复默认图标" message:bid];
-}
-
-- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g1 shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)g2 {
-    return YES;
+    notify_post("com.apple.LaunchServices.applicationIconChanged");
+    [self showAlertTitle:@"已恢复默认图标" message:LKTAppDisplayNameForBundle(bid)];
 }
 @end
 
-static char kLKTIconDoubleTapKey;
-static void LKTAttachIconDoubleTapGesture(id iconViewObj, BOOL editing) {
-    if (!iconViewObj) return;
-    // v1.7.42：兼容 AppTools 长按菜单：主题未启用时不挂任何手势；仅在抖动/编辑态启用，
-    // 且手势 cancelsTouchesInView=NO + 允许同时识别，不抢占 AppTools 的点击/长按。
-    if (!gEnabled) editing = NO;
-    UIView *iconView = (UIView *)iconViewObj;
-    UITapGestureRecognizer *gr = objc_getAssociatedObject(iconView, &kLKTIconDoubleTapKey);
-    if (!gr) {
-        if (!editing) return;
-        @try {
-            LKTIconEditHelper *helper = [LKTIconEditHelper shared];
-            gr = [[UITapGestureRecognizer alloc] initWithTarget:helper action:@selector(handleDoubleTap:)];
-            gr.numberOfTapsRequired = 2;
-            gr.cancelsTouchesInView = NO;
-            gr.delaysTouchesBegan = NO;
-            gr.delegate = helper;
-            objc_setAssociatedObject(iconView, &kLKTIconDoubleTapKey, gr, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            [iconView addGestureRecognizer:gr];
-        } @catch (NSException *e) { gr = nil; }
-    }
-    gr.enabled = editing;
+// v1.7.152：双击检测辅助（SnowBoard touchesBegan / iconViewDidHandleTap 逻辑）
+static char kLKTLastTapAppKey;
+static char kLKTLastTapTimeKey;
+static BOOL LKTIconViewIsEditing(id iconView) {
+    if (!iconView) return NO;
+    @try {
+        SEL s = NSSelectorFromString(@"isEditing");
+        if ([iconView respondsToSelector:s]) return ((BOOL (*)(id, SEL))objc_msgSend)(iconView, s);
+    } @catch (NSException *e) { (void)e; }
+    return NO;
+}
+static NSString *LKTBundleIDFromIconView(id iconView) {
+    if (!iconView) return nil;
+    @try {
+        id icon = nil;
+        SEL s = NSSelectorFromString(@"icon");
+        if ([iconView respondsToSelector:s]) icon = ((id (*)(id, SEL))objc_msgSend)(iconView, s);
+        return LKTBundleIDForIcon(icon);
+    } @catch (NSException *e) { return nil; }
 }
 
 // ================= 图标：缓存层（iOS 15/16 真正显示路径） =================
@@ -6782,6 +7156,12 @@ static NSString *LKTThemeIconPathForAppIconName(NSString *name, NSString *bid) {
     }
     NSString *p = nil;
     for (NSString *c in LKTAppIdentifierCandidates(bid)) {
+        // v1.7.152：手动覆盖（含 Original- 恢复原图）优先于主题索引
+        NSString *ov = LKTIconOverridePathForBundle(c);
+        if (ov) {
+            if (LKTIsOriginalIconOverride(ov)) { p = nil; break; }
+            if ([[NSFileManager defaultManager] fileExistsAtPath:ov]) { p = ov; break; }
+        }
         NSString *hit = gIconIndex[c.lowercaseString];
         if (hit) { p = hit; break; }
     }
@@ -9569,10 +9949,55 @@ static void LKTScheduleShareClassDump(void) {
 
 %group IconEditHooks
 %hook SBIconView
-// v1.7.38：进入抖动/编辑模式时给图标挂上双击手势；退出编辑时关闭手势，避免影响普通点击。
-- (void)setEditing:(BOOL)editing animated:(BOOL)animated {
+// v1.7.152：照搬 SnowBoard：编辑（抖动）模式下双击图标 → 打开图标替换面板。
+// 不再依赖 setEditing:animated: + 自定义手势，直接读 UITouch.tapCount。
+- (void)touchesBegan:(NSSet *)touches withEvent:(UIEvent *)event {
     %orig;
-    LKTAttachIconDoubleTapGesture(self, editing);
+    if (!gEnabled || gPanelBypass) return;
+    @try {
+        if (!LKTIconViewIsEditing(self)) return;
+        UITouch *touch = [touches anyObject];
+        if (!touch || touch.tapCount != 2) return;
+        // SnowBoard：忽略 Dock 建议栏图标
+        UIView *sup = [(UIView *)self superview];
+        if (sup && [NSStringFromClass([sup class]) isEqualToString:@"SBDockSuggestionsIconListView"]) return;
+        NSString *bid = LKTBundleIDFromIconView(self);
+        if (bid.length == 0) return;
+        [[LKTIconEditHelper shared] openIconPickerForBundle:bid];
+    } @catch (NSException *e) { (void)e; }
+}
+%end
+%end
+
+%group IconEditLibraryHooks
+%hook SBHLibraryPodFolderController
+// v1.7.152：照搬 SnowBoard 对 App 资源库 / 文件夹控制器 iconViewDidHandleTap: 的双击判定
+// （iOS 15/16 上部分图标点击不走 SBIconView touchesBegan，走该 delegate 回调）。
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    objc_setAssociatedObject(self, &kLKTLastTapAppKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(self, &kLKTLastTapTimeKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+- (void)iconViewDidHandleTap:(id)iconView {
+    %orig;
+    if (!gEnabled || gPanelBypass) return;
+    @try {
+        if (!LKTIconViewIsEditing(self)) return;
+        NSString *bid = LKTBundleIDFromIconView(iconView);
+        if (bid.length == 0) return;
+        NSDate *last = objc_getAssociatedObject(self, &kLKTLastTapTimeKey);
+        NSString *lastBid = objc_getAssociatedObject(self, &kLKTLastTapAppKey);
+        NSDate *now = [NSDate date];
+        if ([last isKindOfClass:[NSDate class]] && [lastBid isKindOfClass:[NSString class]] &&
+            [lastBid isEqualToString:bid] && [now timeIntervalSinceDate:last] <= 0.35) {
+            objc_setAssociatedObject(self, &kLKTLastTapAppKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(self, &kLKTLastTapTimeKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [[LKTIconEditHelper shared] openIconPickerForBundle:bid];
+        } else {
+            objc_setAssociatedObject(self, &kLKTLastTapAppKey, bid, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(self, &kLKTLastTapTimeKey, now, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    } @catch (NSException *e) { (void)e; }
 }
 %end
 %end
@@ -9931,9 +10356,14 @@ static void LKTInstallIconEditHooks(void) {
     if (![gProcName isEqualToString:@"SpringBoard"]) return;
     Class sv = objc_getClass("SBIconView");
     if (!sv) return;
-    if (!class_getInstanceMethod(sv, sel_registerName("setEditing:animated:"))) return;
+    if (!class_getInstanceMethod(sv, sel_registerName("touchesBegan:withEvent:"))) return;
     %init(IconEditHooks);
     gIconEditHooksInited = YES;
+    // App 资源库/文件夹控制器的 delegate 双击通道（类/方法不存在时跳过，避免空 %orig）
+    Class libCls = objc_getClass("SBHLibraryPodFolderController");
+    if (libCls && class_getInstanceMethod(libCls, sel_registerName("iconViewDidHandleTap:"))) {
+        %init(IconEditLibraryHooks);
+    }
 }
 
 // v1.7.82：SpringBoard 通知/锁屏图标链路按类延迟安装（相关框架可能晚于本插件加载）
