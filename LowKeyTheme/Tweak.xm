@@ -672,6 +672,7 @@ static void LKTTrace(NSString *fmt, ...) {
 static void LKTWriteAppDiag(NSString *tag);
 static BOOL LKTIsExtensionBundleID(NSString *bid);
 static NSString *LKTISIconBundleIdentifier(id icon);
+static UIImage *LKTThemedIconForBid(NSString *bid);
 static BOOL LKTFrameHasAny(NSString *s, NSArray<NSString *> *keys) {
     if (s.length == 0) return NO;
     for (NSString *k in keys) {
@@ -6409,7 +6410,8 @@ static UIImage *LKTClockThemedImageForSize(CGSize size) {
 // 只影响时钟图标视图本身（其它 App 的 SBIconImageView 不受影响）。
 static const NSInteger kLKTClockOverlayTag = 0x4C4B5443; // 'LKTC'
 
-static void LKTSyncClockIconOverlay(UIView *host) {
+static void LKTSyncClockIconOverlay(id hostObj) {
+    UIView *host = (UIView *)hostObj;
     if (!host || !gEnabled || gPanelBypass || tLKTLoading) return;
     if (tLKTInHook) return;
     // 防止图标视图复用：只处理真正的时钟 App 图标，其它图标隐藏覆盖层
