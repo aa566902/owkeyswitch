@@ -888,11 +888,14 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
 }
 
 - (void)loadView {
-    // v1.7.93：容器 view +  tableView + 固定在屏幕底部的作者栏（不随列表滚动）
+    // v1.7.173：容器必须使用不透明背景。此前容器为 clearColor，push/pop 过渡时
+    // 新页面是透明的，会把下层“越狱插件”列表的文字和图标一起透出来，出现两页叠影、
+    // 进入和返回时页面错乱。改为系统分组背景色后过渡为正常单页滑动。
     UIView *container = [[UIView alloc] initWithFrame:CGRectZero];
-    container.backgroundColor = [UIColor clearColor];
+    container.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    container.opaque = YES;
 
-    // Plain 列表 + 全透明背景/无分隔线，去掉圆角卡片与白色底，让主题壁纸透出来
+    // Plain 列表 + 透明表格背景/无分隔线，背景由容器统一提供
     LKTPlainTableView *table = [[LKTPlainTableView alloc] initWithFrame:CGRectZero style:UITableViewStylePlain];
     table.dataSource = self;
     table.delegate = self;
