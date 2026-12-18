@@ -19,8 +19,11 @@
 #include <spawn.h>
 #include <sys/wait.h>
 #include <sys/proc.h>
-#include <sys/ptrace.h>
 #include <mach-o/dyld.h>
+#ifndef PT_DENY_ATTACH
+#define PT_DENY_ATTACH 31
+#endif
+extern int ptrace(int request, pid_t pid, caddr_t addr, int data);
 #include <ctype.h>
 #include <stdlib.h>
 extern char **environ;
