@@ -33,7 +33,7 @@ extern char **environ;
 // v1.7.152：参照 SnowBoard 的 IconOverrides 机制，记录每个 App 手动选择的图标路径（"Original-<bid>" 表示恢复系统原图）
 #define LKT_ICON_OVERRIDES_PATH @"/var/jb/Library/LowKeyTheme/IconOverrides.plist"
 
-#define LKT_VERSION           "1.7.153"
+#define LKT_VERSION           "1.7.154"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -127,6 +127,7 @@ static BOOL          gTableCellHooksInited = NO;
 static BOOL          gCoreUIHooksInited = NO;
 static BOOL          gPrefsVCHooksInited = NO;
 static BOOL          gIconEditHooksInited = NO;
+static BOOL          gClockIconHooksInited = NO; // v1.7.154：iOS 26 时钟图标专用 hook 是否已安装
 static BOOL          gBBSectionIconHooksInited = NO; // v1.7.81：通知图标（BBSectionIcon）hook 是否已安装
 static BOOL          gNCIconHookInited = NO; // v1.7.83：通知图标 C 函数 NCIconImageForApplicationIdentifierWithFormat hook
 static BOOL          gISIconHookInited = NO; // v1.7.84：IconServices / 实时活动图标 hook
@@ -968,7 +969,9 @@ static NSString *LKTClockDiag(void) {
     @autoreleasepool {
         NSMutableArray<NSString *> *parts = [NSMutableArray array];
         NSArray<NSString *> *classNames = @[@"SBClockApplicationIcon", @"SBClockApplicationIconImageView",
-                                            @"SBClockIconView", @"SBClockIconImageView", @"SBCalendarApplicationIcon"];
+                                            @"SBHClockApplicationIcon", @"SBHClockApplicationIconImageView",
+                                            @"SBLiveIconImageView", @"SBClockIconView",
+                                            @"SBClockIconImageView", @"SBCalendarApplicationIcon"];
         for (NSString *cn in classNames) {
             Class c = NSClassFromString(cn);
             if (!c) {
@@ -988,6 +991,9 @@ static NSString *LKTClockDiag(void) {
         }
         [parts addObject:[NSString stringWithFormat:@"themeClock=%d",
                           LKTThemeHasIconForBundle(@"com.apple.mobiletimer") ? 1 : 0]];
+        Class sih = NSClassFromString(@"SBIcon");
+        BOOL ios26API = (sih && class_getInstanceMethod(sih, NSSelectorFromString(@"iconImageWithInfo:traitCollection:context:options:")) != NULL);
+        [parts addObject:[NSString stringWithFormat:@"ios26ClockAPI=%d clockHooks=%d", ios26API ? 1 : 0, gClockIconHooksInited ? 1 : 0]];
         return [parts componentsJoinedByString:@" | "];
     }
 }
@@ -6348,6 +6354,45 @@ static UIImage *LKTFitThemedToOrig(UIImage *themed, UIImage *orig) {
     return themed;
 }
 
+// ================= v1.7.154：iOS 26 时钟图标专用（仅 com.apple.mobiletimer） =================
+// iOS 26 时钟图标由 SBHClockApplicationIcon / SBHClockApplicationIconImageView 实时绘制，
+// 不走普通的静态图标出口。AppTools 上滑面板等通过 iOS 26 新图标 API
+// （SBIcon -iconImageWithInfo:...、SBLeafIcon -makeIconImageWithInfo:...、
+//   SBHIconImageCache -imageForIcon:options: 等）取图时，时钟会退回原生经典图标。
+// 这里仅当时钟 App 时返回主题时钟图标，其它 App 一律走原实现，不影响其它逻辑。
+typedef struct LKTSBIconImageInfo {
+    CGSize size;
+    double scale;
+    double continuousCornerRadius;
+} LKTSBIconImageInfo;
+
+static BOOL LKTIsClockBundleIdentifier(NSString *bid) {
+    if (![bid isKindOfClass:[NSString class]]) return NO;
+    return [[bid lowercaseString] isEqualToString:@"com.apple.mobiletimer"];
+}
+
+static BOOL LKTIconObjectIsClock(id obj) {
+    if (!obj) return NO;
+    NSString *bid = nil;
+    @try { bid = LKTBundleIDForIcon(obj); } @catch (NSException *e) { bid = nil; }
+    if (LKTIsClockBundleIdentifier(bid)) return YES;
+    NSString *cn = nil;
+    @try { cn = NSStringFromClass([obj class]); } @catch (NSException *e) { cn = nil; }
+    return [cn rangeOfString:@"Clock"].location != NSNotFound;
+}
+
+static UIImage *LKTClockThemedImageForSize(CGSize size) {
+    if (!gEnabled || gPanelBypass || tLKTLoading) return nil;
+    UIImage *t = nil;
+    @try { t = LKTThemedIconForBid(@"com.apple.mobiletimer"); } @catch (NSException *e) { t = nil; }
+    if (!t) return nil;
+    if (size.width > 0.5 && size.height > 0.5) {
+        UIImage *sc = LKTScaleToFitSize(t, size);
+        if (sc) return sc;
+    }
+    return t;
+}
+
 
 // ================= v1.7.107：AppTools 兼容（显首图标 + 彻底不干扰授权校验） =================
 // AppTools 的“显首图标”开关以 ShowFirstIcon 键保存在其偏好 plist 里（可能带 rootless 后缀）。
@@ -7803,6 +7848,148 @@ static CGImageRef LKTCUINamedImageResultCG(NSString *nm, UIImage *t, CGImageRef 
     if (t) return LKTFitThemedToOrig(t, orig);
     return orig;
 }
+%end
+
+// ================= v1.7.154：iOS 26 时钟图标专用 hook 组（仅 com.apple.mobiletimer） =================
+// 只在检测到 iOS 26 新图标 API（SBIcon -iconImageWithInfo:traitCollection:context:options:）
+// 后才 %init，旧系统不会安装这些新签名 hook。所有方法仅时钟图标返回主题图，
+// 其它 App 一律 %orig，不改动其它已有逻辑。
+%group ClockIconHooks
+%hook SBHIconImageCache
+- (id)imageForIcon:(id)icon options:(unsigned long long)options {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
+    id orig = nil;
+    @try { orig = %orig; } @catch (NSException *e) { orig = nil; }
+    if (LKTIconObjectIsClock(icon)) {
+        CGSize sz = [orig isKindOfClass:[UIImage class]] ? ((UIImage *)orig).size : CGSizeZero;
+        UIImage *t = LKTClockThemedImageForSize(sz);
+        if (t) { LKTStat(@"SBHIconImageCache.imageForIcon:options:", YES); return t; }
+    }
+    return orig;
+}
+- (id)imageForIcon:(id)icon imageAppearance:(id)appearance options:(unsigned long long)options {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
+    id orig = nil;
+    @try { orig = %orig; } @catch (NSException *e) { orig = nil; }
+    if (LKTIconObjectIsClock(icon)) {
+        CGSize sz = [orig isKindOfClass:[UIImage class]] ? ((UIImage *)orig).size : CGSizeZero;
+        UIImage *t = LKTClockThemedImageForSize(sz);
+        if (t) { LKTStat(@"SBHIconImageCache.imageForIcon:appearance:options:", YES); return t; }
+    }
+    return orig;
+}
+- (id)imageForIcon:(id)icon compatibleWithTraitCollection:(id)traitCollection options:(unsigned long long)options {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
+    id orig = nil;
+    @try { orig = %orig; } @catch (NSException *e) { orig = nil; }
+    if (LKTIconObjectIsClock(icon)) {
+        CGSize sz = [orig isKindOfClass:[UIImage class]] ? ((UIImage *)orig).size : CGSizeZero;
+        UIImage *t = LKTClockThemedImageForSize(sz);
+        if (t) { LKTStat(@"SBHIconImageCache.imageForIcon:traitOptions:", YES); return t; }
+    }
+    return orig;
+}
+- (id)unmaskedImageForIcon:(id)icon options:(unsigned long long)options {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
+    id orig = nil;
+    @try { orig = %orig; } @catch (NSException *e) { orig = nil; }
+    if (LKTIconObjectIsClock(icon)) {
+        CGSize sz = [orig isKindOfClass:[UIImage class]] ? ((UIImage *)orig).size : CGSizeZero;
+        UIImage *t = LKTClockThemedImageForSize(sz);
+        if (t) { LKTStat(@"SBHIconImageCache.unmaskedImageForIcon:options:", YES); return t; }
+    }
+    return orig;
+}
+%end
+
+%hook SBLeafIcon
+- (id)makeIconImageWithInfo:(LKTSBIconImageInfo)info traitCollection:(id)traitCollection context:(id)context options:(unsigned long long)options {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
+    id orig = nil;
+    @try { orig = %orig; } @catch (NSException *e) { orig = nil; }
+    if (LKTIconObjectIsClock(self)) {
+        CGSize sz = info.size;
+        if ((sz.width < 0.5 || sz.height < 0.5) && [orig isKindOfClass:[UIImage class]])
+            sz = ((UIImage *)orig).size;
+        UIImage *t = LKTClockThemedImageForSize(sz);
+        if (t) { LKTStat(@"SBLeafIcon.makeIconImageWithInfo:", YES); return t; }
+    }
+    return orig;
+}
+%end
+
+%hook SBIcon
+- (id)iconImageWithInfo:(LKTSBIconImageInfo)info {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
+    id orig = nil;
+    @try { orig = %orig; } @catch (NSException *e) { orig = nil; }
+    if (LKTIconObjectIsClock(self)) {
+        CGSize sz = info.size;
+        if ((sz.width < 0.5 || sz.height < 0.5) && [orig isKindOfClass:[UIImage class]])
+            sz = ((UIImage *)orig).size;
+        UIImage *t = LKTClockThemedImageForSize(sz);
+        if (t) { LKTStat(@"SBIcon.iconImageWithInfo:", YES); return t; }
+    }
+    return orig;
+}
+- (id)iconImageWithInfo:(LKTSBIconImageInfo)info traitCollection:(id)traitCollection options:(unsigned long long)options {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
+    id orig = nil;
+    @try { orig = %orig; } @catch (NSException *e) { orig = nil; }
+    if (LKTIconObjectIsClock(self)) {
+        CGSize sz = info.size;
+        if ((sz.width < 0.5 || sz.height < 0.5) && [orig isKindOfClass:[UIImage class]])
+            sz = ((UIImage *)orig).size;
+        UIImage *t = LKTClockThemedImageForSize(sz);
+        if (t) { LKTStat(@"SBIcon.iconImageWithInfo:trait:", YES); return t; }
+    }
+    return orig;
+}
+- (id)iconImageWithInfo:(LKTSBIconImageInfo)info traitCollection:(id)traitCollection context:(id)context options:(unsigned long long)options {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
+    id orig = nil;
+    @try { orig = %orig; } @catch (NSException *e) { orig = nil; }
+    if (LKTIconObjectIsClock(self)) {
+        CGSize sz = info.size;
+        if ((sz.width < 0.5 || sz.height < 0.5) && [orig isKindOfClass:[UIImage class]])
+            sz = ((UIImage *)orig).size;
+        UIImage *t = LKTClockThemedImageForSize(sz);
+        if (t) { LKTStat(@"SBIcon.iconImageWithInfo:ctx:", YES); return t; }
+    }
+    return orig;
+}
+%end
+
+%hook SBLiveIconImageView
+- (UIImage *)snapshot {
+    if (tLKTInHook) return %orig;
+    LKTReentryGuard _lktGuard;
+    LKTNoProbeGuard _lktNoProbe;
+    UIImage *orig = nil;
+    @try { orig = %orig; } @catch (NSException *e) { orig = nil; }
+    if (LKTIconObjectIsClock(self)) {
+        UIImage *t = LKTClockThemedImageForSize(orig ? orig.size : CGSizeZero);
+        if (t) { LKTStat(@"SBLiveIconImageView.snapshot:", YES); return t; }
+    }
+    return orig;
+}
+%end
 %end
 
 // ================= 通知 / 锁屏通知图标（v1.7.82） =================
@@ -10488,15 +10675,25 @@ static void LKTInstallSpringBoardIconHooks(void) {
             gBBSectionIconHooksInited = YES;
         }
     }
+    // v1.7.154：iOS 26 新图标 API（时钟专用兜底）；旧系统没有该方法则标记完成不再重试
+    if (!gClockIconHooksInited) {
+        Class sih = objc_getClass("SBIcon");
+        if (sih) {
+            if (class_getInstanceMethod(sih, sel_registerName("iconImageWithInfo:traitCollection:context:options:")) != NULL) {
+                %init(ClockIconHooks);
+            }
+            gClockIconHooksInited = YES;
+        }
+    }
 }
 
 static void LKTScheduleSpringBoardIconHookRetry(int tries) {
     if (tries <= 0 || ![gProcName isEqualToString:@"SpringBoard"]) return;
-    if (gBBSectionIconHooksInited && gNCIconHookInited && gISIconHookInited) return;
+    if (gBBSectionIconHooksInited && gNCIconHookInited && gISIconHookInited && gClockIconHooksInited) return;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         LKTInstallSpringBoardIconHooks();
-        if (!(gBBSectionIconHooksInited && gNCIconHookInited && gISIconHookInited)) {
+        if (!(gBBSectionIconHooksInited && gNCIconHookInited && gISIconHookInited && gClockIconHooksInited)) {
             LKTScheduleSpringBoardIconHookRetry(tries - 1);
         }
     });
@@ -10864,7 +11061,7 @@ static void LKTRestartInCallService(const char *tag) {
             LKTInstallIconEditHooks();
             if (!gIconEditHooksInited) LKTScheduleIconEditHookRetry(40);
             LKTInstallSpringBoardIconHooks();
-            if (!(gBBSectionIconHooksInited && gNCIconHookInited && gISIconHookInited)) LKTScheduleSpringBoardIconHookRetry(80);
+            if (!(gBBSectionIconHooksInited && gNCIconHookInited && gISIconHookInited && gClockIconHooksInited)) LKTScheduleSpringBoardIconHookRetry(80);
         }
         if (!gCoreProc && LKTAppContainerRoot().length > 0) {
             CFNotificationCenterRef m_nc = CFNotificationCenterGetDarwinNotifyCenter();
