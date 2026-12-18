@@ -31,7 +31,7 @@ extern char **environ;
 // 自定义图标（长按抖动后双击替换）
 #define LKT_CUSTOM_ICONS_DIR    @"/var/jb/Library/LowKeyTheme/CustomIcons"
 
-#define LKT_VERSION           "1.7.149"
+#define LKT_VERSION           "1.7.150"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -7761,7 +7761,7 @@ static BOOL LKTIsBuiltinSystemActivity(id activity) {
         ]];
     });
     if ([sysActions containsObject:cn]) return YES;
-    if ([cn hasPrefix:@"PU"] || [cn hasPrefix:@"PX"]) return YES;
+    // v1.7.150：不再按 PU/PX 类名前缀整体拦截（相册/照片分享面板顶部应用行会误伤）
     return NO;
 }
 
@@ -8070,19 +8070,21 @@ static void LKTInstallShareHooksAllProcess(void);
     LKTHookTagGuard _tagGuard("activityImagePub", -1);
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
         NSInteger _cat = LKTActivityCategoryOf(self);
-        if (_cat != 0 && !LKTIsBuiltinSystemActivity(self)) {
-            UIImage *t = nil;
+        if (LKTIsBuiltinSystemActivity(self)) return %orig;
+        UIImage *t = nil;
+        @try { t = LKTThemedActivityImage(self); } @catch (NSException *e) { t = nil; }
+        if (!t && _cat != 0) {
             @try { t = LKTThemedAppRowIconForActivity(self); } @catch (NSException *e) { t = nil; }
-            if (t) {
-                UIImage *orig = nil;
-                @try { orig = %orig; } @catch (NSException *e) { orig = nil; }
-                if (orig && orig.size.width > 0.5 && orig.size.height > 0.5)
-                    t = LKTScaleToFitSize(t, orig.size) ?: t;
-                LKTShareTraceOnce([NSString stringWithFormat:@"ARPub|%@", NSStringFromClass([self class])],
-                    [NSString stringWithFormat:@"%@ SFUI appRowPub cls=%@ sz=%.0fx%.0f proc=%@",
-                     LKTShareTraceTS(), NSStringFromClass([self class]), t.size.width, t.size.height, gProcName ?: @"-"]);
-                return t;
-            }
+        }
+        if (t) {
+            UIImage *orig = nil;
+            @try { orig = %orig; } @catch (NSException *e) { orig = nil; }
+            if (orig && orig.size.width > 0.5 && orig.size.height > 0.5)
+                t = LKTScaleToFitSize(t, orig.size) ?: t;
+            LKTShareTraceOnce([NSString stringWithFormat:@"ARPub|%@", NSStringFromClass([self class])],
+                [NSString stringWithFormat:@"%@ SFUI appRowPub cls=%@ sz=%.0fx%.0f proc=%@",
+                 LKTShareTraceTS(), NSStringFromClass([self class]), t.size.width, t.size.height, gProcName ?: @"-"]);
+            return t;
         }
     }
     return %orig;
@@ -8093,30 +8095,22 @@ static void LKTInstallShareHooksAllProcess(void);
     LKTNoProbeGuard _lktNoProbe;
     LKTShareIconCallTrace(@"activityImage", -1, nil);
     LKTHookTagGuard _tagGuard("activityImage", -1);
-    if (gEnabled && !tLKTLoading && !gPanelBypass && LKTIsBuiltinSystemActivity(self)) {
-        // v1.7.145：隔空投送等系统内置动作保持原生符号
-        return %orig;
-    }
     if (!gShareHelperHooksInited || !gShareBundleHelperHooksInited || !gShareCfgHooksInited || !gShareUIHooksInited) LKTInstallShareHooksAllProcess();
-    NSInteger _cat = LKTActivityCategoryOf(self);
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
-        // v1.7.146：顶部应用行只走 App 图标解析，不套主题 UIImages 活动素材（防隔空投送等方块）
+        if (LKTIsBuiltinSystemActivity(self)) {
+            // v1.7.145：隔空投送等系统内置动作保持原生符号
+            return %orig;
+        }
+        NSInteger _cat = LKTActivityCategoryOf(self);
+        // v1.7.150：恢复 1.7.123 的 UIImages 主题素材匹配为主（顶部应用行在这些素材里），
+        // 未命中且是顶部应用行时再按 App 图标解析；动作行绝不回退 App 图标，避免模板染色方块。
         UIImage *t = nil;
-        if (_cat != 0) t = LKTThemedAppRowIconForActivity(self);
-        else t = LKTThemedActivityImage(self);
+        @try { t = LKTThemedActivityImage(self); } @catch (NSException *e) { t = nil; }
+        if (!t && _cat != 0) {
+            @try { t = LKTThemedAppRowIconForActivity(self); } @catch (NSException *e) { t = nil; }
+        }
         LKTStat(@"ui.activityIcon:", t != nil);
         if (t) {
-            if (_cat != 0) {
-                // v1.7.143：顶部应用行（category=1）不可套动作守卫，直接返回主题 App 图标
-                LKTShareTraceOnce([NSString stringWithFormat:@"ARAct|%@|%@", NSStringFromClass([self class]), NSStringFromClass([self class])],
-                    [NSString stringWithFormat:@"%@ SFUI appRowAct cls=%@ sz=%.0fx%.0f proc=%@",
-                     LKTShareTraceTS(), NSStringFromClass([self class]), t.size.width, t.size.height, gProcName ?: @"-"]);
-                UIImage *orig = nil;
-                @try { orig = %orig; } @catch (NSException *e) { orig = nil; }
-                if (orig && orig.size.width > 0.5 && orig.size.height > 0.5)
-                    return LKTScaleToFitSize(t, orig.size) ?: t;
-                return t;
-            }
             if (gLightProcess) {
                 UIImage *orig = LKTAllowLightOrigLookup(t.size) ? %orig : nil;
                 return LKTFinishLight(nil, t, orig);
@@ -8124,7 +8118,7 @@ static void LKTInstallShareHooksAllProcess(void);
             UIImage *orig = %orig; return LKTTemplateAwareResult(t, orig);
         }
     }
-    if (_cat != 0) return %orig;
+    if (LKTActivityCategoryOf(self) != 0) return %orig;
     LKTActionIconPathGuard _actGuard; // 动作行：%orig 内部取 App 图标时放行原生，供系统提取单色字形
     return %orig;
 }
@@ -8145,22 +8139,16 @@ static void LKTInstallShareHooksAllProcess(void);
     LKTNoProbeGuard _lktNoProbe;
     LKTShareIconCallTrace(@"activitySettingsImage", -1, nil);
     LKTHookTagGuard _tagGuard("activitySettingsImage", -1);
-    NSInteger _cat = LKTActivityCategoryOf(self);
-    if (gEnabled && !tLKTLoading && !gPanelBypass && LKTIsBuiltinSystemActivity(self)) return %orig;
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
-        // v1.7.146：顶部应用行只走 App 图标解析，不套主题 UIImages 活动素材（防隔空投送等方块）
+        if (LKTIsBuiltinSystemActivity(self)) return %orig;
+        NSInteger _cat = LKTActivityCategoryOf(self);
         UIImage *t = nil;
-        if (_cat != 0) t = LKTThemedAppRowIconForActivity(self);
-        else t = LKTThemedActivityImage(self);
+        @try { t = LKTThemedActivityImage(self); } @catch (NSException *e) { t = nil; }
+        if (!t && _cat != 0) {
+            @try { t = LKTThemedAppRowIconForActivity(self); } @catch (NSException *e) { t = nil; }
+        }
         LKTStat(@"ui.activitySettingsIcon:", t != nil);
         if (t) {
-            if (_cat != 0) {
-                UIImage *orig = nil;
-                @try { orig = %orig; } @catch (NSException *e) { orig = nil; }
-                if (orig && orig.size.width > 0.5 && orig.size.height > 0.5)
-                    return LKTScaleToFitSize(t, orig.size) ?: t;
-                return t;
-            }
             if (gLightProcess) {
                 UIImage *orig = LKTAllowLightOrigLookup(t.size) ? %orig : nil;
                 return LKTFinishLight(nil, t, orig);
@@ -8168,7 +8156,7 @@ static void LKTInstallShareHooksAllProcess(void);
             UIImage *orig = %orig; return LKTTemplateAwareResult(t, orig);
         }
     }
-    if (_cat != 0) return %orig;
+    if (LKTActivityCategoryOf(self) != 0) return %orig;
     LKTActionIconPathGuard _actGuard;
     return %orig;
 }
@@ -8184,6 +8172,8 @@ static void LKTInstallShareHooksAllProcess(void);
     LKTShareIconCallTrace(@"fetchedImage", -1, nil);
     LKTHookTagGuard _tagGuard("fetchedImage", -1);
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
+        // v1.7.150：隔空投送等系统内置活动保持原生符号
+        if (LKTIsBuiltinSystemActivity(self)) return %orig;
         // v1.7.149：对齐 SnowBoard 的 _UIActivityBundleImageConfiguration -fetchedImage 逻辑。
         // 不按 activityCategory 判定（旧系统扩展配置可能报 0，顶部应用行会被误当动作行放掉），
         // 而是：1) 用 imageName + bundleIdentifier 查主题 UIImages 素材；
@@ -8201,7 +8191,39 @@ static void LKTInstallShareHooksAllProcess(void);
             if (!bid.length) bid = LKTBundleIDForFilesystemPath(bp);
         }
         UIImage *t = nil;
+        // v1.7.150：恢复 1.7.123 的全局主题 UI 素材名匹配（主题 UIImages 常与具体 bundle 无关，
+        // 1.7.149 只按 bundle UI 索引查导致顶部应用行全部落空）
+        NSMutableArray<NSString *> *names = [NSMutableArray array];
+        void (^addName)(NSString *) = ^(NSString *n) {
+            if ([n isKindOfClass:[NSString class]] && n.length > 0 && ![names containsObject:n]) [names addObject:n];
+        };
+        for (NSString *k in @[@"activityType", @"activityIdentifier", @"bundleIdentifier", @"type", @"identifier", @"imageName", @"name"]) {
+            id v = nil;
+            @try { v = [self valueForKey:k]; } @catch (NSException *e) { (void)e; }
+            if ([v isKindOfClass:[NSString class]] && [(NSString *)v length] > 0) {
+                NSString *sv = (NSString *)v;
+                addName(sv);
+                NSString *last = [sv componentsSeparatedByString:@"."].lastObject;
+                if (last.length > 0) {
+                    addName(last);
+                    addName([@"UIActivity" stringByAppendingString:last]);
+                }
+            }
+        }
         if (imageName.length) {
+            addName(imageName);
+            NSString *last = [imageName componentsSeparatedByString:@"."].lastObject;
+            if (last.length) {
+                addName(last);
+                addName([@"UIActivity" stringByAppendingString:last]);
+            }
+        }
+        for (NSString *n in names) {
+            UIImage *img = nil;
+            @try { img = LKTImageNamed(n); } @catch (NSException *e) { img = nil; }
+            if (img) { t = img; break; }
+        }
+        if (!t && imageName.length) {
             NSString *up = nil;
             @try {
                 if (bid.length) up = LKTUIPathForNameInBundle(imageName, bid);
@@ -8248,10 +8270,13 @@ static void LKTInstallShareHooksAllProcess(void);
     LKTHookTagGuard _tagGuard("shareActivityImage", -1);
     NSInteger _cat = LKTActivityCategoryOf(self);
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
-        // v1.7.146：顶部应用行只走 App 图标解析，不套主题 UIImages 活动素材（防隔空投送等方块）
+        if (LKTIsBuiltinSystemActivity(self)) return %orig;
+        // v1.7.150：恢复 1.7.123 以主题 UIImages 素材为主，未命中且为应用行再查 App 图标
         UIImage *t = nil;
-        if (_cat != 0) t = LKTThemedAppRowIconForActivity(self);
-        else t = LKTThemedActivityImage(self);
+        @try { t = LKTThemedActivityImage(self); } @catch (NSException *e) { t = nil; }
+        if (!t && _cat != 0) {
+            @try { t = LKTThemedAppRowIconForActivity(self); } @catch (NSException *e) { t = nil; }
+        }
         LKTStat(@"ui.shareActivityIcon:", t != nil);
         if (t) {
             if (_cat != 0) {
@@ -8283,10 +8308,13 @@ static void LKTInstallShareHooksAllProcess(void);
     LKTHookTagGuard _tagGuard("shareActivitySettingsImage", -1);
     NSInteger _cat = LKTActivityCategoryOf(self);
     if (gEnabled && !tLKTLoading && !gPanelBypass) {
-        // v1.7.146：顶部应用行只走 App 图标解析，不套主题 UIImages 活动素材（防隔空投送等方块）
+        if (LKTIsBuiltinSystemActivity(self)) return %orig;
+        // v1.7.150：恢复 1.7.123 以主题 UIImages 素材为主，未命中且为应用行再查 App 图标
         UIImage *t = nil;
-        if (_cat != 0) t = LKTThemedAppRowIconForActivity(self);
-        else t = LKTThemedActivityImage(self);
+        @try { t = LKTThemedActivityImage(self); } @catch (NSException *e) { t = nil; }
+        if (!t && _cat != 0) {
+            @try { t = LKTThemedAppRowIconForActivity(self); } @catch (NSException *e) { t = nil; }
+        }
         LKTStat(@"ui.shareActivitySettingsIcon:", t != nil);
         if (t) {
             if (_cat != 0) {
