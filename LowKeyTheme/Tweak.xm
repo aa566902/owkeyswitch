@@ -33,7 +33,7 @@ extern char **environ;
 // v1.7.152：参照 SnowBoard 的 IconOverrides 机制，记录每个 App 手动选择的图标路径（"Original-<bid>" 表示恢复系统原图）
 #define LKT_ICON_OVERRIDES_PATH @"/var/jb/Library/LowKeyTheme/IconOverrides.plist"
 
-#define LKT_VERSION           "1.7.155"
+#define LKT_VERSION           "1.7.156"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -673,6 +673,7 @@ static void LKTWriteAppDiag(NSString *tag);
 static BOOL LKTIsExtensionBundleID(NSString *bid);
 static NSString *LKTISIconBundleIdentifier(id icon);
 static UIImage *LKTThemedIconForBid(NSString *bid);
+static UIImage *LKTClockComponentImage(NSString *name);
 static BOOL LKTFrameHasAny(NSString *s, NSArray<NSString *> *keys) {
     if (s.length == 0) return NO;
     for (NSString *k in keys) {
@@ -1001,10 +1002,15 @@ static NSString *LKTClockDiag(void) {
         BOOL cacheOpts = (cacheCls && class_getInstanceMethod(cacheCls, NSSelectorFromString(@"imageForIcon:options:")) != NULL);
         UIImage *clockImg = nil;
         @try { clockImg = LKTThemedIconForBid(@"com.apple.mobiletimer"); } @catch (NSException *e) { clockImg = nil; }
-        [parts addObject:[NSString stringWithFormat:@"ios26ClockAPI=%d leafAPI=%d cacheOpts=%d clockHooks=%d clockViewHooks=%d clockImg=%lu",
+        UIImage *clkBg = LKTClockComponentImage(@"ClockIconBackgroundSquare");
+        UIImage *clkHour = LKTClockComponentImage(@"ClockIconHourHand");
+        UIImage *clkMin = LKTClockComponentImage(@"ClockIconMinuteHand");
+        UIImage *clkSec = LKTClockComponentImage(@"ClockIconSecondHand");
+        [parts addObject:[NSString stringWithFormat:@"ios26ClockAPI=%d leafAPI=%d cacheOpts=%d clockHooks=%d clockViewHooks=%d clockImg=%lu clkComp=%d%d%d%d",
                           ios26API ? 1 : 0, leafAPI ? 1 : 0, cacheOpts ? 1 : 0,
                           gClockIconHooksInited ? 1 : 0, gClockViewHooksInited ? 1 : 0,
-                          (unsigned long)(clockImg ? 1 : 0)]];
+                          (unsigned long)(clockImg ? 1 : 0),
+                          clkBg ? 1 : 0, clkHour ? 1 : 0, clkMin ? 1 : 0, clkSec ? 1 : 0]];
         return [parts componentsJoinedByString:@" | "];
     }
 }
@@ -6406,9 +6412,96 @@ static UIImage *LKTClockThemedImageForSize(CGSize size) {
 
 // v1.7.155：时钟图标在 SpringBoard 里由 SBHClockApplicationIconImageView（SBLiveIconImageView 子类）
 // 实时分层绘制，不走 SBLeafIcon/SBHIconImageCache 的静态图片出口，所以 AppTools 面板直接复用
-// 这个图标视图时时钟仍显示系统原生表盘。这里在该视图最上层盖一个主题图标 UIImageView，
+// 这个图标视图时时钟仍显示系统原生表盘。这里在该视图最上层盖一个主题图标视图，
 // 只影响时钟图标视图本身（其它 App 的 SBIconImageView 不受影响）。
-static const NSInteger kLKTClockOverlayTag = 0x4C4B5443; // 'LKTC'
+//
+// v1.7.156：SnowBoard 时钟主题把时钟拆成分层素材（表盘背景 ClockIconBackgroundSquare +
+// 时针/分针/秒针 ClockIconHourHand/ClockIconMinuteHand/ClockIconSecondHand），
+// 只显示静态图标（背景）就没有指针。这里按 SnowBoard 的分层方式合成：背景图 + 3 个指针
+// 叠在同一画布上，按当前时间旋转指针角度并每秒刷新。
+static const NSInteger kLKTClockOverlayTag = 0x4C4B5443; // 容器 'LKTC'
+static const NSInteger kLKTClockBgTag      = 0x4C4B5442; // 背景表盘
+static const NSInteger kLKTClockHourTag    = 0x4C4B5448; // 时针
+static const NSInteger kLKTClockMinTag     = 0x4C4B544D; // 分针
+static const NSInteger kLKTClockSecTag     = 0x4C4B5453; // 秒针
+
+static NSHashTable *gLKTClockOverlays = nil;
+static NSTimer *gLKTClockTimer = nil;
+
+static UIImage *LKTClockComponentImage(NSString *name) {
+    if (name.length == 0) return nil;
+    UIImage *img = nil;
+    @try { img = LKTImageNamedWithBundle(name, @"com.apple.springboard"); } @catch (NSException *e) { img = nil; }
+    if (img) return img;
+    @try { img = LKTImageNamedWithBundle(name, @"com.apple.mobiletimer"); } @catch (NSException *e) { img = nil; }
+    return img;
+}
+
+static UIImageView *LKTClockOverlaySubview(UIView *ov, NSInteger tag) {
+    if (!ov) return nil;
+    for (UIView *sub in ov.subviews) {
+        if (sub.tag == tag) return (UIImageView *)sub;
+    }
+    return nil;
+}
+
+static void LKTApplyClockHandAngles(UIView *ov) {
+    if (!ov) return;
+    UIImageView *hourIV = LKTClockOverlaySubview(ov, kLKTClockHourTag);
+    UIImageView *minIV = LKTClockOverlaySubview(ov, kLKTClockMinTag);
+    UIImageView *secIV = LKTClockOverlaySubview(ov, kLKTClockSecTag);
+    if (!hourIV && !minIV && !secIV) return;
+    NSDateComponents *cmp = nil;
+    @try {
+        NSCalendar *cal = [NSCalendar currentCalendar];
+        cmp = [cal components:(NSCalendarUnitHour | NSCalendarUnitMinute | NSCalendarUnitSecond) fromDate:[NSDate date]];
+    } @catch (NSException *e) { cmp = nil; }
+    if (!cmp) return;
+    CGFloat h = (CGFloat)(cmp.hour % 12);
+    CGFloat m = (CGFloat)cmp.minute;
+    CGFloat sec = (CGFloat)cmp.second;
+    CGFloat hourDeg = h * 30.0 + m * 0.5;
+    CGFloat minDeg  = m * 6.0 + sec * 0.1;
+    CGFloat secDeg  = sec * 6.0;
+    if (hourIV) hourIV.transform = CGAffineTransformMakeRotation(hourDeg * M_PI / 180.0);
+    if (minIV)  minIV.transform  = CGAffineTransformMakeRotation(minDeg * M_PI / 180.0);
+    if (secIV)  secIV.transform  = CGAffineTransformMakeRotation(secDeg * M_PI / 180.0);
+}
+
+static void LKTStartClockOverlayTimer(void) {
+    if (gLKTClockTimer) return;
+    void (^start)(void) = ^{
+        if (gLKTClockTimer) return;
+        NSTimer *t = [NSTimer timerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *timer) {
+            NSArray *list = nil;
+            @synchronized([NSValue class]) { list = [gLKTClockOverlays allObjects]; }
+            for (UIView *ov in list) {
+                if (!ov || !ov.window) continue;
+                LKTApplyClockHandAngles(ov);
+            }
+        }];
+        [[NSRunLoop mainRunLoop] addTimer:t forMode:NSRunLoopCommonModes];
+        gLKTClockTimer = t;
+    };
+    if ([NSThread isMainThread]) start();
+    else dispatch_async(dispatch_get_main_queue(), start);
+}
+
+static UIImageView *LKTEnsureClockOverlaySubview(UIView *ov, NSInteger tag, UIImage *img) {
+    if (!ov || !img) return nil;
+    UIImageView *iv = LKTClockOverlaySubview(ov, tag);
+    if (!iv) {
+        iv = [[UIImageView alloc] initWithFrame:ov.bounds];
+        iv.tag = tag;
+        iv.userInteractionEnabled = NO;
+        iv.backgroundColor = [UIColor clearColor];
+        iv.contentMode = UIViewContentModeScaleAspectFit;
+        iv.layer.allowsEdgeAntialiasing = YES;
+        [ov addSubview:iv];
+    }
+    if (iv.image != img) iv.image = img;
+    return iv;
+}
 
 static void LKTSyncClockIconOverlay(id hostObj) {
     UIView *host = (UIView *)hostObj;
@@ -6430,13 +6523,24 @@ static void LKTSyncClockIconOverlay(id hostObj) {
             return;
         }
     }
-    UIImage *img = nil;
-    @try { img = LKTThemedIconForBid(@"com.apple.mobiletimer"); } @catch (NSException *e) { img = nil; }
-    UIImageView *ov = nil;
+    UIView *found = nil;
     for (UIView *sub in host.subviews) {
-        if (sub.tag == kLKTClockOverlayTag) { ov = (UIImageView *)sub; break; }
+        if (sub.tag == kLKTClockOverlayTag) { found = sub; break; }
     }
-    if (!img) {
+    UIImageView *ov = (UIImageView *)found;
+
+    // v1.7.156：SnowBoard 时钟主题分层素材
+    UIImage *bgComp   = LKTClockComponentImage(@"ClockIconBackgroundSquare");
+    UIImage *hourComp = LKTClockComponentImage(@"ClockIconHourHand");
+    UIImage *minComp  = LKTClockComponentImage(@"ClockIconMinuteHand");
+    UIImage *secComp  = LKTClockComponentImage(@"ClockIconSecondHand");
+    BOOL layered = (bgComp != nil && (hourComp != nil || minComp != nil || secComp != nil));
+    UIImage *bgImg = bgComp;
+    if (!layered) {
+        @try { bgImg = LKTThemedIconForBid(@"com.apple.mobiletimer"); } @catch (NSException *e) { bgImg = nil; }
+        hourComp = nil; minComp = nil; secComp = nil;
+    }
+    if (!bgImg) {
         if (ov) ov.hidden = YES;
         return;
     }
@@ -6448,10 +6552,42 @@ static void LKTSyncClockIconOverlay(id hostObj) {
         ov.contentMode = UIViewContentModeScaleAspectFit;
         ov.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         [host addSubview:ov];
+        @synchronized([NSValue class]) {
+            if (!gLKTClockOverlays) gLKTClockOverlays = [NSHashTable weakObjectsHashTable];
+            [gLKTClockOverlays addObject:ov];
+        }
+        LKTStartClockOverlayTimer();
     }
     ov.hidden = NO;
     if (!CGRectEqualToRect(ov.frame, host.bounds)) ov.frame = host.bounds;
-    if (ov.image != img) ov.image = img;
+    if (ov.image != nil) ov.image = nil;
+    // 背景表盘
+    LKTEnsureClockOverlaySubview(ov, kLKTClockBgTag, bgImg);
+    // 指针图层（仅分层模式）
+    if (layered) {
+        LKTEnsureClockOverlaySubview(ov, kLKTClockSecTag, secComp);
+        LKTEnsureClockOverlaySubview(ov, kLKTClockMinTag, minComp);
+        LKTEnsureClockOverlaySubview(ov, kLKTClockHourTag, hourComp);
+    } else {
+        for (UIView *sub in [ov.subviews copy]) {
+            if (sub.tag == kLKTClockHourTag || sub.tag == kLKTClockMinTag || sub.tag == kLKTClockSecTag) {
+                [sub removeFromSuperview];
+            }
+        }
+    }
+    // 统一子图层尺寸与居中（用 bounds+center，避免破坏指针旋转 transform）
+    CGRect ob = ov.bounds;
+    CGPoint oc = CGPointMake(CGRectGetMidX(ob), CGRectGetMidY(ob));
+    NSInteger order[4] = { kLKTClockBgTag, kLKTClockSecTag, kLKTClockMinTag, kLKTClockHourTag };
+    for (int i = 0; i < 4; i++) {
+        UIView *sub = LKTClockOverlaySubview(ov, order[i]);
+        if (!sub) continue;
+        sub.autoresizingMask = UIViewAutoresizingNone;
+        sub.bounds = CGRectMake(0, 0, ob.size.width, ob.size.height);
+        sub.center = oc;
+        if (ov.subviews.lastObject != sub) [ov bringSubviewToFront:sub];
+    }
+    if (layered) LKTApplyClockHandAngles(ov);
     CGFloat cr = host.layer.cornerRadius;
     if (cr < 0.5 && host.bounds.size.width > 0.5) cr = host.bounds.size.width * 0.2237;
     ov.layer.cornerRadius = cr;
@@ -6459,7 +6595,6 @@ static void LKTSyncClockIconOverlay(id hostObj) {
     ov.layer.masksToBounds = YES;
     if (host.subviews.lastObject != ov) [host bringSubviewToFront:ov];
 }
-
 
 // ================= v1.7.107：AppTools 兼容（显首图标 + 彻底不干扰授权校验） =================
 // AppTools 的“显首图标”开关以 ShowFirstIcon 键保存在其偏好 plist 里（可能带 rootless 后缀）。
