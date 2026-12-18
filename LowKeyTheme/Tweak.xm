@@ -33,7 +33,7 @@ extern char **environ;
 // v1.7.152：参照 SnowBoard 的 IconOverrides 机制，记录每个 App 手动选择的图标路径（"Original-<bid>" 表示恢复系统原图）
 #define LKT_ICON_OVERRIDES_PATH @"/var/jb/Library/LowKeyTheme/IconOverrides.plist"
 
-#define LKT_VERSION           "1.7.157"
+#define LKT_VERSION           "1.7.158"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -6437,6 +6437,11 @@ static UIImage *LKTClockCompositeImage(CGSize size) {
             UIGraphicsBeginImageContextWithOptions(size, NO, 0.0);
             CGContextRef ctx = UIGraphicsGetCurrentContext();
             if (ctx) {
+                // v1.7.158：时钟素材 ClockIconBackgroundSquare 是直角方图，
+                // 静态出口返回的合成图没有系统图标遮罩，需自行裁成图标圆角。
+                CGFloat cr = MIN(size.width, size.height) * 0.2237;
+                UIBezierPath *clipPath = [UIBezierPath bezierPathWithRoundedRect:rect cornerRadius:cr];
+                [clipPath addClip];
                 [bg drawInRect:rect];
                 void (^drawHand)(UIImage *, CGFloat) = ^(UIImage *hand, CGFloat deg) {
                     if (!hand) return;
