@@ -23,7 +23,13 @@
 #ifndef PT_DENY_ATTACH
 #define PT_DENY_ATTACH 31
 #endif
+#ifdef __cplusplus
+extern "C" {
+#endif
 extern int ptrace(int request, pid_t pid, caddr_t addr, int data);
+#ifdef __cplusplus
+}
+#endif
 #include <ctype.h>
 #include <stdlib.h>
 extern char **environ;
