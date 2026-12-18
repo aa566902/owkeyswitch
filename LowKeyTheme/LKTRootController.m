@@ -33,6 +33,9 @@ static NSFileManager *LKTFileManager(void) {
     return [NSFileManager defaultManager];
 }
 
+// v1.7.172：记录当前是否还有本插件面板在前台；用于返回动画结束后的安全恢复。
+static __weak UIViewController *gLKTPanelActiveController = nil;
+
 // 面板显示期间暂停主题图片/资源/图标 hook 替换，避免面板自身控件加载图片时
 // 与主题引擎/其它插件相互干扰导致设置进程闪退。
 static void LKTPanelBypass(BOOL on) {
@@ -953,6 +956,7 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    gLKTPanelActiveController = self;
     LKTPanelBypass(YES);
     [self loadState];
     [_table reloadData];
@@ -977,12 +981,19 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
 
 - (void)viewWillDisappear:(BOOL)animated {
     [super viewWillDisappear:animated];
-    LKTPanelBypass(NO);
+    // v1.7.172：返回动画期间保持 bypass，避免父级“越狱插件”列表在返回动画中
+    // 被主题 hook 重绘/重新取图标，导致图标变成错误的系统图标。
+    if (gLKTPanelActiveController == self) gLKTPanelActiveController = nil;
 }
 
 - (void)viewDidDisappear:(BOOL)animated {
     [super viewDidDisappear:animated];
-    LKTPanelBypass(NO);
+    // v1.7.172：等返回动画完全结束后再恢复主题 hook；若期间又打开了新面板则保持 bypass。
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        if (gLKTPanelActiveController != nil) return;
+        LKTPanelBypass(NO);
+    });
 }
 
 - (void)loadState {
