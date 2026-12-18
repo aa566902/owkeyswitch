@@ -33,7 +33,7 @@ extern char **environ;
 // v1.7.152：参照 SnowBoard 的 IconOverrides 机制，记录每个 App 手动选择的图标路径（"Original-<bid>" 表示恢复系统原图）
 #define LKT_ICON_OVERRIDES_PATH @"/var/jb/Library/LowKeyTheme/IconOverrides.plist"
 
-#define LKT_VERSION           "1.7.152"
+#define LKT_VERSION           "1.7.153"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -2627,6 +2627,59 @@ static BOOL LKTIsGenericImageKey(NSString *key) {
     return [generic containsObject:key.lowercaseString];
 }
 
+// v1.7.153：部分上架 App 的 bundleID 不是反向域名形态（典型：中国电信 iOS 版 bundleID 为 CtClient，不含点号）。
+// 旧逻辑用“bundleID 必须含点号”来防通用占位名 icon.png 误命中，结果把 CtClient 整个挡在主题图标之外。
+// 现在只拦通用占位名；无点号 ID 仅在能确认是真实 App / 命中已知别名 / 主题里确有同名图标时放行。
+static NSArray<NSString *> *LKTIconBundleAliasGroup(NSString *key) {
+    if (![key isKindOfClass:[NSString class]] || key.length == 0) return nil;
+    static NSArray<NSArray<NSString *> *> *groups = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        // 中国电信：App Store 实际 bundleID 为 CtClient；很多主题（含安卓移植）按 com.ct.client 命名图标，双向兼容。
+        groups = @[
+            @[@"ctclient", @"com.ct.client", @"com.chinatelecom.client", @"com.ctclient",
+              @"ct_client", @"ct-client", @"中国电信", @"中国电信营业厅", @"电信营业厅", @"电信"],
+        ];
+    });
+    NSString *low = key.lowercaseString;
+    for (NSArray<NSString *> *g in groups) {
+        if ([g containsObject:low]) return g;
+    }
+    return nil;
+}
+
+static BOOL LKTIsNonGenericIconBundleKey(NSString *bundleID) {
+    if (![bundleID isKindOfClass:[NSString class]] || bundleID.length < 3) return NO;
+    NSString *key = bundleID.lowercaseString;
+    if (LKTIsGenericImageKey(key)) return NO;
+    if ([key rangeOfString:@"/"].location != NSNotFound || [key rangeOfString:@" "].location != NSNotFound) return NO;
+    if ([key rangeOfString:@"."].location != NSNotFound) return YES;
+    // 无点号 ID：已知别名直接放行
+    if (LKTIconBundleAliasGroup(key)) return YES;
+    // 主题索引里存在精确同名图标（如 CtClient.png）也放行
+    if (gIconIndex && gIconIndex[key]) return YES;
+    // 兜底：LSApplicationProxy 能解析到已安装 App（供本地化名/直接探测路径使用）
+    static NSMutableDictionary<NSString *, NSNumber *> *realCache = nil;
+    NSNumber *cached = nil;
+    @synchronized([NSValue class]) { cached = realCache[key]; }
+    if (cached) return cached.boolValue;
+    BOOL real = NO;
+    @try {
+        Class LSCls = NSClassFromString(@"LSApplicationProxy");
+        SEL sp = NSSelectorFromString(@"applicationProxyForIdentifier:");
+        if (LSCls && [LSCls respondsToSelector:sp]) {
+            id proxy = ((id (*)(id, SEL, id))objc_msgSend)((id)LSCls, sp, bundleID);
+            if (proxy) real = YES;
+        }
+    } @catch (NSException *e) { (void)e; }
+    @synchronized([NSValue class]) {
+        if (!realCache) realCache = [NSMutableDictionary dictionary];
+        if (realCache.count > 500) [realCache removeAllObjects];
+        realCache[key] = @(real);
+    }
+    return real;
+}
+
 static NSString *LKTScreenRecordUIHit(NSString *name, NSString *bid);
 
 static NSString *LKTUIPathForNameInBundleOptUnsafe(NSString *name, NSString *bundleID, BOOL allowMask) {
@@ -2773,16 +2826,28 @@ static UIImage *LKTIconMaskForBundle(NSString *bundleID) {
 // 仅检查主题里是否存在该 bundle 的图标，不加载图片、不写缓存（供诊断用）
 static BOOL LKTThemeHasIconForBundle(NSString *bundleID) {
     if (gThemeRoots.count == 0 || ![bundleID isKindOfClass:[NSString class]] || bundleID.length == 0) return NO;
-    if ([bundleID rangeOfString:@"."].location == NSNotFound || LKTIsGenericImageKey(bundleID)) return NO;
-    if (gIconIndex[bundleID.lowercaseString]) return YES;
+    if (!LKTIsNonGenericIconBundleKey(bundleID)) return NO;
+    NSString *key = bundleID.lowercaseString;
+    if (gIconIndex[key]) return YES;
+    NSArray<NSString *> *aliases = LKTIconBundleAliasGroup(key);
+    for (NSString *a in aliases) {
+        if (gIconIndex[a]) return YES;
+    }
+    NSMutableArray<NSString *> *probeIDs = [NSMutableArray arrayWithObject:bundleID];
+    for (NSString *a in aliases) {
+        if (![probeIDs containsObject:a]) [probeIDs addObject:a];
+        if (![probeIDs containsObject:a.lowercaseString]) [probeIDs addObject:a.lowercaseString];
+    }
     NSFileManager *fm = [NSFileManager defaultManager];
     NSArray<NSString *> *suffixes = @[@"@3x.png", @"-large.png", @"@2x.png", @".png"];
     for (NSString *root in gThemeRoots) {
         for (NSString *sub in @[@"Icons", @"IconBundles"]) {
             NSString *dir = [root stringByAppendingPathComponent:sub];
-            for (NSString *suf in suffixes) {
-                NSString *p = [dir stringByAppendingPathComponent:[bundleID stringByAppendingString:suf]];
-                if ([fm fileExistsAtPath:p]) return YES;
+            for (NSString *pid in probeIDs) {
+                for (NSString *suf in suffixes) {
+                    NSString *p = [dir stringByAppendingPathComponent:[pid stringByAppendingString:suf]];
+                    if ([fm fileExistsAtPath:p]) return YES;
+                }
             }
         }
     }
@@ -2823,7 +2888,13 @@ static NSString *LKTIconOverridePathForBundle(NSString *bid) {
     NSString *key = bid.lowercaseString;
     @synchronized([NSValue class]) {
         LKTLoadIconOverridesLocked();
-        return gIconOverrides[key];
+        NSString *v = gIconOverrides[key];
+        if (v) return v;
+        for (NSString *a in LKTIconBundleAliasGroup(key)) {
+            v = gIconOverrides[a];
+            if (v) return v;
+        }
+        return nil;
     }
 }
 
@@ -2912,8 +2983,9 @@ static NSString *LKTCustomIconPathForBundle(NSString *bundleID) {
 static UIImage *LKTIconForBundle(NSString *bundleID) {
     if (![bundleID isKindOfClass:[NSString class]] || bundleID.length == 0) return nil;
     NSString *key = bundleID.lowercaseString;
-    // 只接受反向域名形态的 bundleID；像 "icon" 这种通用名绝不能命中主题的通用占位图
-    if ([key rangeOfString:@"."].location == NSNotFound || LKTIsGenericImageKey(key)) {
+    // v1.7.153：不再要求 bundleID 必须含点号——中国电信 bundleID 为 CtClient（无点号）。
+    // 仍拦截 icon/appicon 等通用占位名；无点号 ID 需确认是真实 App / 已知别名 / 主题确有同名图标。
+    if (!LKTIsNonGenericIconBundleKey(bundleID)) {
         LKTNoteIconReq(key, NO);
         return nil;
     }
@@ -2975,16 +3047,32 @@ static UIImage *LKTIconForBundle(NSString *bundleID) {
     }
 
     NSString *path = gIconIndex[key];
+    NSArray<NSString *> *aliasGroup = LKTIconBundleAliasGroup(key);
+    // v1.7.153：中国电信等 ID 别名互查（CtClient ↔ com.ct.client）
+    if (!path) {
+        for (NSString *alias in aliasGroup) {
+            NSString *ap = gIconIndex[alias];
+            if (ap) { path = ap; break; }
+        }
+    }
     if (!path) {
         // 兜底：按启动顺序从后向前直接探测 Icons / IconBundles。
         NSFileManager *fm = [NSFileManager defaultManager];
         NSArray<NSString *> *suffixes = @[@"@3x.png", @"-large.png", @"@2x.png", @".png"];
+        NSMutableArray<NSString *> *probeIDs = [NSMutableArray arrayWithObject:bundleID];
+        for (NSString *a in aliasGroup) {
+            if (![probeIDs containsObject:a]) [probeIDs addObject:a];
+            if (![probeIDs containsObject:a.lowercaseString]) [probeIDs addObject:a.lowercaseString];
+        }
         for (NSString *root in [[gThemeRoots reverseObjectEnumerator] allObjects]) {
             for (NSString *sub in @[@"Icons", @"IconBundles"]) {
                 NSString *dir = [root stringByAppendingPathComponent:sub];
-                for (NSString *suf in suffixes) {
-                    NSString *p = [dir stringByAppendingPathComponent:[bundleID stringByAppendingString:suf]];
-                    if ([fm fileExistsAtPath:p]) { path = p; break; }
+                for (NSString *pid in probeIDs) {
+                    for (NSString *suf in suffixes) {
+                        NSString *p = [dir stringByAppendingPathComponent:[pid stringByAppendingString:suf]];
+                        if ([fm fileExistsAtPath:p]) { path = p; break; }
+                    }
+                    if (path) break;
                 }
                 if (path) break;
             }
@@ -3052,6 +3140,8 @@ static NSArray<NSString *> *LKTAltIconPathsForBundle(NSString *bundleID) {
         NSMutableSet<NSString *> *keys = [NSMutableSet set];
         [keys addObject:bundleID.lowercaseString];
         [keys addObject:[bundleID stringByDeletingPathExtension].lowercaseString];
+        // v1.7.153：别名键（CtClient ↔ com.ct.client）加入变体扫描
+        for (NSString *a in LKTIconBundleAliasGroup(bundleID.lowercaseString)) [keys addObject:a];
         Class LSCls = NSClassFromString(@"LSApplicationProxy");
         if (LSCls) {
             id proxy = nil;
@@ -3071,6 +3161,12 @@ static NSArray<NSString *> *LKTAltIconPathsForBundle(NSString *bundleID) {
         NSFileManager *fm = [NSFileManager defaultManager];
         // gIconIndex 里精确匹配的放第一个（当前正在用的主图标）
         NSString *primary = gIconIndex[bundleID.lowercaseString];
+        if (!primary) {
+            for (NSString *a in LKTIconBundleAliasGroup(bundleID.lowercaseString)) {
+                primary = gIconIndex[a];
+                if (primary) break;
+            }
+        }
         if (primary && ![seen containsObject:primary]) { [result addObject:primary]; [seen addObject:primary]; }
         // 遍历主题 Icons / IconBundles 目录，收集所有变体
         for (NSString *root in gThemeRoots) {
@@ -4962,6 +5058,11 @@ static NSArray<NSString *> *LKTAppIdentifierCandidates(NSString *ident) {
         if (r.location == NSNotFound) break;
         cur = [cur substringToIndex:r.location];
         if ([cur rangeOfString:@"."].location == NSNotFound) break;
+    }
+    // v1.7.153：无点号 bundleID / 中国电信别名（CtClient ↔ com.ct.client）互相补全候选
+    NSArray<NSString *> *baseCands = [cands copy];
+    for (NSString *c in baseCands) {
+        for (NSString *a in LKTIconBundleAliasGroup(c)) add(a);
     }
     (void)low;
     return [cands copy];
