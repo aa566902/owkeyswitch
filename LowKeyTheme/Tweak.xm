@@ -181,7 +181,7 @@ static __attribute__((noinline)) void LKTSecurityCheckPassive(void) {
 // v1.7.152：记录每个 App 手动选择的图标路径（"Original-<bid>" 表示恢复系统原图）
 #define LKT_ICON_OVERRIDES_PATH  LKTIconOverridesPathValue()
 
-#define LKT_VERSION           "1.7.176"
+#define LKT_VERSION           "1.7.177"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -692,8 +692,7 @@ static NSString *LKTReadString(CFStringRef key) {
 
 // PSSwitchCell 存的是 CFBoolean / NSNumber，兼容字符串形式的 1/0/true
 static BOOL LKTReadBool(CFStringRef key) {
-    // v1.7.171：诊断报告暂时强制默认关闭，忽略旧偏好里残留的 Diagnostics=1
-    if (key && CFEqual(key, CFSTR("Diagnostics"))) return NO;
+    // v1.7.177：诊断开关恢复正常读取，默认值关闭（偏好不存在时为 NO）
     id v = LKTRawPrefValue(key);
     if (!v) return NO;
     if ([v isKindOfClass:[NSNumber class]] || [v isKindOfClass:[NSString class]]) return [v boolValue];

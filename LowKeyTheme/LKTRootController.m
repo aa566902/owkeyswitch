@@ -319,8 +319,7 @@ static NSData *LKTReadPickedFile(NSURL *url, NSError **outErr) {
 }
 
 static BOOL LKTReadPrefBool(NSString *key) {
-    // v1.7.171：诊断报告暂时强制默认关闭，旧偏好中的 Diagnostics=1 也不再生效
-    if ([key isEqualToString:@"Diagnostics"]) return NO;
+    // v1.7.177：诊断开关恢复正常读取，默认值关闭（偏好不存在时为 NO）
     CFTypeRef v = CFPreferencesCopyAppValue((__bridge CFStringRef)key,
                                             (__bridge CFStringRef)LKT_PREFS_ID);
     if (!v) return NO;
@@ -378,8 +377,7 @@ static void LKTWriteCurrentSummary(void) {
 }
 
 static void LKTWritePref(NSString *key, id value) {
-    // v1.7.171：诊断开关锁定为关闭，任何入口都不写入开启状态
-    if ([key isEqualToString:@"Diagnostics"]) value = @(NO);
+    // v1.7.177：诊断开关恢复正常写入
     CFPreferencesSetAppValue((__bridge CFStringRef)key,
                              (__bridge CFPropertyListRef)value,
                              (__bridge CFStringRef)LKT_PREFS_ID);
@@ -1540,10 +1538,9 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
 }
 
 - (void)handleDiagnosticsChanged:(BOOL)on {
-    // v1.7.171：诊断报告暂时默认关闭，误触开关也保持关闭并清理诊断目录
-    on = NO;
-    _diagnostics = NO;
-    LKTWritePref(@"Diagnostics", @(NO));
+    // v1.7.177：诊断开关恢复正常切换（默认关闭），按用户选择写入偏好并生成/清理诊断目录
+    _diagnostics = on;
+    LKTWritePref(@"Diagnostics", @(on));
     if (on) {
         LKTGenerateAndWriteDiagnosticsReport();
         LKTPublishState(_enabled, _themeName);
