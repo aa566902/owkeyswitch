@@ -16,11 +16,11 @@
 	<string>LowKeyKeyboardPrefs</string>
 	<key>CFBundlePackageType</key>
 	<string>BNDL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.0.77</string>
+	<key>CFBundleVersion</key>
+	<string>1.0.77</string>
 	<key>NSPrincipalClass</key>
 	<string>LDDRootListController</string>
-	<key>CFBundleShortVersionString</key>
-	<string>1.0.52</string>
-	<key>CFBundleVersion</key>
-	<string>1.0.52</string>
 </dict>
 </plist>
