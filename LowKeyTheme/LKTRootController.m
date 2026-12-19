@@ -1671,27 +1671,19 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     if (scoped) [url stopAccessingSecurityScopedResource];
 
     if (ok) {
-        // 导入即生效：追加到当前组合并自动开启总开关，不关闭其他已启动资源包。
-        NSMutableArray<NSString *> *active = [_activeThemes mutableCopy] ?: [NSMutableArray array];
-        [active removeObject:safe];
-        [active addObject:safe];
-        _activeThemes = active;
-        _themeName = active.firstObject;
-        _enabled = YES;
-        LKTWritePref(@"LKTThemes", _activeThemes);
-        LKTWritePref(@"LKTTheme", safe);
-        LKTWritePref(@"Enabled", @(YES));
+        // v1.7.176：导入后只落入「未启用的主题」列表，不自动启用/不改变当前主题组合与总开关，
+        // 由用户自行到「未启用的主题」中左滑启动。
         [_previewCache removeAllObjects];
         [LKTThemePreviewCache() removeAllObjects];
         [LKTThemeMetaCache() removeAllObjects];
         LKTInvalidateThemeRegistry();
-        LKTPublishState(_enabled, _themeName);
+        _inactiveExpanded = YES;
         [self loadState];
         [_table reloadData];
 
         NSDictionary *plist = LKTThemePlistForName(safe) ?: @{};
         NSString *display = [plist[@"DisplayName"] isKindOfClass:[NSString class]] ? plist[@"DisplayName"] : safe;
-        NSString *message = [NSString stringWithFormat:@"主题「%@」已导入并立即生效。", display];
+        NSString *message = [NSString stringWithFormat:@"主题「%@」已导入，可在「未启用的主题」中左滑启动。", display];
         UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"导入成功"
                                                                        message:message
                                                                 preferredStyle:UIAlertControllerStyleAlert];

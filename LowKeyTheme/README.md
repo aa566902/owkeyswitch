@@ -2,6 +2,10 @@
 
 **多巴胺（Dopamine）rootless 越狱插件**：替换 iOS 原生应用图标与系统 UI。适配 **iOS 16.0 – 17.0**（arm64 / arm64e，Dopamine 2 / palera1n rootless）。
 
+## v1.7.176 修复
+
+- **导入主题不再自动启用**：从 ZIP 导入的主题仅解压到主题目录并归入「未启用的主题」列表（导入后自动展开该列表），不再写入当前主题组合与总开关；需要使用时在「未启用的主题」中左滑点「启动」。导入成功提示同步改为提示用户手动启动。
+
 ## v1.7.175 修复
 
 - **文件夹「显首图标」偶尔显示成另一个 App 的图标**（如「文件」文件夹显示成电话图标）：`SBFolderIcon` 并没有 `firstIcon` 方法，旧实现最终取的是 `folder.icons.firstObject`，该数组顺序不等于文件夹当前页网格的显示顺序，遇到重排/多页/隐藏页时会拿到别的 App。现在优先按 SpringBoard 真实布局顺序取 `SBFolder.firstList.firstIcon`（`SBIconListModel` 首格图标），再用 `firstVisibleListIndex + iconAtListIndex:iconIndex:` 兜底，`firstIconImage` 仅在拿不到图标对象时使用。
