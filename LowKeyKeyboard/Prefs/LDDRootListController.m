@@ -709,7 +709,7 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
 
 - (UIView *)buildMysteryEntryCard {
     return [self entryCardWithTitle:@"神秘功能"
-                               desc:@"敬请期待"
+                               desc:@"键盘背景色 · 圆角 · 候选词 · 隐藏 · 阴影 · 边框"
                                icon:@"sparkles"
                              action:@selector(openMysteryTapped)];
 }
@@ -735,12 +735,297 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
     }
 }
 
+#pragma mark - 神秘功能（移植自白衣168键盘 / KeyboardHook）
+
+- (UISwitch *)mysterySwitchOn:(BOOL)on tag:(NSInteger)tag {
+    UISwitch *sw = [[UISwitch alloc] init];
+    sw.translatesAutoresizingMaskIntoConstraints = NO;
+    sw.on = on;
+    sw.tag = tag;
+    sw.onTintColor = [UIColor colorWithRed:0.86 green:0.42 blue:0.12 alpha:1.0];
+    sw.transform = CGAffineTransformMakeScale(0.86, 0.86);
+    [sw addTarget:self action:@selector(mysterySwitchChanged:) forControlEvents:UIControlEventValueChanged];
+    return sw;
+}
+
+- (UIView *)mysteryRowWithTitle:(NSString *)title control:(UIView *)control {
+    UILabel *lab = [self labelWithText:title
+                                  font:[UIFont systemFontOfSize:15 weight:UIFontWeightRegular]
+                                 color:[UIColor labelColor]];
+    lab.translatesAutoresizingMaskIntoConstraints = NO;
+
+    UIView *row = [[UIView alloc] init];
+    row.translatesAutoresizingMaskIntoConstraints = NO;
+    [row addSubview:lab];
+    [row addSubview:control];
+
+    NSMutableArray<NSLayoutConstraint *> *cs = [NSMutableArray arrayWithArray:@[
+        [row.heightAnchor constraintEqualToConstant:46],
+        [lab.leadingAnchor constraintEqualToAnchor:row.leadingAnchor],
+        [lab.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
+        [lab.trailingAnchor constraintLessThanOrEqualToAnchor:control.leadingAnchor constant:-8],
+        [control.trailingAnchor constraintEqualToAnchor:row.trailingAnchor],
+        [control.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
+    ]];
+    if ([control isKindOfClass:[UITextField class]]) {
+        [cs addObject:[control.widthAnchor constraintEqualToConstant:150]];
+    }
+    [NSLayoutConstraint activateConstraints:cs];
+    return row;
+}
+
+- (UITextField *)mysteryFieldWithText:(NSString *)text
+                                  tag:(NSInteger)tag
+                          placeholder:(NSString *)placeholder
+                              decimal:(BOOL)decimal {
+    UITextField *tf = [[UITextField alloc] init];
+    tf.translatesAutoresizingMaskIntoConstraints = NO;
+    tf.text = text ?: @"";
+    tf.tag = tag;
+    tf.textAlignment = NSTextAlignmentRight;
+    tf.font = [UIFont monospacedSystemFontOfSize:14 weight:UIFontWeightMedium];
+    tf.textColor = [UIColor labelColor];
+    tf.backgroundColor = [UIColor clearColor];
+    tf.borderStyle = UITextBorderStyleNone;
+    tf.autocorrectionType = UITextAutocorrectionTypeNo;
+    tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    tf.spellCheckingType = UITextSpellCheckingTypeNo;
+    tf.clearButtonMode = UITextFieldViewModeNever;
+    tf.attributedPlaceholder = [[NSAttributedString alloc] initWithString:placeholder ?: @""
+        attributes:@{ NSForegroundColorAttributeName: [UIColor tertiaryLabelColor],
+                      NSFontAttributeName: [UIFont monospacedSystemFontOfSize:12.5 weight:UIFontWeightRegular] }];
+    tf.keyboardType = decimal ? UIKeyboardTypeDecimalPad : UIKeyboardTypeASCIICapable;
+    tf.returnKeyType = UIReturnKeyDone;
+
+    UIToolbar *bar = [[UIToolbar alloc] initWithFrame:CGRectMake(0, 0, 320, 44)];
+    bar.items = @[
+        [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace target:nil action:nil],
+        [[UIBarButtonItem alloc] initWithTitle:@"完成" style:UIBarButtonItemStyleDone
+                                        target:tf action:@selector(resignFirstResponder)]
+    ];
+    [bar sizeToFit];
+    tf.inputAccessoryView = bar;
+
+    [tf addTarget:self action:@selector(mysteryFieldFinished:) forControlEvents:UIControlEventEditingDidEnd];
+    [tf addTarget:self action:@selector(mysteryFieldFinished:) forControlEvents:UIControlEventEditingDidEndOnExit];
+    return tf;
+}
+
+- (UIView *)mysteryCardWithTitle:(NSString *)title rows:(NSArray<UIView *> *)rows {
+    UIView *card = [[UIView alloc] init];
+    card.translatesAutoresizingMaskIntoConstraints = NO;
+    card.backgroundColor = [UIColor secondarySystemBackgroundColor];
+    card.layer.cornerRadius = 16;
+    if (@available(iOS 13.0, *)) card.layer.cornerCurve = kCACornerCurveContinuous;
+
+    UILabel *titleLabel = [self labelWithText:title
+                                         font:[UIFont systemFontOfSize:15 weight:UIFontWeightSemibold]
+                                        color:[UIColor labelColor]];
+    titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
+
+    UIStackView *rowsStack = [[UIStackView alloc] initWithArrangedSubviews:rows];
+    rowsStack.translatesAutoresizingMaskIntoConstraints = NO;
+    rowsStack.axis = UILayoutConstraintAxisVertical;
+    rowsStack.spacing = 0;
+    rowsStack.alignment = UIStackViewAlignmentFill;
+
+    [card addSubview:titleLabel];
+    [card addSubview:rowsStack];
+    [NSLayoutConstraint activateConstraints:@[
+        [titleLabel.topAnchor constraintEqualToAnchor:card.topAnchor constant:14],
+        [titleLabel.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16],
+        [titleLabel.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16],
+        [rowsStack.topAnchor constraintEqualToAnchor:titleLabel.bottomAnchor constant:2],
+        [rowsStack.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16],
+        [rowsStack.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16],
+        [rowsStack.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-8],
+    ]];
+    return card;
+}
+
+- (NSArray<UIView *> *)buildMysteryCards {
+    LDDThemeManager *m = [LDDThemeManager shared];
+
+    // 1. 键盘背景色自定义
+    UITextField *lightField = [self mysteryFieldWithText:m.mysteryLightColorHex tag:201
+                                             placeholder:@"#EAEAEA" decimal:NO];
+    UITextField *darkField = [self mysteryFieldWithText:m.mysteryDarkColorHex tag:202
+                                            placeholder:@"#202020" decimal:NO];
+    UIView *bgCard = [self mysteryCardWithTitle:@"键盘背景色自定义" rows:@[
+        [self mysteryRowWithTitle:@"启用颜色修改" control:[self mysterySwitchOn:m.mysteryColorEnabled tag:101]],
+        [self mysteryRowWithTitle:@"浅色模式" control:lightField],
+        [self mysteryRowWithTitle:@"深色模式" control:darkField],
+    ]];
+
+    // 2. 微信输入法圆角
+    UITextField *cornerField = [self mysteryFieldWithText:[NSString stringWithFormat:@"%.1f", m.mysteryCornerRadius]
+                                                      tag:203 placeholder:@"11.5" decimal:YES];
+    UIView *cornerCard = [self mysteryCardWithTitle:@"微信输入法圆角" rows:@[
+        [self mysteryRowWithTitle:@"启用圆角" control:[self mysterySwitchOn:m.mysteryCornerEnabled tag:102]],
+        [self mysteryRowWithTitle:@"圆角大小" control:cornerField],
+    ]];
+
+    // 3. 候选词颜色 / 渐变色
+    UITextField *candColorField = [self mysteryFieldWithText:m.mysteryCandidateColorHex tag:204
+                                                 placeholder:@"#FFFFFF" decimal:NO];
+    UIView *candCard = [self mysteryCardWithTitle:@"候选词颜色" rows:@[
+        [self mysteryRowWithTitle:@"启用候选词颜色" control:[self mysterySwitchOn:m.mysteryCandidateColorEnabled tag:103]],
+        [self mysteryRowWithTitle:@"候选词颜色" control:candColorField],
+        [self mysteryRowWithTitle:@"启用候选词渐变色" control:[self mysterySwitchOn:m.mysteryCandidateGradientEnabled tag:104]],
+    ]];
+
+    // 4. 隐藏设置
+    UIView *hideCard = [self mysteryCardWithTitle:@"隐藏设置" rows:@[
+        [self mysteryRowWithTitle:@"隐藏微信输入法中英文" control:[self mysterySwitchOn:m.mysteryHideChineseEnglish tag:105]],
+        [self mysteryRowWithTitle:@"隐藏系统输入法分割线" control:[self mysterySwitchOn:m.mysteryHideSeparatorLine tag:106]],
+        [self mysteryRowWithTitle:@"隐藏系统按键灰色背景" control:[self mysterySwitchOn:m.mysteryHideSystemKeyBackground tag:107]],
+    ]];
+
+    // 5. 按键阴影设置
+    UITextField *shOpacity = [self mysteryFieldWithText:[NSString stringWithFormat:@"%.2f", m.mysteryShadowOpacity]
+                                                   tag:205 placeholder:@"0.0-1.0" decimal:YES];
+    UITextField *shOffX = [self mysteryFieldWithText:[NSString stringWithFormat:@"%.1f", m.mysteryShadowOffsetX]
+                                                tag:206 placeholder:@"-5.0到5.0" decimal:YES];
+    UITextField *shOffY = [self mysteryFieldWithText:[NSString stringWithFormat:@"%.1f", m.mysteryShadowOffsetY]
+                                                tag:207 placeholder:@"-5.0到5.0" decimal:YES];
+    UITextField *shRadius = [self mysteryFieldWithText:[NSString stringWithFormat:@"%.1f", m.mysteryShadowRadius]
+                                                  tag:208 placeholder:@"0.0-10.0" decimal:YES];
+    UIView *shadowCard = [self mysteryCardWithTitle:@"按键阴影设置" rows:@[
+        [self mysteryRowWithTitle:@"启用按键阴影" control:[self mysterySwitchOn:m.mysteryShadowEnabled tag:108]],
+        [self mysteryRowWithTitle:@"阴影透明度" control:shOpacity],
+        [self mysteryRowWithTitle:@"阴影X轴偏移" control:shOffX],
+        [self mysteryRowWithTitle:@"阴影Y轴偏移" control:shOffY],
+        [self mysteryRowWithTitle:@"阴影效果增强" control:shRadius],
+    ]];
+
+    // 6. 按键边框调整
+    UITextField *bdWidth = [self mysteryFieldWithText:[NSString stringWithFormat:@"%.1f", m.mysteryBorderWidth]
+                                                 tag:209 placeholder:@"0.0-5.0" decimal:YES];
+    UITextField *bdOpacity = [self mysteryFieldWithText:[NSString stringWithFormat:@"%.2f", m.mysteryBorderOpacity]
+                                                   tag:210 placeholder:@"0.0-1.0" decimal:YES];
+    UITextField *bdLight = [self mysteryFieldWithText:m.mysteryBorderLightColorHex tag:211
+                                          placeholder:@"#000000" decimal:NO];
+    UITextField *bdDark = [self mysteryFieldWithText:m.mysteryBorderDarkColorHex tag:212
+                                         placeholder:@"#FFFFFF" decimal:NO];
+    UIView *borderCard = [self mysteryCardWithTitle:@"按键边框调整" rows:@[
+        [self mysteryRowWithTitle:@"启用按键边框" control:[self mysterySwitchOn:m.mysteryBorderEnabled tag:109]],
+        [self mysteryRowWithTitle:@"边框宽度" control:bdWidth],
+        [self mysteryRowWithTitle:@"边框透明度" control:bdOpacity],
+        [self mysteryRowWithTitle:@"边框浅色" control:bdLight],
+        [self mysteryRowWithTitle:@"边框深色" control:bdDark],
+    ]];
+
+    UILabel *tip = [self labelWithText:@"色值支持 #RGB / #RRGGBB / #RRGGBBAA；数字请输入有效范围。候选词颜色与渐变色同时开启时颜色优先。改完点「完成」，回到键盘即可生效。"
+                                  font:[UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular]
+                                 color:[UIColor tertiaryLabelColor]];
+    tip.textAlignment = NSTextAlignmentCenter;
+    tip.translatesAutoresizingMaskIntoConstraints = NO;
+    UIView *tipWrap = [[UIView alloc] init];
+    tipWrap.translatesAutoresizingMaskIntoConstraints = NO;
+    [tipWrap addSubview:tip];
+    [NSLayoutConstraint activateConstraints:@[
+        [tip.topAnchor constraintEqualToAnchor:tipWrap.topAnchor constant:2],
+        [tip.leadingAnchor constraintEqualToAnchor:tipWrap.leadingAnchor constant:8],
+        [tip.trailingAnchor constraintEqualToAnchor:tipWrap.trailingAnchor constant:-8],
+        [tip.bottomAnchor constraintEqualToAnchor:tipWrap.bottomAnchor constant:-2],
+    ]];
+
+    return @[bgCard, cornerCard, candCard, hideCard, shadowCard, borderCard, tipWrap];
+}
+
+- (void)mysterySwitchChanged:(UISwitch *)sender {
+    LDDThemeManager *m = [LDDThemeManager shared];
+    switch (sender.tag) {
+        case 101: m.mysteryColorEnabled = sender.isOn; break;
+        case 102: m.mysteryCornerEnabled = sender.isOn; break;
+        case 103: m.mysteryCandidateColorEnabled = sender.isOn; break;
+        case 104: m.mysteryCandidateGradientEnabled = sender.isOn; break;
+        case 105: m.mysteryHideChineseEnglish = sender.isOn; break;
+        case 106: m.mysteryHideSeparatorLine = sender.isOn; break;
+        case 107: m.mysteryHideSystemKeyBackground = sender.isOn; break;
+        case 108: m.mysteryShadowEnabled = sender.isOn; break;
+        case 109: m.mysteryBorderEnabled = sender.isOn; break;
+        default: break;
+    }
+}
+
+- (void)mysteryFieldFinished:(UITextField *)field {
+    if (![field isKindOfClass:[UITextField class]]) return;
+    LDDThemeManager *m = [LDDThemeManager shared];
+    NSString *raw = [field.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
+    switch (field.tag) {
+        case 201:
+            if (LDDHexColor(raw)) { m.mysteryLightColorHex = raw; field.text = raw; }
+            else field.text = m.mysteryLightColorHex;
+            break;
+        case 202:
+            if (LDDHexColor(raw)) { m.mysteryDarkColorHex = raw; field.text = raw; }
+            else field.text = m.mysteryDarkColorHex;
+            break;
+        case 203: {
+            if (raw.length == 0) { field.text = [NSString stringWithFormat:@"%.1f", m.mysteryCornerRadius]; break; }
+            m.mysteryCornerRadius = [raw doubleValue];
+            field.text = [NSString stringWithFormat:@"%.1f", m.mysteryCornerRadius];
+            break;
+        }
+        case 204:
+            if (LDDHexColor(raw)) { m.mysteryCandidateColorHex = raw; field.text = raw; }
+            else field.text = m.mysteryCandidateColorHex;
+            break;
+        case 205: {
+            if (raw.length == 0) { field.text = [NSString stringWithFormat:@"%.2f", m.mysteryShadowOpacity]; break; }
+            m.mysteryShadowOpacity = [raw doubleValue];
+            field.text = [NSString stringWithFormat:@"%.2f", m.mysteryShadowOpacity];
+            break;
+        }
+        case 206: {
+            if (raw.length == 0) { field.text = [NSString stringWithFormat:@"%.1f", m.mysteryShadowOffsetX]; break; }
+            m.mysteryShadowOffsetX = [raw doubleValue];
+            field.text = [NSString stringWithFormat:@"%.1f", m.mysteryShadowOffsetX];
+            break;
+        }
+        case 207: {
+            if (raw.length == 0) { field.text = [NSString stringWithFormat:@"%.1f", m.mysteryShadowOffsetY]; break; }
+            m.mysteryShadowOffsetY = [raw doubleValue];
+            field.text = [NSString stringWithFormat:@"%.1f", m.mysteryShadowOffsetY];
+            break;
+        }
+        case 208: {
+            if (raw.length == 0) { field.text = [NSString stringWithFormat:@"%.1f", m.mysteryShadowRadius]; break; }
+            m.mysteryShadowRadius = [raw doubleValue];
+            field.text = [NSString stringWithFormat:@"%.1f", m.mysteryShadowRadius];
+            break;
+        }
+        case 209: {
+            if (raw.length == 0) { field.text = [NSString stringWithFormat:@"%.1f", m.mysteryBorderWidth]; break; }
+            m.mysteryBorderWidth = [raw doubleValue];
+            field.text = [NSString stringWithFormat:@"%.1f", m.mysteryBorderWidth];
+            break;
+        }
+        case 210: {
+            if (raw.length == 0) { field.text = [NSString stringWithFormat:@"%.2f", m.mysteryBorderOpacity]; break; }
+            m.mysteryBorderOpacity = [raw doubleValue];
+            field.text = [NSString stringWithFormat:@"%.2f", m.mysteryBorderOpacity];
+            break;
+        }
+        case 211:
+            if (LDDHexColor(raw)) { m.mysteryBorderLightColorHex = raw; field.text = raw; }
+            else field.text = m.mysteryBorderLightColorHex;
+            break;
+        case 212:
+            if (LDDHexColor(raw)) { m.mysteryBorderDarkColorHex = raw; field.text = raw; }
+            else field.text = m.mysteryBorderDarkColorHex;
+            break;
+        default: break;
+    }
+}
+
 - (void)buildInterface {
     // 导入 / 抓取 / 表情包 / 词库 / 诊断 全部收进二级页面，这里先收集
     NSMutableArray<UIView *> *toolViews = [NSMutableArray array];
     self.toolViews = toolViews;
-    // 「神秘功能」里面的功能已全部去掉，只保留菜单入口（二级页面为空）
-    self.mysteryViews = @[];
+    // 「神秘功能」：移植自「白衣168键盘 / KeyboardHook」的全部功能
+    self.mysteryViews = [self buildMysteryCards];
     self.scrollView = [[UIScrollView alloc] initWithFrame:CGRectZero];
     self.scrollView.translatesAutoresizingMaskIntoConstraints = NO;
     self.scrollView.alwaysBounceVertical = YES;

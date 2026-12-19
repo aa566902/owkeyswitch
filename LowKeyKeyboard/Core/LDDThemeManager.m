@@ -59,6 +59,29 @@ static NSString *const kLDDKeyGlowRangeKey     = @"keyGlowRange";
 static NSString *const kLDDKeyAnimOnKey        = @"keyAnimOn";
 static NSString *const kLDDKeyAnimStrengthKey  = @"keyAnimStrength";
 static NSString *const kLDDAdaptKeyPrimeXKey   = @"adaptKeyPrimeX";
+
+// 1.0.76：神秘功能（移植自白衣168键盘 / KeyboardHook）
+static NSString *const kLDDMysColorOnKey        = @"mysColorOn";
+static NSString *const kLDDMysLightColorKey     = @"mysLightColor";
+static NSString *const kLDDMysDarkColorKey      = @"mysDarkColor";
+static NSString *const kLDDMysCornerOnKey       = @"mysCornerOn";
+static NSString *const kLDDMysCornerRadiusKey   = @"mysCornerRadius";
+static NSString *const kLDDMysCandColorOnKey    = @"mysCandColorOn";
+static NSString *const kLDDMysCandColorKey      = @"mysCandColor";
+static NSString *const kLDDMysCandGradientOnKey = @"mysCandGradientOn";
+static NSString *const kLDDMysHideCnEnKey       = @"mysHideCnEn";
+static NSString *const kLDDMysHideSeparatorKey  = @"mysHideSeparator";
+static NSString *const kLDDMysHideSysKeyBgKey   = @"mysHideSysKeyBg";
+static NSString *const kLDDMysShadowOnKey       = @"mysShadowOn";
+static NSString *const kLDDMysShadowOpacityKey  = @"mysShadowOpacity";
+static NSString *const kLDDMysShadowOffXKey     = @"mysShadowOffsetX";
+static NSString *const kLDDMysShadowOffYKey     = @"mysShadowOffsetY";
+static NSString *const kLDDMysShadowRadiusKey   = @"mysShadowRadius";
+static NSString *const kLDDMysBorderOnKey       = @"mysBorderOn";
+static NSString *const kLDDMysBorderWidthKey    = @"mysBorderWidth";
+static NSString *const kLDDMysBorderOpacityKey  = @"mysBorderOpacity";
+static NSString *const kLDDMysBorderLightKey    = @"mysBorderLightColor";
+static NSString *const kLDDMysBorderDarkKey     = @"mysBorderDarkColor";
 // 选中皮肤的「自包含快照」（base64 JSON：skin.json + 所有引用图片）。
 // 为什么必须这么做：iOS 16 的系统键盘在独立进程 kbd 里渲染，kbd 的沙盒只放行
 // /var/mobile/Library/Preferences（偏好 plist 能读，日志实测），但读不到我们自己的
@@ -782,6 +805,108 @@ static BOOL LDDHexAlphaIsInvisible(NSString *hex) {
 
 - (BOOL)adaptKeyPrimeX { return NO; }
 - (void)setAdaptKeyPrimeX:(BOOL)on { (void)on; }
+
+#pragma mark - 神秘功能（移植自白衣168键盘 / KeyboardHook）
+
+static NSString *LDDMysString(NSString *key, NSString *fallback) {
+    id v = LDDPreferencesCopyCached(key);
+    if (![v isKindOfClass:[NSString class]]) return fallback;
+    NSString *s = [(NSString *)v stringByTrimmingCharactersInSet:
+                   [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    return s.length ? s : fallback;
+}
+
+static void LDDMysSet(NSString *key, id value) {
+    LDDPreferencesSet(key, value);
+    LDDPostDarwinNotification(LDDThemeDidChangeNotification);
+}
+
+- (BOOL)mysteryColorEnabled { return LDDReadBoolPref(kLDDMysColorOnKey, NO); }
+- (void)setMysteryColorEnabled:(BOOL)on { LDDMysSet(kLDDMysColorOnKey, @(on)); }
+- (NSString *)mysteryLightColorHex { return LDDMysString(kLDDMysLightColorKey, @"#EAEAEA"); }
+- (void)setMysteryLightColorHex:(NSString *)hex {
+    LDDMysSet(kLDDMysLightColorKey, LDDMysString(kLDDMysLightColorKey, hex.length ? hex : @"#EAEAEA"));
+}
+- (NSString *)mysteryDarkColorHex { return LDDMysString(kLDDMysDarkColorKey, @"#202020"); }
+- (void)setMysteryDarkColorHex:(NSString *)hex {
+    LDDMysSet(kLDDMysDarkColorKey, hex.length ? hex : @"#202020");
+}
+
+- (BOOL)mysteryCornerEnabled { return LDDReadBoolPref(kLDDMysCornerOnKey, NO); }
+- (void)setMysteryCornerEnabled:(BOOL)on { LDDMysSet(kLDDMysCornerOnKey, @(on)); }
+- (CGFloat)mysteryCornerRadius {
+    CGFloat v = LDDReadFloatPref(kLDDMysCornerRadiusKey, 11.5);
+    return MAX(0.0, MIN(40.0, v));
+}
+- (void)setMysteryCornerRadius:(CGFloat)r {
+    LDDMysSet(kLDDMysCornerRadiusKey, @(MAX(0.0, MIN(40.0, r))));
+}
+
+- (BOOL)mysteryCandidateColorEnabled { return LDDReadBoolPref(kLDDMysCandColorOnKey, NO); }
+- (void)setMysteryCandidateColorEnabled:(BOOL)on { LDDMysSet(kLDDMysCandColorOnKey, @(on)); }
+- (NSString *)mysteryCandidateColorHex { return LDDMysString(kLDDMysCandColorKey, @"#FFFFFF"); }
+- (void)setMysteryCandidateColorHex:(NSString *)hex {
+    LDDMysSet(kLDDMysCandColorKey, hex.length ? hex : @"#FFFFFF");
+}
+- (BOOL)mysteryCandidateGradientEnabled { return LDDReadBoolPref(kLDDMysCandGradientOnKey, NO); }
+- (void)setMysteryCandidateGradientEnabled:(BOOL)on { LDDMysSet(kLDDMysCandGradientOnKey, @(on)); }
+
+- (BOOL)mysteryHideChineseEnglish { return LDDReadBoolPref(kLDDMysHideCnEnKey, NO); }
+- (void)setMysteryHideChineseEnglish:(BOOL)on { LDDMysSet(kLDDMysHideCnEnKey, @(on)); }
+- (BOOL)mysteryHideSeparatorLine { return LDDReadBoolPref(kLDDMysHideSeparatorKey, NO); }
+- (void)setMysteryHideSeparatorLine:(BOOL)on { LDDMysSet(kLDDMysHideSeparatorKey, @(on)); }
+- (BOOL)mysteryHideSystemKeyBackground { return LDDReadBoolPref(kLDDMysHideSysKeyBgKey, NO); }
+- (void)setMysteryHideSystemKeyBackground:(BOOL)on { LDDMysSet(kLDDMysHideSysKeyBgKey, @(on)); }
+
+- (BOOL)mysteryShadowEnabled { return LDDReadBoolPref(kLDDMysShadowOnKey, NO); }
+- (void)setMysteryShadowEnabled:(BOOL)on { LDDMysSet(kLDDMysShadowOnKey, @(on)); }
+- (CGFloat)mysteryShadowOpacity {
+    return MAX(0.0, MIN(1.0, LDDReadFloatPref(kLDDMysShadowOpacityKey, 0.5)));
+}
+- (void)setMysteryShadowOpacity:(CGFloat)v {
+    LDDMysSet(kLDDMysShadowOpacityKey, @(MAX(0.0, MIN(1.0, v))));
+}
+- (CGFloat)mysteryShadowOffsetX {
+    return MAX(-5.0, MIN(5.0, LDDReadFloatPref(kLDDMysShadowOffXKey, 1.0)));
+}
+- (void)setMysteryShadowOffsetX:(CGFloat)v {
+    LDDMysSet(kLDDMysShadowOffXKey, @(MAX(-5.0, MIN(5.0, v))));
+}
+- (CGFloat)mysteryShadowOffsetY {
+    return MAX(-5.0, MIN(5.0, LDDReadFloatPref(kLDDMysShadowOffYKey, 1.0)));
+}
+- (void)setMysteryShadowOffsetY:(CGFloat)v {
+    LDDMysSet(kLDDMysShadowOffYKey, @(MAX(-5.0, MIN(5.0, v))));
+}
+- (CGFloat)mysteryShadowRadius {
+    return MAX(0.0, MIN(10.0, LDDReadFloatPref(kLDDMysShadowRadiusKey, 3.0)));
+}
+- (void)setMysteryShadowRadius:(CGFloat)v {
+    LDDMysSet(kLDDMysShadowRadiusKey, @(MAX(0.0, MIN(10.0, v))));
+}
+
+- (BOOL)mysteryBorderEnabled { return LDDReadBoolPref(kLDDMysBorderOnKey, NO); }
+- (void)setMysteryBorderEnabled:(BOOL)on { LDDMysSet(kLDDMysBorderOnKey, @(on)); }
+- (CGFloat)mysteryBorderWidth {
+    return MAX(0.0, MIN(5.0, LDDReadFloatPref(kLDDMysBorderWidthKey, 1.0)));
+}
+- (void)setMysteryBorderWidth:(CGFloat)v {
+    LDDMysSet(kLDDMysBorderWidthKey, @(MAX(0.0, MIN(5.0, v))));
+}
+- (CGFloat)mysteryBorderOpacity {
+    return MAX(0.0, MIN(1.0, LDDReadFloatPref(kLDDMysBorderOpacityKey, 1.0)));
+}
+- (void)setMysteryBorderOpacity:(CGFloat)v {
+    LDDMysSet(kLDDMysBorderOpacityKey, @(MAX(0.0, MIN(1.0, v))));
+}
+- (NSString *)mysteryBorderLightColorHex { return LDDMysString(kLDDMysBorderLightKey, @"#000000"); }
+- (void)setMysteryBorderLightColorHex:(NSString *)hex {
+    LDDMysSet(kLDDMysBorderLightKey, hex.length ? hex : @"#000000");
+}
+- (NSString *)mysteryBorderDarkColorHex { return LDDMysString(kLDDMysBorderDarkKey, @"#FFFFFF"); }
+- (void)setMysteryBorderDarkColorHex:(NSString *)hex {
+    LDDMysSet(kLDDMysBorderDarkKey, hex.length ? hex : @"#FFFFFF");
+}
 
 - (void)ensureDirectories {    NSFileManager *fm = [NSFileManager defaultManager];
     [fm createDirectoryAtPath:self.rootDirectory withIntermediateDirectories:YES attributes:nil error:NULL];

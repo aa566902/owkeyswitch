@@ -161,6 +161,41 @@ void LDDInvalidatePrefsCache(void);
 /// 特别功能：适配 KeyPrimeX
 @property (nonatomic, assign) BOOL adaptKeyPrimeX;
 
+#pragma mark - 神秘功能（移植自「白衣168键盘 / KeyboardHook」）
+
+/// 键盘背景色自定义（原插件「启用颜色修改」）
+@property (nonatomic, assign) BOOL mysteryColorEnabled;
+@property (nonatomic, copy) NSString *mysteryLightColorHex;      // 默认 #EAEAEA
+@property (nonatomic, copy) NSString *mysteryDarkColorHex;       // 默认 #202020
+
+/// 微信输入法圆角
+@property (nonatomic, assign) BOOL mysteryCornerEnabled;
+@property (nonatomic, assign) CGFloat mysteryCornerRadius;       // 默认 11.5
+
+/// 候选词颜色 / 渐变色
+@property (nonatomic, assign) BOOL mysteryCandidateColorEnabled;
+@property (nonatomic, copy) NSString *mysteryCandidateColorHex;  // 默认 #FFFFFF
+@property (nonatomic, assign) BOOL mysteryCandidateGradientEnabled;
+
+/// 隐藏微信输入法中英文 / 隐藏系统输入法分割线 / 隐藏系统按键灰色背景
+@property (nonatomic, assign) BOOL mysteryHideChineseEnglish;
+@property (nonatomic, assign) BOOL mysteryHideSeparatorLine;
+@property (nonatomic, assign) BOOL mysteryHideSystemKeyBackground;
+
+/// 按键阴影
+@property (nonatomic, assign) BOOL mysteryShadowEnabled;
+@property (nonatomic, assign) CGFloat mysteryShadowOpacity;      // 0.0-1.0，默认 0.5
+@property (nonatomic, assign) CGFloat mysteryShadowOffsetX;      // -5.0-5.0，默认 1.0
+@property (nonatomic, assign) CGFloat mysteryShadowOffsetY;      // -5.0-5.0，默认 1.0
+@property (nonatomic, assign) CGFloat mysteryShadowRadius;       // 0.0-10.0，默认 3.0
+
+/// 按键边框
+@property (nonatomic, assign) BOOL mysteryBorderEnabled;
+@property (nonatomic, assign) CGFloat mysteryBorderWidth;        // 0.0-5.0，默认 1.0
+@property (nonatomic, assign) CGFloat mysteryBorderOpacity;      // 0.0-1.0，默认 1.0
+@property (nonatomic, copy) NSString *mysteryBorderLightColorHex; // 默认 #000000
+@property (nonatomic, copy) NSString *mysteryBorderDarkColorHex;  // 默认 #FFFFFF
+
 @end
 
 NS_ASSUME_NONNULL_END

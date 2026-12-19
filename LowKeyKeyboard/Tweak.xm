@@ -29,6 +29,57 @@
 - (void)viewDidAppear:(BOOL)animated;
 @end
 
+// 神秘功能（移植自白衣168键盘 / KeyboardHook）用到的私有类声明。
+// 只做编译期声明，真正的 hook 由 Logos 在运行时按类名查找。
+@interface UIPredictionViewController : UIViewController
+- (id)currentTextSuggestions;
+@end
+
+@interface UIKeyboardDockView : UIView
+@end
+
+@interface UIKBVisualEffectView : UIView
+- (void)setBackgroundEffects:(id)effects;
+@end
+
+@interface UIKBBackdropView : UIView
+@end
+
+@interface UIKBKeyBackgroundView : UIView
+@end
+
+@interface UIKBRenderConfig : NSObject
+- (void)setKeyBackgroundType:(int)type;
+- (void)setKeyBackgroundOpacity:(double)opacity;
+@end
+
+@interface UIKeyboardCandidateViewStyle : NSObject
+- (UIColor *)arrowButtonBackgroundColor;
+- (UIColor *)gridBackgroundColor;
+- (UIColor *)highlightedBackgroundColor;
+- (UIColor *)highlightedTextColor;
+- (UIColor *)lineColor;
+- (UIImage *)arrowButtonSeparatorImage;
+@end
+
+@interface WBMainInputView : UIView
+@end
+
+@interface WBKeyViewItem : NSObject
+- (CGFloat)cornerRadius;
+@end
+
+@interface WBConfigManager : NSObject
+- (UIColor *)candidateFocusedTextColor;
+@end
+
+@interface WBSecKeyboardKeyView : UIView
+- (id)combineImages;
+@end
+
+@interface WBKeyView : UIView
+@end
+
 // 设置面板用到的 Preferences.framework 私有类。这里只做编译期声明，
 // 不产生任何实现；运行时它们在 Preferences 进程里由系统提供。
 @interface PSListController : UIViewController
@@ -812,6 +863,126 @@ static UIColor *LDDColorFromHexString(NSString *hex) {
                            green:((v >> 16) & 0xFF) / 255.0
                             blue:((v >> 8) & 0xFF) / 255.0
                            alpha:(v & 0xFF) / 255.0];
+}
+
+#pragma mark - 神秘功能（移植自白衣168键盘 / KeyboardHook）
+
+/// 系统深浅色动态色：浅色用 lightHex，深色用 darkHex
+static UIColor *LDDMysDynamicColor(NSString *lightHex, NSString *darkHex, UIColor *fallback) {
+    UIColor *light = LDDColorFromHexString(lightHex) ?: fallback;
+    UIColor *dark = LDDColorFromHexString(darkHex) ?: fallback;
+    if (@available(iOS 13.0, *)) {
+        return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
+            return tc.userInterfaceStyle == UIUserInterfaceStyleDark ? dark : light;
+        }];
+    }
+    return light;
+}
+
+/// 键盘背景色（浅色 / 深色跟随系统）
+static UIColor *LDDMysBackgroundColor(void) {
+    LDDThemeManager *m = [LDDThemeManager shared];
+    return LDDMysDynamicColor(m.mysteryLightColorHex, m.mysteryDarkColorHex,
+                              [UIColor colorWithRed:0.92 green:0.92 blue:0.92 alpha:1.0]);
+}
+
+/// 当前视图是不是深色模式（参考插件 checkDarkMode 的简化实现）
+static BOOL LDDMysIsDark(UIView *view) {
+    if (!view) return NO;
+    UITraitCollection *tc = view.traitCollection;
+    if (tc.userInterfaceStyle == UIUserInterfaceStyleUnspecified && view.window)
+        tc = view.window.traitCollection;
+    if (tc.userInterfaceStyle == UIUserInterfaceStyleUnspecified) {
+        UIResponder *r = view.nextResponder;
+        while (r) {
+            if ([r isKindOfClass:[UIViewController class]]) {
+                tc = [(UIViewController *)r traitCollection];
+                break;
+            }
+            r = r.nextResponder;
+        }
+    }
+    if (tc.userInterfaceStyle == UIUserInterfaceStyleUnspecified) {
+        UIWindow *keyWin = nil;
+        for (UIWindow *w in UIApplication.sharedApplication.windows) {
+            if (w.isKeyWindow) { keyWin = w; break; }
+        }
+        tc = (keyWin ?: view.window).traitCollection;
+    }
+    return tc.userInterfaceStyle == UIUserInterfaceStyleDark;
+}
+
+/// 按键边框颜色：浅色/深色两个色值 + 透明度
+static UIColor *LDDMysBorderColor(UIView *view) {
+    LDDThemeManager *m = [LDDThemeManager shared];
+    BOOL dark = LDDMysIsDark(view);
+    NSString *hex = dark ? m.mysteryBorderDarkColorHex : m.mysteryBorderLightColorHex;
+    UIColor *c = LDDColorFromHexString(hex) ?: (dark ? [UIColor whiteColor] : [UIColor blackColor]);
+    return [c colorWithAlphaComponent:m.mysteryBorderOpacity];
+}
+
+/// 候选词自定义颜色
+static UIColor *LDDMysCandidateColor(void) {
+    LDDThemeManager *m = [LDDThemeManager shared];
+    return LDDColorFromHexString(m.mysteryCandidateColorHex) ?: [UIColor whiteColor];
+}
+
+/// 候选词渐变色：生成一张横向渐变图作为 pattern color
+static UIColor *LDDMysGradientColor(void) {
+    static UIColor *cached = nil;
+    if (cached) return cached;
+    CGSize size = CGSizeMake(240, 36);
+    UIGraphicsBeginImageContextWithOptions(size, NO, 0);
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+    if (ctx) {
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        NSArray *colors = @[
+            (__bridge id)[UIColor colorWithRed:0.98 green:0.60 blue:0.32 alpha:1.0].CGColor,
+            (__bridge id)[UIColor colorWithRed:0.96 green:0.38 blue:0.48 alpha:1.0].CGColor,
+            (__bridge id)[UIColor colorWithRed:0.70 green:0.42 blue:0.92 alpha:1.0].CGColor,
+            (__bridge id)[UIColor colorWithRed:0.40 green:0.62 blue:0.96 alpha:1.0].CGColor,
+        ];
+        CGFloat locs[4] = {0.0, 0.34, 0.68, 1.0};
+        CGGradientRef grad = CGGradientCreateWithColors(cs, (__bridge CFArrayRef)colors, locs);
+        if (grad) {
+            CGContextDrawLinearGradient(ctx, grad,
+                CGPointMake(0, size.height * 0.5), CGPointMake(size.width, size.height * 0.5), 0);
+            CGGradientRelease(grad);
+        }
+        CGColorSpaceRelease(cs);
+    }
+    UIImage *img = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    cached = img ? [UIColor colorWithPatternImage:img] : nil;
+    return cached;
+}
+
+/// 隐藏系统按键灰色背景：把按键视图里的 Background 子视图透明化，并把自身底色清空
+static void LDDMysApplyHideSystemKeyBackgroundToKey(UIView *key) {
+    if (!key) return;
+    LDDThemeManager *m = [LDDThemeManager shared];
+    if (!m.mysteryColorEnabled || !m.mysteryHideSystemKeyBackground) return;
+    Class bgCls = NSClassFromString(@"UIKBKeyBackgroundView");
+    for (UIView *sub in key.subviews) {
+        if ((bgCls && [sub isKindOfClass:bgCls]) ||
+            [NSStringFromClass([sub class]) containsString:@"Background"]) {
+            sub.alpha = 0.0;
+        }
+    }
+    key.backgroundColor = [UIColor clearColor];
+}
+
+/// 特殊输入视图（表情搜索 / 自动填充条）跟随键盘背景色
+static void LDDMysApplyInputViewBackground(UIView *v) {
+    if (!v) return;
+    LDDThemeManager *m = [LDDThemeManager shared];
+    if (!m.mysteryColorEnabled) return;
+    Class emojiCls = NSClassFromString(@"TUIEmojiSearchInputView");
+    Class autoFillCls = NSClassFromString(@"_SFAutoFillInputView");
+    if ((emojiCls && [v isKindOfClass:emojiCls]) ||
+        (autoFillCls && [v isKindOfClass:autoFillCls])) {
+        v.backgroundColor = LDDMysBackgroundColor();
+    }
 }
 
 /// 候选字色值支持多个颜色：「#C9B6E4,#A288E3,#E6D49F」逗号 / 空格分隔
@@ -5491,6 +5662,7 @@ static BOOL LDDProcessMayHaveCustomKeyboard(void) {
 %hook UIInputView
 - (void)layoutSubviews {
     %orig;
+    LDDMysApplyInputViewBackground((UIView *)self);
     if (LDDProcessMayHaveCustomKeyboard()) LDDRegisterCustomRoot((UIView *)self);
     LDDApplyCandidateColorIfNeeded(NO);
     LDDApplyGenericKeyStyleCoalesced((UIView *)self);
@@ -5584,6 +5756,7 @@ static BOOL LDDProcessMayHaveCustomKeyboard(void) {
 
 - (void)layoutSubviews {
     %orig;
+    LDDMysApplyHideSystemKeyBackgroundToKey((UIView *)self);
     [LDDKeyViewRegistry() addObject:self];
     if (!gLDDLoggedKeyHook) {
         gLDDLoggedKeyHook = YES;
@@ -5801,6 +5974,170 @@ static BOOL LDDProcessMayHaveCustomKeyboard(void) {
     LDDResetAskSession();
 }
 
+%end
+
+#pragma mark - 神秘功能钩子（移植自白衣168键盘 / KeyboardHook）
+
+%hook UIPredictionViewController
+- (id)currentTextSuggestions {
+    id result = %orig;
+    if ([LDDThemeManager shared].mysteryColorEnabled) self.view.backgroundColor = LDDMysBackgroundColor();
+    return result;
+}
+%end
+
+%hook UIKeyboardDockView
+- (void)layoutSubviews {
+    %orig;
+    if ([LDDThemeManager shared].mysteryColorEnabled) self.backgroundColor = LDDMysBackgroundColor();
+}
+%end
+
+%hook UIKBVisualEffectView
+- (void)layoutSubviews {
+    %orig;
+    LDDThemeManager *m = [LDDThemeManager shared];
+    // 参考插件只在深色模式下替换模糊背景
+    if (m.mysteryColorEnabled && LDDMysIsDark((UIView *)self)) {
+        [self setBackgroundEffects:nil];
+        self.backgroundColor = LDDMysBackgroundColor();
+    }
+}
+%end
+
+%hook UIKeyboardCandidateViewStyle
+- (UIColor *)arrowButtonBackgroundColor {
+    UIColor *orig = %orig;
+    return [LDDThemeManager shared].mysteryColorEnabled ? LDDMysBackgroundColor() : orig;
+}
+- (UIColor *)gridBackgroundColor {
+    UIColor *orig = %orig;
+    return [LDDThemeManager shared].mysteryColorEnabled ? LDDMysBackgroundColor() : orig;
+}
+- (UIColor *)highlightedBackgroundColor {
+    UIColor *orig = %orig;
+    return [LDDThemeManager shared].mysteryColorEnabled ? LDDMysBackgroundColor() : orig;
+}
+- (UIColor *)highlightedTextColor {
+    UIColor *orig = %orig;
+    LDDThemeManager *m = [LDDThemeManager shared];
+    if (m.mysteryCandidateColorEnabled) return LDDMysCandidateColor();
+    if (m.mysteryCandidateGradientEnabled) {
+        UIColor *g = LDDMysGradientColor();
+        if (g) return g;
+    }
+    return orig;
+}
+- (UIColor *)lineColor {
+    UIColor *orig = %orig;
+    return [LDDThemeManager shared].mysteryHideSeparatorLine ? nil : orig;
+}
+- (UIImage *)arrowButtonSeparatorImage {
+    UIImage *orig = %orig;
+    return [LDDThemeManager shared].mysteryHideSeparatorLine ? nil : orig;
+}
+%end
+
+%hook WBMainInputView
+- (void)layoutSubviews {
+    %orig;
+    if ([LDDThemeManager shared].mysteryColorEnabled) self.backgroundColor = LDDMysBackgroundColor();
+}
+%end
+
+%hook WBKeyViewItem
+- (CGFloat)cornerRadius {
+    if ([LDDThemeManager shared].mysteryCornerEnabled) return [LDDThemeManager shared].mysteryCornerRadius;
+    return %orig;
+}
+%end
+
+%hook WBConfigManager
+- (UIColor *)candidateFocusedTextColor {
+    UIColor *orig = %orig;
+    LDDThemeManager *m = [LDDThemeManager shared];
+    if (m.mysteryCandidateColorEnabled) return LDDMysCandidateColor();
+    if (m.mysteryCandidateGradientEnabled) {
+        UIColor *g = LDDMysGradientColor();
+        if (g) return g;
+    }
+    return orig;
+}
+%end
+
+%hook WBSecKeyboardKeyView
+- (id)combineImages {
+    if ([LDDThemeManager shared].mysteryHideChineseEnglish) return nil;
+    return %orig;
+}
+%end
+
+%hook WBKeyView
+- (void)layoutSubviews {
+    %orig;
+    LDDThemeManager *m = [LDDThemeManager shared];
+    CALayer *layer = self.layer;
+    CGFloat radius = 0.0;
+    if (m.mysteryCornerEnabled) {
+        radius = m.mysteryCornerRadius;
+        if (radius > 0.0) layer.cornerRadius = radius;
+        layer.masksToBounds = NO;
+        layer.drawsAsynchronously = YES;
+        layer.allowsEdgeAntialiasing = YES;
+    }
+    if (m.mysteryBorderEnabled) {
+        layer.borderColor = LDDMysBorderColor((UIView *)self).CGColor;
+        layer.borderWidth = m.mysteryBorderWidth;
+    } else {
+        layer.borderWidth = 0.0;
+    }
+    if (m.mysteryShadowEnabled) {
+        layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:self.bounds
+                                                      cornerRadius:(radius > 0.0 ? radius : 0.0)].CGPath;
+        layer.shadowColor = [UIColor blackColor].CGColor;
+        layer.shadowOpacity = (float)m.mysteryShadowOpacity;
+        layer.shadowOffset = CGSizeMake(m.mysteryShadowOffsetX, m.mysteryShadowOffsetY);
+        layer.shadowRadius = m.mysteryShadowRadius;
+        layer.shouldRasterize = YES;
+        layer.rasterizationScale = [UIScreen mainScreen].scale;
+    } else {
+        layer.shadowOpacity = 0.0;
+        layer.shouldRasterize = NO;
+        layer.shadowPath = NULL;
+    }
+}
+%end
+
+%hook UIKBKeyBackgroundView
+- (void)layoutSubviews {
+    %orig;
+    LDDThemeManager *m = [LDDThemeManager shared];
+    if (m.mysteryColorEnabled && m.mysteryHideSystemKeyBackground) {
+        self.alpha = 0.0;
+        self.backgroundColor = [UIColor clearColor];
+    }
+}
+%end
+
+%hook UIKBBackdropView
+- (void)layoutSubviews {
+    %orig;
+    LDDThemeManager *m = [LDDThemeManager shared];
+    if (m.mysteryColorEnabled && m.mysteryHideSystemKeyBackground) self.alpha = 0.0;
+}
+%end
+
+%hook UIKBRenderConfig
+- (void)setKeyBackgroundType:(int)type {
+    LDDThemeManager *m = [LDDThemeManager shared];
+    if (m.mysteryColorEnabled && m.mysteryHideSystemKeyBackground) type = 0;
+    %orig(type);
+}
+- (void)setKeyBackgroundOpacity:(double)opacity {
+    LDDThemeManager *m = [LDDThemeManager shared];
+    if (m.mysteryColorEnabled && m.mysteryHideSystemKeyBackground) opacity = 0.0;
+    %orig(opacity);
+}
 %end
 
 #pragma mark - 初始化
