@@ -181,7 +181,7 @@ static __attribute__((noinline)) void LKTSecurityCheckPassive(void) {
 // v1.7.152：记录每个 App 手动选择的图标路径（"Original-<bid>" 表示恢复系统原图）
 #define LKT_ICON_OVERRIDES_PATH  LKTIconOverridesPathValue()
 
-#define LKT_VERSION           "1.7.173"
+#define LKT_VERSION           "1.7.175"
 
 // 让编译器知道这些私有 selector 存在（运行时用 respondsToSelector 保护）
 @interface NSObject (LKTPrivateSelectors)
@@ -6883,23 +6883,57 @@ static id LKTAPTCallReturningObject(id obj, NSString *selName) {
     return r;
 }
 
+// v1.7.175：文件夹“显首图标”取错 App（例如「文件」文件夹显示成电话图标）。
+// SBFolderIcon 本身没有 firstIcon/firstMiniIcon；旧实现一路回退到 folder.icons.firstObject，
+// 该数组不保证是当前页网格的显示顺序（隐藏页/重排/内部顺序不同），于是偶尔拿到另一个 App。
+// 这里按 SpringBoard 真实布局顺序取：firstList.firstIcon（SBIconListModel 首格图标），
+// 再退回 firstVisibleListIndex + iconAtListIndex:iconIndex:，最后才用旧兜底。
 static id LKTAppToolsFolderFirstIconObject(id icon) {
     if (!icon) return nil;
-    for (NSString *sn in @[@"firstIcon", @"firstMiniIcon", @"displayedIcon"]) {
-        id v = LKTAPTCallReturningObject(icon, sn);
-        if (v) return v;
-    }
-    id folder = LKTAPTCallReturningObject(icon, @"folder");
-    if (folder) {
+    @try {
+        id folder = LKTAPTCallReturningObject(icon, @"folder");
+        // 1) 当前第一页列表模型的首个图标（SBFolder.firstList -> SBIconListModel.firstIcon）
+        id firstList = folder ? LKTAPTCallReturningObject(folder, @"firstList") : nil;
+        if (!firstList) firstList = LKTAPTCallReturningObject(icon, @"firstList");
+        id fi = firstList ? LKTAPTCallReturningObject(firstList, @"firstIcon") : nil;
+        if (fi && fi != icon) return fi;
+        // 2) SBFolderIcon -iconAtListIndex:iconIndex: + firstVisibleListIndex
+        if (folder) {
+            SEL fvSel = NSSelectorFromString(@"firstVisibleListIndex");
+            if ([folder respondsToSelector:fvSel]) {
+                unsigned long long vis = ((unsigned long long (*)(id, SEL))objc_msgSend)(folder, fvSel);
+                SEL iaSel = NSSelectorFromString(@"iconAtListIndex:iconIndex:");
+                if ([icon respondsToSelector:iaSel]) {
+                    id v = ((id (*)(id, SEL, unsigned long long, unsigned long long))objc_msgSend)(icon, iaSel, vis, 0);
+                    if (v && v != icon) return v;
+                }
+            }
+        }
+        // 3) 旧接口兜底：folder/icon 的 firstIcon、firstMiniIcon
+        if (folder) {
+            for (NSString *sn in @[@"firstIcon", @"firstMiniIcon"]) {
+                id v = LKTAPTCallReturningObject(folder, sn);
+                if (v && v != icon) return v;
+            }
+        }
         for (NSString *sn in @[@"firstIcon", @"firstMiniIcon"]) {
-            id v = LKTAPTCallReturningObject(folder, sn);
-            if (v) return v;
+            id v = LKTAPTCallReturningObject(icon, sn);
+            if (v && v != icon) return v;
         }
-        id icons = LKTAPTCallReturningObject(folder, @"icons");
-        if ([icons isKindOfClass:[NSArray class]] && [(NSArray *)icons count] > 0) {
-            return [(NSArray *)icons firstObject];
+        // 4) 最后才按数组顺序取（iconsInLists 比 icons 更接近列表顺序）
+        if (folder) {
+            for (NSString *sn in @[@"iconsInLists", @"icons"]) {
+                id arr = LKTAPTCallReturningObject(folder, sn);
+                if ([arr isKindOfClass:[NSArray class]]) {
+                    for (id v in (NSArray *)arr) {
+                        if (v && v != icon) return v;
+                    }
+                }
+            }
         }
-    }
+        id di = LKTAPTCallReturningObject(icon, @"displayedIcon");
+        if (di && di != icon) return di;
+    } @catch (NSException *e) { (void)e; }
     return nil;
 }
 
@@ -6907,29 +6941,31 @@ static UIImage *LKTAppToolsFolderFirstIcon(id icon, UIImage *orig) {
     if (!icon || !gEnabled || gPanelBypass) return nil;
     if (!LKTAppToolsShowFirstIconEnabled()) return nil;
     @try {
-        // 1) 有些系统版本/AppTools 直接提供首图标图片
+        // 1) 先按真实显示顺序取文件夹首格 App 图标对象，再换主题图标
+        id first = LKTAppToolsFolderFirstIconObject(icon);
+        if (first) {
+            if ([first isKindOfClass:[UIImage class]]) {
+                UIImage *img = (UIImage *)first;
+                if (img.size.width > 0.5) return img;
+            } else {
+                NSString *bid = LKTBundleIDForIcon(first);
+                if (bid.length > 0) {
+                    UIImage *t = LKTThemedIconForBid(bid);
+                    if (t) return LKTFitThemedToOrig(t, orig);
+                }
+                // 无主题图标时退回该首图标自己的系统图
+                if ([first respondsToSelector:@selector(generateIconImage:)]) {
+                    UIImage *img = ((UIImage *(*)(id, SEL, int))objc_msgSend)(first, @selector(generateIconImage:), 0);
+                    if ([img isKindOfClass:[UIImage class]] && img.size.width > 0.5) return img;
+                }
+            }
+        }
+        // 2) 拿不到首图标对象时，才尝试系统/AppTools 直接提供的首图标图片
         for (NSString *sn in @[@"firstIconImage", @"firstMiniIconImage"]) {
             id v = LKTAPTCallReturningObject(icon, sn);
             if ([v isKindOfClass:[UIImage class]] && ((UIImage *)v).size.width > 0.5) {
                 return (UIImage *)v;
             }
-        }
-        // 2) 取文件夹里第一个 App 的图标对象
-        id first = LKTAppToolsFolderFirstIconObject(icon);
-        if (!first) return nil;
-        if ([first isKindOfClass:[UIImage class]]) {
-            UIImage *img = (UIImage *)first;
-            return img.size.width > 0.5 ? img : nil;
-        }
-        NSString *bid = LKTBundleIDForIcon(first);
-        if (bid.length > 0) {
-            UIImage *t = LKTThemedIconForBid(bid);
-            if (t) return LKTFitThemedToOrig(t, orig);
-        }
-        // 无主题图标时退回该首图标自己的系统图
-        if ([first respondsToSelector:@selector(generateIconImage:)]) {
-            UIImage *img = ((UIImage *(*)(id, SEL, int))objc_msgSend)(first, @selector(generateIconImage:), 0);
-            if ([img isKindOfClass:[UIImage class]] && img.size.width > 0.5) return img;
         }
     } @catch (NSException *e) { (void)e; }
     return nil;

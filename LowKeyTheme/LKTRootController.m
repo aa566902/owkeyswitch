@@ -44,8 +44,45 @@ static void LKTPanelBypass(BOOL on) {
     if (!looked) {
         looked = YES;
         fn = (void (*)(int))dlsym(RTLD_DEFAULT, "LKTSetPanelBypass");
+        if (!fn) {
+            // v1.7.174：部分越狱环境（ElleKit 以 RTLD_LOCAL 方式注入）下 RTLD_DEFAULT 找不到
+            // 注入端符号，旁路会静默失效，面板自身控件被主题 hook 替换。用 RTLD_NOLOAD
+            // 拿已加载的 dylib 句柄再取符号（只查找已加载镜像，不会重复加载）。
+            NSArray<NSString *> *paths = @[
+                @"/var/jb/Library/MobileSubstrate/DynamicLibraries/LowKeyTheme.dylib",
+                @"/Library/MobileSubstrate/DynamicLibraries/LowKeyTheme.dylib",
+                @"/var/jb/usr/lib/TweakInject/LowKeyTheme.dylib",
+                @"/usr/lib/TweakInject/LowKeyTheme.dylib"
+            ];
+            for (NSString *p in paths) {
+                void *h = dlopen(p.UTF8String, RTLD_LAZY | RTLD_NOLOAD);
+                if (!h) continue;
+                fn = (void (*)(int))dlsym(h, "LKTSetPanelBypass");
+                if (fn) break;
+            }
+        }
     }
     if (fn) fn(on ? 1 : 0);
+}
+
+// v1.7.174：导入/导出等弹窗统一走这里。文档选择器选完文件后仍在 dismiss 动画中，
+// 此时直接 presentViewController: 会被 UIKit 拒绝（already presenting），
+// 导致「导入成功/失败」提示不弹出。等当前 presented 控制器完全消失后再弹。
+static void LKTPresentAlertWhenReady(UIViewController *host, UIAlertController *alert, NSInteger remaining) {
+    if (!host || !alert || remaining <= 0) return;
+    if (host.presentedViewController) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            LKTPresentAlertWhenReady(host, alert, remaining - 1);
+        });
+        return;
+    }
+    if (host.view.window == nil) return;
+    [host presentViewController:alert animated:YES completion:nil];
+}
+
+static void LKTPresentAlert(UIViewController *host, UIAlertController *alert) {
+    LKTPresentAlertWhenReady(host, alert, 40);
 }
 
 // 主题统计缓存（每个资源包只递归扫描一次，避免每次打开/刷新面板都全量遍历 Bundles）
@@ -1564,7 +1601,10 @@ static void LKTKillInCallOnRespring(NSMutableString *log) {
     [active removeObject:name];
     _activeThemes = active;
     _themeName = active.firstObject;
-    _enabled = active.count > 0;
+    // v1.7.174：禁用最后一个已启用主题时才关闭总开关。
+    // 此前写成 _enabled = active.count > 0：总开关原本关闭时，左滑禁用其中一个主题
+    // 会把总开关自动打开（主题突然全部生效）。其余情况保持用户原本的开关状态。
+    if (active.count == 0) _enabled = NO;
     LKTWritePref(@"LKTThemes", _activeThemes);
     LKTWritePref(@"LKTTheme", _themeName ?: @"");
     LKTWritePref(@"Enabled", @(_enabled));
@@ -1656,14 +1696,14 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
                                                                        message:message
                                                                 preferredStyle:UIAlertControllerStyleAlert];
         [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
-        [self presentViewController:alert animated:YES completion:nil];
+        LKTPresentAlert(self, alert);
     } else {
         NSString *message = err.localizedDescription ?: @"ZIP 无法解析，请确认包含 theme.plist";
         UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"导入失败"
                                                                        message:message
                                                                 preferredStyle:UIAlertControllerStyleAlert];
         [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
-        [self presentViewController:alert animated:YES completion:nil];
+        LKTPresentAlert(self, alert);
     }
 }
 

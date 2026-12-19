@@ -2,6 +2,17 @@
 
 **多巴胺（Dopamine）rootless 越狱插件**：替换 iOS 原生应用图标与系统 UI。适配 **iOS 16.0 – 17.0**（arm64 / arm64e，Dopamine 2 / palera1n rootless）。
 
+## v1.7.175 修复
+
+- **文件夹「显首图标」偶尔显示成另一个 App 的图标**（如「文件」文件夹显示成电话图标）：`SBFolderIcon` 并没有 `firstIcon` 方法，旧实现最终取的是 `folder.icons.firstObject`，该数组顺序不等于文件夹当前页网格的显示顺序，遇到重排/多页/隐藏页时会拿到别的 App。现在优先按 SpringBoard 真实布局顺序取 `SBFolder.firstList.firstIcon`（`SBIconListModel` 首格图标），再用 `firstVisibleListIndex + iconAtListIndex:iconIndex:` 兜底，`firstIconImage` 仅在拿不到图标对象时使用。
+
+## v1.7.174 修复
+
+- **设置面板旁路在部分环境失效**：`LKTSetPanelBypass` 改为 `dlsym(RTLD_DEFAULT)` 找不到时，用 `RTLD_NOLOAD` 按安装路径拿到已加载的 `LowKeyTheme.dylib` 句柄再取符号（兼容 ElleKit 以 RTLD_LOCAL 注入的情况）。此前旁路静默失效时面板自身控件会被主题 hook 干扰。
+- **禁止主题时总开关被误开**：左滑「禁用」一个主题时，仅当已启用主题清空才关闭总开关；其余情况保持用户原来的开关状态，不再把原本关闭的总开关自动打开。
+- **导入提示可能不显示**：导入成功/失败弹窗改为等文档选择器完全消失后再 `present`（`LKTPresentAlert`），避免“already presenting”导致提示丢失。
+- 版本号：`control`、`LowKeyThemePrefs Info.plist`、`LKT_VERSION` 统一为 1.7.174。
+
 ## v1.7.9 说明（相对 v1.7.8）
 
 - 主题引擎（Tweak.xm）保持与已验证稳定的 v1.7.8 **完全一致**，未改动任何 hook 逻辑。
