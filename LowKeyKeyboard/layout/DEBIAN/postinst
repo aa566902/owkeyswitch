@@ -78,11 +78,16 @@ for d in /var/jb/Library/PreferenceLoader/Preferences /Library/PreferenceLoader/
     write_entry "$d/LowKeyKeyboard.plist"
 done
 
-# 双保险：bundle 必须能按名字被找到。rootless 下缺失时从 rootful 路径补
+# 双保险：bundle 必须能按名字被找到。任一位置缺失时从另一位置补
 if [ ! -d /var/jb/Library/PreferenceBundles/LowKeyKeyboardPrefs.bundle ] \
    && [ -d /Library/PreferenceBundles/LowKeyKeyboardPrefs.bundle ]; then
     mkdir -p /var/jb/Library/PreferenceBundles >/dev/null 2>&1
     cp -a /Library/PreferenceBundles/LowKeyKeyboardPrefs.bundle /var/jb/Library/PreferenceBundles/ >/dev/null 2>&1
+fi
+if [ ! -d /Library/PreferenceBundles/LowKeyKeyboardPrefs.bundle ] \
+   && [ -d /var/jb/Library/PreferenceBundles/LowKeyKeyboardPrefs.bundle ]; then
+    mkdir -p /Library/PreferenceBundles >/dev/null 2>&1
+    cp -a /var/jb/Library/PreferenceBundles/LowKeyKeyboardPrefs.bundle /Library/PreferenceBundles/ >/dev/null 2>&1
 fi
 
 # 1.0.25：皮肤列表只保留内置「原生」。

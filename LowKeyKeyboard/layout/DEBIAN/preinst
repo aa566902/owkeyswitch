@@ -12,15 +12,13 @@
 # ---------------------------------------------------------------------------
 set +e
 
+# 1.0.79：preinst 不再预先 rm -rf 旧的 bundle 和 dylib。
+# 之前「先删再解包」一旦安装被中断/取消/失败（例如用户在 Sileo 里没确认、
+# 队列失败），旧文件已被删、新文件又没解开，结果设置面板目录整个消失，
+# 设置里永远找不到入口，只能重装。现在由 dpkg 直接覆盖解包；如遇缓存导致
+# 入口不刷新，postinst 会强杀 Preferences 并清缓存，不再需要删目录换 inode。
 case "$1" in
     install|upgrade)
-        for _b in /var/jb/Library/PreferenceBundles/LowKeyKeyboardPrefs.bundle \
-                  /Library/PreferenceBundles/LowKeyKeyboardPrefs.bundle; do
-            [ -d "$_b" ] && rm -rf "$_b" >/dev/null 2>&1
-        done
-        for _d in /var/jb/usr/lib/TweakInject /usr/lib/TweakInject; do
-            [ -f "$_d/LowKeyKeyboard.dylib" ] && rm -f "$_d/LowKeyKeyboard.dylib" >/dev/null 2>&1
-        done
         # 1.0.50：设置 App 的入口缓存要清「两套路径」。之前只清了 rootful 的
         # /var/mobile/...，漏了 rootless 真正的 /var/jb/var/mobile/... —— 这就是
         # 覆盖安装 + 注销后「设置里没有键盘，划掉重进才出现」的根因：注销只重启
