@@ -1974,7 +1974,7 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
     NSString *note = self.lexiconResultNote.length
         ? [NSString stringWithFormat:@"%@\n", self.lexiconResultNote] : @"";
     self.lexiconStatusLabel.text = [NSString stringWithFormat:
-        @"%@%@。词库共 %ld 条（内置清华开放词库 5000 条，可导入自己的）。开启后用拼音打对应词会出现在系统候选栏；这是系统「自定义短语」机制，需打完整拼音才匹配，不会替换输入法。关闭即从系统词典移除本插件词条，不影响你自己的短语。",
+        @"%@%@。词库共 %ld 条（内置微信输入法 / 搜狗 / 清华开放词库，可继续导入自己的）。开启后用拼音打对应词会出现在系统候选栏；这是系统「自定义短语」机制，需打完整拼音才匹配，不会替换输入法。关闭即从系统词典移除本插件词条，不影响你自己的短语。",
         note, state, (long)total];
     self.lexiconInjectButton.enabled = on;
     self.lexiconInjectButton.alpha = on ? 1.0 : 0.4;

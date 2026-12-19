@@ -124,7 +124,7 @@ static void LexPrefWrite(NSString *key, id value) {
 
 #pragma mark - 词条解析
 
-/// 解析一行「全拼 空格/制表 词」，返回 @{拼音:词} 或 nil
+/// 解析一行「全拼 空格/制表 词」，返回 @{拼音:词} 或 nil（单文件导入用）
 static NSDictionary<NSString *, NSString *> *ParseLexiconLine(NSString *line) {
     NSString *s = [line stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (s.length == 0 || [s hasPrefix:@"#"]) return nil;
@@ -138,31 +138,69 @@ static NSDictionary<NSString *, NSString *> *ParseLexiconLine(NSString *line) {
     static NSCharacterSet *letters;
     static dispatch_once_t once;
     dispatch_once(&once, ^{ letters = [NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyz"]; });
-    if (py.length < 2 || [py rangeOfCharacterFromSet:letters.invertedSet].location != NSNotFound) return nil;
+    if (py.length < 2 || ([py rangeOfCharacterFromSet:letters.invertedSet].location != NSNotFound)) return nil;
     return @{py: word};
+}
+
+/// 1.0.80：内置词库扩到约 30 万条（微信输入法 + 搜狗 + 清华），再按行
+/// componentsSeparatedByString 会产生几十万个临时字符串、卡住设置面板。
+/// 这里直接按 UTF-8 字节单遍扫描，只给最终「拼音/词」建 NSString；
+/// 同时保留原有格式（全拼 空格/制表 词，# 注释）。overwrite=YES 用于用户导入覆盖。
+static void LDDLoadLexiconFile(NSString *path, NSMutableDictionary<NSString *, NSString *> *all, BOOL overwrite) {
+    NSData *data = [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:NULL];
+    if (data.length == 0) return;
+    const uint8_t *b = data.bytes;
+    NSUInteger n = data.length, i = 0;
+    char pybuf[128];
+    while (i < n) {
+        // 跳过行首空白/换行
+        while (i < n && (b[i] == ' ' || b[i] == '\t' || b[i] == '\r' || b[i] == '\n')) i++;
+        if (i >= n) break;
+        if (b[i] == '#') { while (i < n && b[i] != '\n') i++; continue; }
+
+        NSUInteger py0 = i;
+        while (i < n && b[i] != ' ' && b[i] != '\t' && b[i] != '\r' && b[i] != '\n') i++;
+        NSUInteger py1 = i;
+        NSUInteger pylen = py1 - py0;
+        if (pylen < 2 || pylen >= sizeof(pybuf)) { while (i < n && b[i] != '\n') i++; continue; }
+
+        BOOL valid = YES;
+        for (NSUInteger k = 0; k < pylen; k++) {
+            uint8_t c = b[py0 + k];
+            if (c >= 'A' && c <= 'Z') c = (uint8_t)(c + 32);
+            if (c < 'a' || c > 'z') { valid = NO; break; }
+            pybuf[k] = (char)c;
+        }
+        while (i < n && (b[i] == ' ' || b[i] == '\t')) i++;
+        NSUInteger w0 = i;
+        while (i < n && b[i] != ' ' && b[i] != '\t' && b[i] != '\r' && b[i] != '\n') i++;
+        NSUInteger w1 = i;
+        while (i < n && b[i] != '\n') i++;   // 忽略词后面的多余内容（与旧解析只取第二列一致）
+        if (!valid || w1 <= w0) continue;
+
+        NSString *py = [[NSString alloc] initWithBytes:pybuf length:pylen encoding:NSASCIIStringEncoding];
+        if (!py) continue;
+        if (!overwrite && all[py]) continue;   // 已有更高优先级词条，连词都不用解码
+        NSString *word = [[NSString alloc] initWithBytes:(b + w0) length:(w1 - w0) encoding:NSUTF8StringEncoding];
+        if (word.length) all[py] = word;
+    }
 }
 
 - (NSDictionary<NSString *, NSString *> *)loadAllEntries {
     if (self.allEntries) return self.allEntries;
-    NSMutableDictionary<NSString *, NSString *> *all = [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSString *, NSString *> *all = [NSMutableDictionary dictionaryWithCapacity:512];
 
     // 用户导入优先（覆盖内置的同拼音项）
     NSString * userPath = [self userLexiconPath];
     if ([[NSFileManager defaultManager] fileExistsAtPath:userPath]) {
-        for (NSString *line in [[NSString stringWithContentsOfFile:userPath encoding:NSUTF8StringEncoding error:NULL] componentsSeparatedByString:@"\n"]) {
-            NSDictionary *kv = ParseLexiconLine(line);
-            if (kv) [all addEntriesFromDictionary:kv];
-        }
+        LDDLoadLexiconFile(userPath, all, YES);
     }
     NSInteger userCount = all.count;
 
     // 内置词库补充（不覆盖用户导入）
     NSString *builtin = [self builtinLexiconPath];
     if (builtin && [[NSFileManager defaultManager] fileExistsAtPath:builtin]) {
-        for (NSString *line in [[NSString stringWithContentsOfFile:builtin encoding:NSUTF8StringEncoding error:NULL] componentsSeparatedByString:@"\n"]) {
-            NSDictionary *kv = ParseLexiconLine(line);
-            if (kv) for (NSString *k in kv) if (!all[k]) all[k] = kv[k];
-        }
+        LDDLoadLexiconFile(builtin, all, NO);
     }
     self.allEntries = all;
     LDDDiagLog(@"[lex] loaded %ld entries (user=%ld)", (long)all.count, (long)userCount);
@@ -278,7 +316,7 @@ static NSString *LexicoFindWritableDB(void) {
                     //    键盘候选栏直接读它。1.0.52 把这一步排在 dbPath 检查之后，
                     //    db=(none) 时直接 return 导致真正有用的写入根本没执行。
                     //    这一步无条件先做，成功即算注入成功。
-                    NSMutableArray *items = [NSMutableArray array];
+                    NSMutableArray *items = [NSMutableArray arrayWithCapacity:entries.count];
                     for (NSString *py in entries) {
                         [items addObject:@{@"on": @1, @"replace": py, @"with": entries[py]}];
                     }
