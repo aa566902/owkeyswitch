@@ -396,13 +396,8 @@ static const CGFloat kLDDDeleteWidth = 74.0;
 - (void)openToolsTapped;
 - (void)openMysteryTapped;
 - (void)pushToolsPageWithTitle:(NSString *)title views:(NSArray<UIView *> *)views;
-// 按键调节（1.0.65：色值 / 大小直接填数字，全部可自定义）
-@property (nonatomic, strong) NSArray<UITextField *> *tweakFields;
-/// 「神秘功能」二级页面的卡片（5 组按键调节）
+/// 「神秘功能」二级页面的卡片（功能已全部移除，页面为空，仅保留菜单入口）
 @property (nonatomic, strong) NSArray<UIView *> *mysteryViews;
-- (UIView *)buildKeyTweakCard;
-- (void)tweakSwitchChanged:(UISwitch *)sender;
-- (void)tweakFieldFinished:(UITextField *)field;
 - (NSString *)captureStatusText;
 - (void)reloadCaptureRows;
 - (void)startSystemKeyCapture;
@@ -642,279 +637,6 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
     return label;
 }
 
-#pragma mark - 按键调节（1.0.65）
-
-- (UISwitch *)tweakSwitchOn:(BOOL)on tag:(NSInteger)tag {
-    UISwitch *sw = [[UISwitch alloc] init];
-    sw.translatesAutoresizingMaskIntoConstraints = NO;
-    sw.on = on;
-    sw.tag = tag;
-    // 参考样式：暖橙色打开态
-    sw.onTintColor = [UIColor colorWithRed:0.86 green:0.42 blue:0.12 alpha:1.0];
-    sw.transform = CGAffineTransformMakeScale(0.86, 0.86);
-    [sw addTarget:self action:@selector(tweakSwitchChanged:) forControlEvents:UIControlEventValueChanged];
-    return sw;
-}
-
-- (UIView *)tweakSectionHeader:(NSString *)title {
-    UILabel *lab = [self labelWithText:title
-                                  font:[UIFont systemFontOfSize:12 weight:UIFontWeightMedium]
-                                 color:[UIColor secondaryLabelColor]];
-    lab.translatesAutoresizingMaskIntoConstraints = NO;
-    lab.textAlignment = NSTextAlignmentCenter;
-
-    UIView *wrap = [[UIView alloc] init];
-    wrap.translatesAutoresizingMaskIntoConstraints = NO;
-    [wrap addSubview:lab];
-    [NSLayoutConstraint activateConstraints:@[
-        [wrap.heightAnchor constraintEqualToConstant:32],
-        [lab.centerXAnchor constraintEqualToAnchor:wrap.centerXAnchor],
-        [lab.bottomAnchor constraintEqualToAnchor:wrap.bottomAnchor constant:-4],
-    ]];
-    return wrap;
-}
-
-- (UIView *)tweakRowTitle:(NSString *)title control:(UIView *)control {
-    UILabel *lab = [self labelWithText:title
-                                  font:[UIFont systemFontOfSize:15 weight:UIFontWeightRegular]
-                                 color:[UIColor labelColor]];
-    lab.translatesAutoresizingMaskIntoConstraints = NO;
-
-    UIView *row = [[UIView alloc] init];
-    row.translatesAutoresizingMaskIntoConstraints = NO;
-    [row addSubview:lab];
-    [row addSubview:control];
-
-    NSLayoutConstraint *ctlWidth = nil;
-    if ([control isKindOfClass:[UITextField class]]) {
-        ctlWidth = [control.widthAnchor constraintEqualToConstant:196];
-    }
-    NSMutableArray<NSLayoutConstraint *> *cs = [NSMutableArray arrayWithArray:@[
-        [row.heightAnchor constraintEqualToConstant:46],
-        [lab.leadingAnchor constraintEqualToAnchor:row.leadingAnchor],
-        [lab.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
-        [lab.trailingAnchor constraintLessThanOrEqualToAnchor:control.leadingAnchor constant:-8],
-        [control.trailingAnchor constraintEqualToAnchor:row.trailingAnchor],
-        [control.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
-    ]];
-    if (ctlWidth) [cs addObject:ctlWidth];
-    [NSLayoutConstraint activateConstraints:cs];
-    return row;
-}
-
-- (UITextField *)tweakFieldWithText:(NSString *)text
-                                tag:(NSInteger)tag
-                        placeholder:(NSString *)placeholder
-                            decimal:(BOOL)decimal {
-    UITextField *tf = [[UITextField alloc] init];
-    tf.translatesAutoresizingMaskIntoConstraints = NO;
-    tf.text = text ?: @"";
-    tf.tag = tag;
-    tf.textAlignment = NSTextAlignmentRight;
-    tf.font = [UIFont monospacedSystemFontOfSize:14 weight:UIFontWeightMedium];
-    tf.textColor = [UIColor labelColor];
-    tf.backgroundColor = [UIColor clearColor];
-    tf.borderStyle = UITextBorderStyleNone;
-    tf.autocorrectionType = UITextAutocorrectionTypeNo;
-    tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
-    tf.spellCheckingType = UITextSpellCheckingTypeNo;
-    tf.clearButtonMode = UITextFieldViewModeNever;
-    tf.placeholder = placeholder;
-    tf.attributedPlaceholder = [[NSAttributedString alloc] initWithString:placeholder ?: @""
-        attributes:@{ NSForegroundColorAttributeName: [UIColor tertiaryLabelColor],
-                      NSFontAttributeName: [UIFont monospacedSystemFontOfSize:13 weight:UIFontWeightRegular] }];
-    tf.keyboardType = decimal ? UIKeyboardTypeDecimalPad : UIKeyboardTypeASCIICapable;
-    tf.returnKeyType = UIReturnKeyDone;
-    tf.delegate = self;
-
-    // 数字键盘没有回车键，挂一条「完成」工具条。
-    // 1.0.68：按钮直接指向这个输入框本身执行 resignFirstResponder。
-    // 以前 target 是本控制器，而输入框被移到了「神秘功能」二级页面里，
-    // 本控制器的 view 已经不在输入框的视图树上，endEditing: 找不到第一响应者，
-    // 于是「输入数字点完成，键盘收不回去」。
-    UIToolbar *bar = [[UIToolbar alloc] initWithFrame:CGRectMake(0, 0, 320, 44)];
-    bar.items = @[
-        [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace target:nil action:nil],
-        [[UIBarButtonItem alloc] initWithTitle:@"完成" style:UIBarButtonItemStyleDone
-                                        target:tf action:@selector(resignFirstResponder)]
-    ];
-    [bar sizeToFit];
-    tf.inputAccessoryView = bar;
-
-    [tf addTarget:self action:@selector(tweakFieldFinished:) forControlEvents:UIControlEventEditingDidEnd];
-    [tf addTarget:self action:@selector(tweakFieldFinished:) forControlEvents:UIControlEventEditingDidEndOnExit];
-    return tf;
-}
-
-- (void)tweakDismissKeyboard {
-    // 1.0.68：逐个让登记过的输入框退出第一响应者，再兜底对当前窗口 endEditing。
-    BOOL resigned = NO;
-    for (UITextField *f in self.tweakFields) {
-        if (f.isFirstResponder) {
-            [f resignFirstResponder];
-            resigned = YES;
-        }
-    }
-    if (!resigned) {
-        [[UIApplication sharedApplication] sendAction:@selector(resignFirstResponder)
-                                                   to:nil from:nil forEvent:nil];
-    }
-    [self.view.window endEditing:YES];
-}
-
-- (BOOL)textFieldShouldReturn:(UITextField *)textField {
-    [textField resignFirstResponder];
-    return YES;
-}
-
-- (UIStackView *)tweakGroupWithViews:(NSArray<UIView *> *)views {
-    UIStackView *st = [[UIStackView alloc] initWithArrangedSubviews:views];
-    st.axis = UILayoutConstraintAxisVertical;
-    st.spacing = 0;
-    st.alignment = UIStackViewAlignmentFill;
-    return st;
-}
-
-- (UIView *)buildKeyTweakCard {
-    LDDThemeManager *m = [LDDThemeManager shared];
-    NSMutableArray<UITextField *> *fields = [NSMutableArray array];
-
-    UISwitch *sw1 = [self tweakSwitchOn:m.candidateColorEnabled tag:1];
-    UITextField *f1 = [self tweakFieldWithText:m.candidateColorHex tag:31
-                                   placeholder:@"#C9B6E4,#A288E3,#E6D49F" decimal:NO];
-    [fields addObject:f1];
-
-    UISwitch *sw2 = [self tweakSwitchOn:m.keyBorderEnabled tag:2];
-    UITextField *f2 = [self tweakFieldWithText:m.keyBorderColorHex tag:32
-                                   placeholder:@"#111111" decimal:NO];
-    UITextField *f3 = [self tweakFieldWithText:[NSString stringWithFormat:@"%.1f", m.keyBorderWidth]
-                                           tag:33 placeholder:@"2.0" decimal:YES];
-    [fields addObjectsFromArray:@[f2, f3]];
-
-    UISwitch *sw3 = [self tweakSwitchOn:m.keyRadiusEnabled tag:3];
-    UITextField *f4 = [self tweakFieldWithText:[NSString stringWithFormat:@"%.0f", m.keyRadius]
-                                           tag:34 placeholder:@"14" decimal:YES];
-    [fields addObject:f4];
-
-    UISwitch *sw4 = [self tweakSwitchOn:m.keyGlowEnabled tag:4];
-    UITextField *f5 = [self tweakFieldWithText:[NSString stringWithFormat:@"%.1f", m.keyGlowRange]
-                                           tag:35 placeholder:@"1.0" decimal:YES];
-    [fields addObject:f5];
-
-    UISwitch *sw5 = [self tweakSwitchOn:m.keyAnimEnabled tag:5];
-    UITextField *f6 = [self tweakFieldWithText:[NSString stringWithFormat:@"%.1f", m.keyAnimStrength]
-                                           tag:36 placeholder:@"1.0" decimal:YES];
-    [fields addObject:f6];
-
-    UISwitch *swKeyPrimeX = [self tweakSwitchOn:m.adaptKeyPrimeX tag:8];
-    self.tweakFields = fields;
-
-    UIStackView *root = [[UIStackView alloc] init];
-    root.translatesAutoresizingMaskIntoConstraints = NO;
-    root.axis = UILayoutConstraintAxisVertical;
-    root.spacing = 0;
-    root.alignment = UIStackViewAlignmentFill;
-
-    NSArray<UIView *> *sections = @[
-        [self tweakSectionHeader:@"候选字颜色"],
-        [self tweakRowTitle:@"修改候选字颜色" control:sw1],
-        [self tweakRowTitle:@"候选字色值" control:f1],
-
-        [self tweakSectionHeader:@"按键边框"],
-        [self tweakRowTitle:@"开启按键边框" control:sw2],
-        [self tweakRowTitle:@"按键边框色值" control:f2],
-        [self tweakRowTitle:@"按键边框粗细" control:f3],
-
-        [self tweakSectionHeader:@"按键圆角"],
-        [self tweakRowTitle:@"按键圆角" control:sw3],
-        [self tweakRowTitle:@"按键圆角度" control:f4],
-
-        [self tweakSectionHeader:@"按键光效"],
-        [self tweakRowTitle:@"按键光效" control:sw4],
-        [self tweakRowTitle:@"按键光效范围" control:f5],
-
-        [self tweakSectionHeader:@"按键动效"],
-        [self tweakRowTitle:@"按键动效" control:sw5],
-        [self tweakRowTitle:@"按键动效范围" control:f6],
-
-        [self tweakSectionHeader:@"特别功能"],
-        [self tweakRowTitle:@"适配KeyPrimeX" control:swKeyPrimeX],
-    ];
-    for (UIView *v in sections) [root addArrangedSubview:v];
-
-    UILabel *tip = [self labelWithText:@"色值支持 #RRGGBB / #RRGGBBAA（8 位透明度太低会自动按不透明色处理）；候选字可填多个颜色用逗号分隔；光效/动效范围按 1.0 为原始效果倍率缩放。改完点「完成」，回到键盘立即生效。"
-                                  font:[UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular]
-                                 color:[UIColor tertiaryLabelColor]];
-    tip.textAlignment = NSTextAlignmentCenter;
-    tip.translatesAutoresizingMaskIntoConstraints = NO;
-    UIView *tipWrap = [[UIView alloc] init];
-    tipWrap.translatesAutoresizingMaskIntoConstraints = NO;
-    [tipWrap addSubview:tip];
-    [NSLayoutConstraint activateConstraints:@[
-        [tipWrap.heightAnchor constraintEqualToConstant:52],
-        [tip.topAnchor constraintEqualToAnchor:tipWrap.topAnchor constant:14],
-        [tip.leadingAnchor constraintEqualToAnchor:tipWrap.leadingAnchor constant:8],
-        [tip.trailingAnchor constraintEqualToAnchor:tipWrap.trailingAnchor constant:-8],
-    ]];
-    [root addArrangedSubview:tipWrap];
-
-    return root;
-}
-
-- (void)tweakSwitchChanged:(UISwitch *)sender {
-    LDDThemeManager *m = [LDDThemeManager shared];
-    switch (sender.tag) {
-        case 1: m.candidateColorEnabled = sender.isOn; break;
-        case 2: m.keyBorderEnabled = sender.isOn; break;
-        case 3: m.keyRadiusEnabled = sender.isOn; break;
-        case 4: m.keyGlowEnabled = sender.isOn; break;
-        case 5: m.keyAnimEnabled = sender.isOn; break;
-        case 8: m.adaptKeyPrimeX = sender.isOn; break;
-        default: break;
-    }
-}
-
-- (void)tweakFieldFinished:(UITextField *)field {
-    if (![field isKindOfClass:[UITextField class]]) return;
-    LDDThemeManager *m = [LDDThemeManager shared];
-    NSString *raw = [field.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
-    switch (field.tag) {
-        case 31:
-            if (raw.length) m.candidateColorHex = raw;
-            else field.text = m.candidateColorHex;
-            break;
-        case 32:
-            if (raw.length) m.keyBorderColorHex = raw;
-            else field.text = m.keyBorderColorHex;
-            break;
-        case 33: {
-            if (raw.length == 0) { field.text = [NSString stringWithFormat:@"%.1f", m.keyBorderWidth]; break; }
-            m.keyBorderWidth = [raw doubleValue];
-            field.text = [NSString stringWithFormat:@"%.1f", m.keyBorderWidth];
-            break;
-        }
-        case 34: {
-            if (raw.length == 0) { field.text = [NSString stringWithFormat:@"%.0f", m.keyRadius]; break; }
-            m.keyRadius = [raw doubleValue];
-            field.text = [NSString stringWithFormat:@"%.0f", m.keyRadius];
-            break;
-        }
-        case 35: {
-            if (raw.length == 0) { field.text = [NSString stringWithFormat:@"%.1f", m.keyGlowRange]; break; }
-            m.keyGlowRange = [raw doubleValue];
-            field.text = [NSString stringWithFormat:@"%.1f", m.keyGlowRange];
-            break;
-        }
-        case 36: {
-            if (raw.length == 0) { field.text = [NSString stringWithFormat:@"%.1f", m.keyAnimStrength]; break; }
-            m.keyAnimStrength = [raw doubleValue];
-            field.text = [NSString stringWithFormat:@"%.1f", m.keyAnimStrength];
-            break;
-        }
-        default: break;
-    }
-}
-
 #pragma mark - 二级页面入口
 
 - (UIView *)entryCardWithTitle:(NSString *)titleText
@@ -987,7 +709,7 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
 
 - (UIView *)buildMysteryEntryCard {
     return [self entryCardWithTitle:@"神秘功能"
-                               desc:@"候选字颜色 · 边框 · 圆角 · 光效 · 动效"
+                               desc:@"敬请期待"
                                icon:@"sparkles"
                              action:@selector(openMysteryTapped)];
 }
@@ -1017,8 +739,8 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
     // 导入 / 抓取 / 表情包 / 词库 / 诊断 全部收进二级页面，这里先收集
     NSMutableArray<UIView *> *toolViews = [NSMutableArray array];
     self.toolViews = toolViews;
-    // 5 组按键调节单独放进「神秘功能」二级页面
-    self.mysteryViews = @[[self buildKeyTweakCard]];
+    // 「神秘功能」里面的功能已全部去掉，只保留菜单入口（二级页面为空）
+    self.mysteryViews = @[];
     self.scrollView = [[UIScrollView alloc] initWithFrame:CGRectZero];
     self.scrollView.translatesAutoresizingMaskIntoConstraints = NO;
     self.scrollView.alwaysBounceVertical = YES;
@@ -1767,14 +1489,6 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
     NSString *inputMode = nil;
     NSString *lastRefresh = nil;
     NSString *lastRender = nil;
-    NSString *lastGlobalNotify = nil;
-    NSString *lastGlobalEvaluate = nil;
-    NSString *lastGlobalApplied = nil;
-    NSString *lastGlobalSkip = nil;
-    NSString *lastGlobalCand = nil;
-    NSString *lastGlobalDraw = nil;
-    NSString *lastGlobalDirect = nil;
-    NSInteger bestCandScore = -1;
     for (NSString *line in [content componentsSeparatedByString:@"\n"]) {
         if (![line hasPrefix:@"["]) continue;
         NSRange rb = [line rangeOfString:@"]"];
@@ -1802,28 +1516,6 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
         }
         if ([line containsString:@"[render] first key"]) lastRender = line;
         if ([line containsString:@"[refresh]"]) lastRefresh = line;
-        if ([line containsString:@"[global] prefs notify"]) lastGlobalNotify = line;
-        if ([line containsString:@"[global] evaluate"]) lastGlobalEvaluate = line;
-        if ([line containsString:@"[global] applied"]) lastGlobalApplied = line;
-        if ([line containsString:@"[global] SKIP"]) lastGlobalSkip = line;
-        if ([line containsString:@"[global] draw pass"]) lastGlobalDraw = line;
-        if ([line containsString:@"[global] direct key-subview style"]) lastGlobalDirect = line;
-        if ([line containsString:@"[global] candidate pass"]) {
-            // 候选栏扫描日志：kbd 守护进程没有窗口，它的 windows=0 日志会盖掉
-            // App 进程里的有效结果，所以按「labels > hitViews > windows」打分取最优。
-            NSInteger labels = 0, hits = 0, wins = 0;
-            NSRange rl = [line rangeOfString:@"labels="];
-            if (rl.location != NSNotFound) labels = [[line substringFromIndex:NSMaxRange(rl)] integerValue];
-            NSRange rh = [line rangeOfString:@"hitViews="];
-            if (rh.location != NSNotFound) hits = [[line substringFromIndex:NSMaxRange(rh)] integerValue];
-            NSRange rw = [line rangeOfString:@"windows="];
-            if (rw.location != NSNotFound) wins = [[line substringFromIndex:NSMaxRange(rw)] integerValue];
-            NSInteger score = labels > 0 ? 4 : (hits > 0 ? 3 : (wins > 0 ? 2 : 1));
-            if (score >= bestCandScore) {
-                bestCandScore = score;
-                lastGlobalCand = line;
-            }
-        }
     }
 
     NSMutableString *s = [NSMutableString string];
@@ -1845,120 +1537,6 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
     if (inputMode.length) [s appendFormat:@"\n当前输入法：%@", inputMode];
     if (lastRefresh.length) [s appendFormat:@"\n%@", lastRefresh];
 
-    // ── 神秘功能专项诊断：把「为什么不生效」直接写成人话 ──
-    LDDThemeManager *mgr = [LDDThemeManager shared];
-    BOOL anyOn = mgr.keyBorderEnabled || mgr.keyRadiusEnabled || mgr.keyGlowEnabled ||
-                 mgr.keyAnimEnabled || mgr.candidateColorEnabled ||
-                 mgr.adaptKeyPrimeX;
-    [s appendString:@"\n— 神秘功能 —"];
-    [s appendFormat:@"\n总开关：%@；候选字：%@(%@)；边框：%@(%@ %.1f)；圆角：%@(%.0f)；光效：%@(%.1f×)；动效：%@(%.1f×)；KeyPrimeX：%@",
-        mgr.enabled ? @"开" : @"关",
-        mgr.candidateColorEnabled ? @"开" : @"关", mgr.candidateColorHex ?: @"",
-        mgr.keyBorderEnabled ? @"开" : @"关", mgr.keyBorderColorHex ?: @"", mgr.keyBorderWidth,
-        mgr.keyRadiusEnabled ? @"开" : @"关", mgr.keyRadius,
-        mgr.keyGlowEnabled ? @"开" : @"关", mgr.keyGlowRange,
-        mgr.keyAnimEnabled ? @"开" : @"关", mgr.keyAnimStrength,
-        mgr.adaptKeyPrimeX ? @"开" : @"关"];
-    if (!anyOn) {
-        [s appendString:@"\n· 全部神秘功能开关都是关闭状态，打开后才会生效"];
-    } else if (!mgr.enabled) {
-        [s appendString:@"\n⚠️ 首页「启用低调键盘」总开关是关的，神秘功能不会生效"];
-    } else if (!lastGlobalNotify && !lastGlobalEvaluate && !lastGlobalApplied && !lastGlobalSkip) {
-        [s appendString:@"\n⚠️ 键盘侧完全没有微调日志：要么装完还没注销/重启，要么键盘布局回调没触发。"];
-        [s appendString:@"\n   请打开任意输入框弹出一次键盘，再回来看这里"];
-    } else {
-        if (!lastGlobalNotify) {
-            [s appendString:@"\n⚠️ 注入进程没收到「设置已改」广播：改完开关后需要注销一次，或重新打开键盘"];
-        } else {
-            [s appendFormat:@"\n✅ 设置广播已送达：%@", lastGlobalNotify];
-        }
-        // 键盘侧最后一次「评估」和「跳过」哪个更新
-        NSRange rEval = [content rangeOfString:lastGlobalEvaluate ?: @"__none__" options:NSBackwardsSearch];
-        NSRange rSkip = [content rangeOfString:lastGlobalSkip ?: @"__none__" options:NSBackwardsSearch];
-        BOOL skipLater = lastGlobalSkip.length && (!lastGlobalEvaluate.length || rSkip.location > rEval.location);
-        if (skipLater) {
-            [s appendFormat:@"\n⚠️ 键盘侧跳过了微调：%@", lastGlobalSkip];
-        } else if (lastGlobalEvaluate.length) {
-            [s appendFormat:@"\n· 最近一次评估：%@", lastGlobalEvaluate];
-        }
-        if (lastGlobalDraw.length) {
-            [s appendFormat:@"\n· 绘制入口：%@", lastGlobalDraw];
-        }
-        if (lastGlobalDirect.length) {
-            [s appendFormat:@"\n· 直接描边兜底：%@", lastGlobalDirect];
-        }
-        if (lastGlobalApplied.length) {
-            // 读出 drawn 数，判断是真的画上了还是画了 0 颗
-            NSInteger drawn = -1;
-            NSRange rd = [lastGlobalApplied rangeOfString:@"drawn="];
-            if (rd.location != NSNotFound) drawn = [[lastGlobalApplied substringFromIndex:NSMaxRange(rd)] integerValue];
-            BOOL enabledZero = [lastGlobalApplied rangeOfString:@"enabled=0"].location != NSNotFound;
-            if (enabledZero) {
-                [s appendString:@"\n⚠️ 键盘侧读到总开关=0，微调不会生效（设置面板和键盘读到的偏好不一致）"];
-            } else if (drawn == 0) {
-                [s appendString:@"\n⚠️ 键格画了 0 颗：键盘几何没取到，微调无处可画"];
-            } else if (drawn > 0) {
-                [s appendFormat:@"\n✅ 已画到键盘：%@", lastGlobalApplied];
-            } else {
-                [s appendFormat:@"\n· %@", lastGlobalApplied];
-            }
-            // 偏好不一致检查：面板开着的项，键盘侧是否为 0
-            NSMutableArray<NSString *> *mismatch = [NSMutableArray array];
-            if (mgr.keyBorderEnabled && [lastGlobalApplied rangeOfString:@"border=0"].location != NSNotFound) [mismatch addObject:@"按键边框"];
-            if (mgr.keyRadiusEnabled && [lastGlobalApplied rangeOfString:@"radius=0"].location != NSNotFound) [mismatch addObject:@"按键圆角"];
-            if (mgr.keyGlowEnabled && [lastGlobalApplied rangeOfString:@"glow=0"].location != NSNotFound) [mismatch addObject:@"按键光效"];
-            if (mgr.keyAnimEnabled && [lastGlobalApplied rangeOfString:@"anim=0"].location != NSNotFound) [mismatch addObject:@"按键动效"];
-            if (mgr.candidateColorEnabled && [lastGlobalApplied rangeOfString:@"cand=0"].location != NSNotFound) [mismatch addObject:@"候选字颜色"];
-            if (mismatch.count) {
-                [s appendFormat:@"\n⚠️ 偏好没同步到键盘进程（面板开着但键盘读到关）：%@，试着注销一次", [mismatch componentsJoinedByString:@"、"]];
-            }
-        } else if (!lastGlobalSkip.length) {
-            [s appendString:@"\n⚠️ 键盘侧收到广播但还没执行微调：请弹出一次键盘"];
-        }
-        if (mgr.candidateColorEnabled) {
-            if (!lastGlobalCand.length) {
-                [s appendString:@"\n⚠️ 候选字改色：没执行过候选栏扫描（候选栏还没出现？）"];
-            } else {
-                BOOL noHit = [lastGlobalCand rangeOfString:@"hitViews=0"].location != NSNotFound;
-                BOOL noLabel = [lastGlobalCand rangeOfString:@"labels=0"].location != NSNotFound;
-                if (noHit) {
-                    [s appendString:@"\n⚠️ 候选字改色没找到候选栏容器（hitViews=0）：候选栏类名未命中，或本进程没有窗口"];
-                    [s appendFormat:@"\n   %@", lastGlobalCand];
-                } else if (noLabel) {
-                    [s appendString:@"\n⚠️ 候选字改色找到了候选栏但里面没有可改色的文字：可能是系统改用了非文本视图绘制"];
-                    [s appendFormat:@"\n   %@", lastGlobalCand];
-                } else {
-                    [s appendFormat:@"\n✅ 候选字改色命中：%@", lastGlobalCand];
-                }
-            }
-        }
-        // 边框色透明度提醒（1.0.67：低透明度色值已自动按 #111111 兜底）
-        NSString *rawBorder = nil;
-        for (NSString *p in @[@"/var/mobile/Library/Preferences/com.lowkey.keyboard.plist",
-                              @"/var/jb/var/mobile/Library/Preferences/com.lowkey.keyboard.plist"]) {
-            id raw = [NSDictionary dictionaryWithContentsOfFile:p][@"keyBorderColor"];
-            if ([raw isKindOfClass:[NSString class]] && [(NSString *)raw length]) { rawBorder = raw; break; }
-        }
-        if (rawBorder.length && [self lddHexColorHasLowAlpha:rawBorder]) {
-            [s appendFormat:@"\n⚠️ 边框色值 %@ 的末两位是透明度且接近全透明（旧版本存进去的），已自动按 #111111 不透明处理", rawBorder];
-        }
-        if (mgr.keyRadiusEnabled && !mgr.keyBorderEnabled && !mgr.keyGlowEnabled) {
-            [s appendString:@"\n· 圆角只改变边框/光效的轮廓：只开圆角时透明覆盖层看不出变化，请同时打开边框或光效"];
-        }
-        if (lastGlobalApplied.length && [lastGlobalApplied rangeOfString:@"drawn="].location == NSNotFound) {
-            // 无补充
-        } else if (lastGlobalApplied.length) {
-            NSInteger drawn = 0;
-            NSRange rd = [lastGlobalApplied rangeOfString:@"drawn="];
-            if (rd.location != NSNotFound) drawn = [[lastGlobalApplied substringFromIndex:NSMaxRange(rd)] integerValue];
-            if (drawn > 0 && !mgr.keyBorderEnabled && !mgr.keyGlowEnabled && !mgr.keyRadiusEnabled && !mgr.keyAnimEnabled) {
-                // 没有开启任何可见视觉项
-            } else if (drawn > 0) {
-                [s appendString:@"\n· 键格已画上；若仍看不见，检查边框色是否太浅/接近键盘底色，以及是否选择了过小的边框粗细"];
-            }
-        }
-    }
-
     // 冲突排查：同目录里还有哪些 dylib 也引用键盘类。
     // 两个 tweak 同时改键帽背景时，谁最后写谁生效，表现出来就是
     // 「这个开关明明关了/开了却没变化」。直接点名，用户才知道该关哪个。
@@ -1974,26 +1552,6 @@ static void LDDCaptureFinishedCallback(CFNotificationCenterRef center, void *obs
     NSString *space = [self lddFreeSpaceText];
     if (space.length) [s appendFormat:@"\n%@", space];
     return s;
-}
-
-- (BOOL)lddHexColorHasLowAlpha:(NSString *)hex {
-    if (![hex isKindOfClass:[NSString class]]) return NO;
-    NSString *s = [[hex stringByTrimmingCharactersInSet:
-                    [NSCharacterSet whitespaceAndNewlineCharacterSet]] lowercaseString];
-    if ([s hasPrefix:@"#"]) s = [s substringFromIndex:1];
-    else if ([s hasPrefix:@"0x"]) s = [s substringFromIndex:2];
-    unsigned int a = 255;
-    if (s.length == 4) {
-        NSScanner *sc = [NSScanner scannerWithString:[s substringWithRange:NSMakeRange(3, 1)]];
-        if (![sc scanHexInt:&a]) return NO;
-        a = a * 17;
-    } else if (s.length == 8) {
-        NSScanner *sc = [NSScanner scannerWithString:[s substringWithRange:NSMakeRange(6, 2)]];
-        if (![sc scanHexInt:&a]) return NO;
-    } else {
-        return NO;
-    }
-    return a < 38; // < 15%
 }
 
 - (NSString *)lddFreeSpaceText {

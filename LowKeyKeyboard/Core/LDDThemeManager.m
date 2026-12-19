@@ -654,7 +654,7 @@ static NSString *LDDMatchImage(NSArray<NSString *> *files, NSArray<NSString *> *
     return NO;
 }
 
-#pragma mark - 按键外观微调（1.0.63，全部默认关闭）
+#pragma mark - 按键外观微调（功能已移除：全部强制关闭，仅保留属性接口兼容旧调用）
 
 // 1.0.67：走进程内缓存。以前这三兄弟每次都直接读盘，而 LDDApplyGlobalKeyStyle
 // 每颗键要问 6 次（边框色/粗细/圆角/光效…），32 颗键就是 192 次同步读 plist，
@@ -674,22 +674,18 @@ static NSString *LDDReadStringPref(NSString *key, NSString *fallback) {
     return ([v isKindOfClass:[NSString class]] && [v length]) ? v : fallback;
 }
 
-- (BOOL)candidateColorEnabled { return LDDReadBoolPref(kLDDCandColorOnKey, NO); }
-- (void)setCandidateColorEnabled:(BOOL)on {
-    LDDPreferencesSet(kLDDCandColorOnKey, @(on));
-    LDDPostDarwinNotification(LDDThemeDidChangeNotification);
-}
+// 1.0.75：候选字颜色 / 边框 / 圆角 / 光效 / 动效 / KeyPrimeX 已从插件移除，
+// 读取一律返回关闭、写入一律忽略，旧版本残留在偏好里的开关不会再生效。
+- (BOOL)candidateColorEnabled { return NO; }
+- (void)setCandidateColorEnabled:(BOOL)on { (void)on; }
 - (NSString *)candidateColorHex { return LDDReadStringPref(kLDDCandColorKey, @"#C9B6E4,#A288E3,#E6D49F"); }
 - (void)setCandidateColorHex:(NSString *)hex {
     LDDPreferencesSet(kLDDCandColorKey, hex.length ? hex : @"#C9B6E4,#A288E3,#E6D49F");
     LDDPostDarwinNotification(LDDThemeDidChangeNotification);
 }
 
-- (BOOL)keyBorderEnabled { return LDDReadBoolPref(kLDDKeyBorderOnKey, NO); }
-- (void)setKeyBorderEnabled:(BOOL)on {
-    LDDPreferencesSet(kLDDKeyBorderOnKey, @(on));
-    LDDPostDarwinNotification(LDDThemeDidChangeNotification);
-}
+- (BOOL)keyBorderEnabled { return NO; }
+- (void)setKeyBorderEnabled:(BOOL)on { (void)on; }
 /// 判断 8 位（#RRGGBBAA）或 4 位（#RGBA）色值的透明度是否低到几乎看不见。
 /// 早期版本存过 "#11111110"（末两位是 alpha=0x10≈6%），画出来的边框/光效
 /// 在屏幕上看不见，表现就是「打开神秘功能没反应」。透明度 < 15% 一律按默认
@@ -736,11 +732,8 @@ static BOOL LDDHexAlphaIsInvisible(NSString *hex) {
     LDDPostDarwinNotification(LDDThemeDidChangeNotification);
 }
 
-- (BOOL)keyRadiusEnabled { return LDDReadBoolPref(kLDDKeyRadiusOnKey, NO); }
-- (void)setKeyRadiusEnabled:(BOOL)on {
-    LDDPreferencesSet(kLDDKeyRadiusOnKey, @(on));
-    LDDPostDarwinNotification(LDDThemeDidChangeNotification);
-}
+- (BOOL)keyRadiusEnabled { return NO; }
+- (void)setKeyRadiusEnabled:(BOOL)on { (void)on; }
 - (CGFloat)keyRadius {
     CGFloat v = LDDReadFloatPref(kLDDKeyRadiusKey, 15.0);
     return MAX(0.0, MIN(30.0, v));
@@ -750,11 +743,8 @@ static BOOL LDDHexAlphaIsInvisible(NSString *hex) {
     LDDPostDarwinNotification(LDDThemeDidChangeNotification);
 }
 
-- (BOOL)keyGlowEnabled { return LDDReadBoolPref(kLDDKeyGlowOnKey, NO); }
-- (void)setKeyGlowEnabled:(BOOL)on {
-    LDDPreferencesSet(kLDDKeyGlowOnKey, @(on));
-    LDDPostDarwinNotification(LDDThemeDidChangeNotification);
-}
+- (BOOL)keyGlowEnabled { return NO; }
+- (void)setKeyGlowEnabled:(BOOL)on { (void)on; }
 - (CGFloat)keyGlowRadius {
     CGFloat v = LDDReadFloatPref(kLDDKeyGlowRadiusKey, 4.0);
     return MAX(0.0, MIN(30.0, v));
@@ -764,11 +754,8 @@ static BOOL LDDHexAlphaIsInvisible(NSString *hex) {
     LDDPostDarwinNotification(LDDThemeDidChangeNotification);
 }
 
-- (BOOL)keyAnimEnabled { return LDDReadBoolPref(kLDDKeyAnimOnKey, NO); }
-- (void)setKeyAnimEnabled:(BOOL)on {
-    LDDPreferencesSet(kLDDKeyAnimOnKey, @(on));
-    LDDPostDarwinNotification(LDDThemeDidChangeNotification);
-}
+- (BOOL)keyAnimEnabled { return NO; }
+- (void)setKeyAnimEnabled:(BOOL)on { (void)on; }
 - (CGFloat)keyAnimStrength {
     CGFloat v = LDDReadFloatPref(kLDDKeyAnimStrengthKey, 1.0);
     return MAX(0.0, MIN(2.0, v));
@@ -793,11 +780,8 @@ static BOOL LDDHexAlphaIsInvisible(NSString *hex) {
     LDDPostDarwinNotification(LDDThemeDidChangeNotification);
 }
 
-- (BOOL)adaptKeyPrimeX { return LDDReadBoolPref(kLDDAdaptKeyPrimeXKey, NO); }
-- (void)setAdaptKeyPrimeX:(BOOL)on {
-    LDDPreferencesSet(kLDDAdaptKeyPrimeXKey, @(on));
-    LDDPostDarwinNotification(LDDThemeDidChangeNotification);
-}
+- (BOOL)adaptKeyPrimeX { return NO; }
+- (void)setAdaptKeyPrimeX:(BOOL)on { (void)on; }
 
 - (void)ensureDirectories {    NSFileManager *fm = [NSFileManager defaultManager];
     [fm createDirectoryAtPath:self.rootDirectory withIntermediateDirectories:YES attributes:nil error:NULL];
