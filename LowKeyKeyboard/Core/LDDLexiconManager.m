@@ -186,6 +186,37 @@ static void LDDLoadLexiconFile(NSString *path, NSMutableDictionary<NSString *, N
     }
 }
 
+/// 1.0.81：只统计文件里的有效词条行数，不创建任何 NSString/NSDictionary。
+/// 设置面板刷新状态时只走这里，几十万条词库也不会卡住主线程。
+static NSInteger LDDCountLexiconFile(NSString *path) {
+    NSData *data = [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:NULL];
+    if (data.length == 0) return 0;
+    const uint8_t *b = data.bytes;
+    NSUInteger n = data.length, i = 0;
+    NSInteger count = 0;
+    while (i < n) {
+        while (i < n && (b[i] == ' ' || b[i] == '\t' || b[i] == '\r' || b[i] == '\n')) i++;
+        if (i >= n) break;
+        if (b[i] == '#') { while (i < n && b[i] != '\n') i++; continue; }
+        // 第一列：拼音
+        NSUInteger py0 = i;
+        while (i < n && b[i] != ' ' && b[i] != '\t' && b[i] != '\r' && b[i] != '\n') i++;
+        NSUInteger pylen = i - py0;
+        BOOL valid = (pylen >= 2);
+        for (NSUInteger k = 0; valid && k < pylen; k++) {
+            uint8_t c = b[py0 + k];
+            if (c >= 'A' && c <= 'Z') c = (uint8_t)(c + 32);
+            if (c < 'a' || c > 'z') valid = NO;
+        }
+        while (i < n && (b[i] == ' ' || b[i] == '\t')) i++;
+        NSUInteger w0 = i;
+        while (i < n && b[i] != ' ' && b[i] != '\t' && b[i] != '\r' && b[i] != '\n') i++;
+        if (valid && i > w0) count++;
+        while (i < n && b[i] != '\n') i++;
+    }
+    return count;
+}
+
 - (NSDictionary<NSString *, NSString *> *)loadAllEntries {
     if (self.allEntries) return self.allEntries;
     NSMutableDictionary<NSString *, NSString *> *all = [NSMutableDictionary dictionaryWithCapacity:512];
@@ -208,7 +239,17 @@ static void LDDLoadLexiconFile(NSString *path, NSMutableDictionary<NSString *, N
 }
 
 - (NSInteger)entryCount {
-    return [self loadAllEntries].count;
+    if (self.allEntries) return self.allEntries.count;   // 注入/加载完成后直接用精确值
+    NSInteger total = 0;
+    NSString *builtin = [self builtinLexiconPath];
+    if (builtin && [[NSFileManager defaultManager] fileExistsAtPath:builtin]) {
+        total += LDDCountLexiconFile(builtin);
+    }
+    NSString *userPath = [self userLexiconPath];
+    if ([[NSFileManager defaultManager] fileExistsAtPath:userPath]) {
+        total += LDDCountLexiconFile(userPath);
+    }
+    return total;
 }
 
 #pragma mark - 导入 / 清除
@@ -228,8 +269,7 @@ static void LDDLoadLexiconFile(NSString *path, NSMutableDictionary<NSString *, N
     // 直接覆盖用户词库文件（导入即替换，简单可预期）
     [[NSFileManager defaultManager] createDirectoryAtPath:[self lexiconDirectory] withIntermediateDirectories:YES attributes:nil error:NULL];
     [text writeToFile:[self userLexiconPath] atomically:YES encoding:NSUTF8StringEncoding error:error];
-    self.allEntries = nil;   // 触发重载
-    [self loadAllEntries];
+    self.allEntries = nil;   // 触发重载；不在主线程解析几十万条内置词库，等注入时后台再加载
     [[NSNotificationCenter defaultCenter] postNotificationName:LDDLexiconDidChangeNotification object:nil];
     LDDDiagLog(@"[lex] imported %ld entries", (long)count);
     return count;
@@ -238,7 +278,6 @@ static void LDDLoadLexiconFile(NSString *path, NSMutableDictionary<NSString *, N
 - (void)clearImportedEntries {
     [[NSFileManager defaultManager] removeItemAtPath:[self userLexiconPath] error:NULL];
     self.allEntries = nil;
-    [self loadAllEntries];
     [[NSNotificationCenter defaultCenter] postNotificationName:LDDLexiconDidChangeNotification object:nil];
     LDDDiagLog(@"[lex] cleared imported entries");
 }
